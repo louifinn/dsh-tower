@@ -35,7 +35,7 @@ export function registerMissionTool(ctx, deps) {
       'Update missions (id or missions/ids shorthand): status, note, blocker, tasks, scope edit/widen, defer, accept; worker request/resolveWiden; tower-only single form checkpoint records a bounded tip checkpoint. Bulk atomic default true; merges only by tower_merge.',
     parameters: MissionInput,
     aliases: {"id":["missionId"],"task_done":["taskDone"],"task_drop":["taskDrop"],"task_drop_reason":["taskDropReason"],"task_add":["taskAdd"],"clear_blockers":["clearBlockers"]},
-    board: true,
+    board: true, readOnly: (args) => args?.resolveWiden?.dryRun === true, // R451/F340-1: pure preview never arms.
     output: output(SCHEMAS.mission),
     async execute(args, exec) {
       const tower = await deps.openTower(resolvedRepoRoot(args))

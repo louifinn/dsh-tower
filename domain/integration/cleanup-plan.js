@@ -117,6 +117,94 @@ function stateClaims(state) {
   return claims
 }
 
+/**
+ * State-derived placement/ownership checks shared by the pure plan and the
+ * executor's post-removal commit recheck. Returns a stable keep reason, or null
+ * when the record itself is well-formed, owns its recorded path, is not
+ * reserved and a canonical root is known. It never looks at filesystem/Git
+ * facts; callers add those separately.
+ * @param {any} mission
+ * @param {number} index
+ * @param {Array<{ owner: string, kind: string, key: string }>} claims
+ * @param {Set<string>} reservedKeys
+ * @param {string} root
+ * @param {string | null} canonicalRoot
+ * @returns {string | null}
+ */
+function worktreePlacementReason(mission, index, claims, reservedKeys, root, canonicalRoot) {
+  const worktree = mission?.worktree
+  if (!isObject(worktree)) return CLEANUP_PLAN_REASONS.ownershipUnclear
+  const recordedPath = worktree.path
+  const branch = worktree.branch
+  if (typeof recordedPath !== 'string' || recordedPath.length === 0 || !path.isAbsolute(recordedPath)) {
+    return CLEANUP_PLAN_REASONS.ownershipUnclear
+  }
+  if (typeof branch !== 'string' || branch.trim().length === 0) return CLEANUP_PLAN_REASONS.ownershipUnclear
+  const recordedReal = worktree.realPath
+  const hasRecordedReal = recordedReal !== undefined && recordedReal !== null && recordedReal !== ''
+  if (hasRecordedReal && (typeof recordedReal !== 'string' || !path.isAbsolute(recordedReal))) {
+    return CLEANUP_PLAN_REASONS.ownershipUnclear
+  }
+  const recordedKey = pathKey(recordedPath)
+  const ownOwner = `worktree:${index}`
+  if (claims.some((claim) => claim.key === recordedKey && claim.owner !== ownOwner)) {
+    return CLEANUP_PLAN_REASONS.ownershipUnclear
+  }
+  if (reservedKeys.has(recordedKey)) return CLEANUP_PLAN_REASONS.ownershipUnclear
+  if (!canonicalRoot || root.length === 0) return CLEANUP_PLAN_REASONS.rootUnavailable
+  return null
+}
+
+/**
+ * #408: pure state-side record ownership recheck used inside the cleanup
+ * runtime's state-write lock after a physical mutation already ran. The
+ * runtime reopens fresh persisted state and asks only whether the original
+ * live record still owns the same path/branch and no new reservation or other
+ * state claim has taken the recorded or canonical target. It must never
+ * overwrite a new reservation, a changed record or a duplicate owner. No
+ * filesystem, Git, clock, lock or state write happens here.
+ *
+ * `targetKey` is the canonical target path key observed while the Git operation
+ * right was held (optional; when given it is checked against reservations and
+ * other state claims as well as the recorded path). Returns `{ ok: true,
+ * mission }` on success or `{ ok: false, reason }` with a stable vocabulary
+ * value.
+ * @param {{ state?: any, missionId?: string, expectedPath?: string | null, expectedBranch?: string | null, targetKey?: string | null, root?: string, canonicalRoot?: string | null, reservedKeys?: string[] }} input
+ * @returns {{ ok: true, index: number, mission: any } | { ok: false, reason: string }}
+ */
+export function cleanupWorktreeRecordOwnership(input = {}) {
+  const state = isObject(input.state) ? input.state : {}
+  const root = typeof input.root === 'string' ? input.root : ''
+  const canonicalRoot = typeof input.canonicalRoot === 'string' && input.canonicalRoot.length > 0 ? input.canonicalRoot : null
+  const reservedKeys = new Set((Array.isArray(input.reservedKeys) ? input.reservedKeys : []).map((key) => String(key)))
+  const missionId = typeof input.missionId === 'string' ? input.missionId : ''
+  const missions = Array.isArray(state.missions) ? state.missions : []
+  const claims = stateClaims(state)
+  const index = missions.findIndex(
+    (mission) => isObject(mission) && mission.id === missionId && mission.worktree && !mission.worktreeRemovedAt,
+  )
+  if (index < 0) return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
+  const mission = missions[index]
+  const placement = worktreePlacementReason(mission, index, claims, reservedKeys, root, canonicalRoot)
+  if (placement) return { ok: false, reason: placement }
+  const worktree = mission.worktree
+  if (typeof input.expectedPath === 'string' && pathKey(input.expectedPath) !== pathKey(worktree.path)) {
+    return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
+  }
+  if (typeof input.expectedBranch === 'string' && input.expectedBranch !== worktree.branch) {
+    return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
+  }
+  const targetKey = typeof input.targetKey === 'string' && input.targetKey.length > 0 ? input.targetKey : null
+  if (targetKey !== null) {
+    if (reservedKeys.has(targetKey)) return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
+    const ownOwner = `worktree:${index}`
+    if (claims.some((claim) => claim.key === targetKey && claim.owner !== ownOwner)) {
+      return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
+    }
+  }
+  return { ok: true, index, mission }
+}
+
 /** @param {unknown} registration @returns {'git-unavailable'|'git-timeout'|'cancelled'|'worktree-list-failed'} */
 function registrationUnavailableReason(registration) {
   const reason = isObject(registration) ? registration.reason : null
@@ -316,40 +404,15 @@ export function buildWorktreeCleanupPlan(input = {}) {
     }
 
     // 1. Record identity and ownership placement (state-derived claims).
-    if (!isObject(worktree)) {
-      decisions.push(keep(CLEANUP_PLAN_REASONS.ownershipUnclear))
+    const placement = worktreePlacementReason(mission, index, claims, reservedKeys, root, canonicalRoot)
+    if (placement) {
+      decisions.push(keep(placement))
       continue
     }
     const recordedPath = worktree.path
     const branch = worktree.branch
-    if (typeof recordedPath !== 'string' || recordedPath.length === 0 || !path.isAbsolute(recordedPath)) {
-      decisions.push(keep(CLEANUP_PLAN_REASONS.ownershipUnclear))
-      continue
-    }
-    if (typeof branch !== 'string' || branch.trim().length === 0) {
-      decisions.push(keep(CLEANUP_PLAN_REASONS.ownershipUnclear))
-      continue
-    }
     const recordedReal = worktree.realPath
     const hasRecordedReal = recordedReal !== undefined && recordedReal !== null && recordedReal !== ''
-    if (hasRecordedReal && (typeof recordedReal !== 'string' || !path.isAbsolute(recordedReal))) {
-      decisions.push(keep(CLEANUP_PLAN_REASONS.ownershipUnclear))
-      continue
-    }
-    const recordedKey = pathKey(recordedPath)
-    const ownOwner = `worktree:${index}`
-    if (claims.some((claim) => claim.key === recordedKey && claim.owner !== ownOwner)) {
-      decisions.push(keep(CLEANUP_PLAN_REASONS.ownershipUnclear))
-      continue
-    }
-    if (reservedKeys.has(recordedKey)) {
-      decisions.push(keep(CLEANUP_PLAN_REASONS.ownershipUnclear))
-      continue
-    }
-    if (!canonicalRoot || root.length === 0) {
-      decisions.push(keep(CLEANUP_PLAN_REASONS.rootUnavailable))
-      continue
-    }
     if (!observation || !isObject(observation.location) || typeof observation.location.state !== 'string') {
       decisions.push(keep(CLEANUP_PLAN_REASONS.directoryUnavailable))
       continue

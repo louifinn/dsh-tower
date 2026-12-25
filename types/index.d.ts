@@ -618,6 +618,10 @@ export interface MissionCheckpoint {
 export interface BuildMission extends MissionBase {
   kind: 'build'
   worktree?: MissionWorktree | null
+  /** #408: committed timestamp when automatic or explicit cleanup removed/reconciled the recorded worktree; absent while the record still names a live checkout. */
+  worktreeRemovedAt?: number
+  /** Last safe `git branch -d` refusal/failure retained after worktree removal; cleared when the branch is deleted. */
+  branchDeleteError?: string
   /** #264 Phase 1: bounded checkpoints on this mission's branch history. */
   checkpoints?: MissionCheckpoint[]
   /** #264 Phase 1: last allocated checkpoint sequence. */
@@ -665,6 +669,10 @@ export interface SurveyMission extends MissionBase {
 export interface ArtifactMission extends MissionBase {
   kind: 'artifact'
   worktree?: MissionWorktree | null
+  /** #408: committed timestamp when automatic or explicit cleanup removed/reconciled the recorded worktree; absent while the record still names a live checkout. */
+  worktreeRemovedAt?: number
+  /** Last safe `git branch -d` refusal/failure retained after worktree removal; cleared when the branch is deleted. */
+  branchDeleteError?: string
   mergedCommit?: string | null
   mergedAt?: number | null
   /** Declared deliverables: concrete paths inside the scope, committed at the tip. */
@@ -956,13 +964,74 @@ export interface CleanupPlan {
   aggregates: CleanupPlanAggregates
 }
 
-/** #406/#407: read-only `tower_inspect` cleanup view result (never writes state, Git, files or activity). */
+/**
+ * #408: activity row vocabulary appended by the automatic cleanup runtime only
+ * for real outcomes. `removed` is a physically deleted live A worktree,
+ * `reconciled` a proven-missing B record stamped with `worktreeRemovedAt`, and
+ * `failed` a physical attempt that removed nothing (no state write). Pure keeps
+ * append nothing. A retained branch never upgrades a real removal to failed.
+ */
+export type CleanupActivityOutcome = 'removed' | 'reconciled' | 'failed'
+/** #403 category vocabulary; this slice emits `worktree` and leaves C–F for later tickets. */
+export type CleanupActivityCategory = 'worktree' | 'sandbox' | 'review-checkout' | 'leftover'
+/** Branch annotation outcome on a real success activity row. */
+export type CleanupBranchOutcome = 'deleted' | 'retained'
+/**
+ * #408: optional branch annotation on a removed/reconciled cleanup activity
+ * row. A refusal/failure of `git branch -d` retains the branch with the bounded
+ * raw error while the top-level outcome stays `removed`/`reconciled`.
+ */
+export interface CleanupBranchNote {
+  name: string
+  outcome: CleanupBranchOutcome
+  error?: string
+}
+/**
+ * #408: one actual cleanup event projected from the bounded activity tail.
+ * `reason` is a stable machine code on failed attempts and is omitted on
+ * success; `error` is bounded raw diagnostic text. `at` is the activity row
+ * time (null only for a hand-written/legacy row without a numeric timestamp).
+ */
+export interface CleanupActivityEvent {
+  at: number | null
+  type: 'cleanup'
+  text: string
+  category: CleanupActivityCategory
+  missionId?: string
+  path?: string
+  outcome: CleanupActivityOutcome
+  reason?: string
+  error?: string
+  branch?: CleanupBranchNote
+}
+/**
+ * #408: bounded read-only window over actual cleanup activity. `tailLimit` is
+ * the maximum rows visible, `inspected` is how many recent activity rows were
+ * read (at most `tailLimit + 1`), and `truncated` is true when older rows exist
+ * before the window; `null` means the window could not be read. `totals` and
+ * `branches` aggregate only the visible events and are never lifetime counts.
+ * `available:false` with `reason:"activity-tail-unavailable"` infers no events.
+ */
+export interface CleanupActivityWindow {
+  available: boolean
+  reason: 'activity-tail-unavailable' | null
+  tailLimit: number
+  inspected: number
+  truncated: boolean | null
+  events: CleanupActivityEvent[]
+  totals: { removed: number, reconciled: number, failed: number }
+  branches: { deleted: number, retained: number }
+}
+
+/** #406/#407/#408: read-only `tower_inspect` cleanup view result (never writes state, Git, files or activity). */
 export interface CleanupView {
   view: 'cleanup'
   settings: CleanupSettings
   inventory: CleanupInventory
   advisory: CleanupAdvisoryEvidence
   plan: CleanupPlan
+  /** #408: bounded recent actual cleanup activity window with explicit truncation. */
+  activity: CleanupActivityWindow
 }
 export interface Finding {
   id: string

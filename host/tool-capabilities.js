@@ -24,6 +24,7 @@ import { runDoctor } from './doctor.js'
 import { createHmrBridge } from './hmr.js'
 import { createJobRuntime } from './job-runtime.js'
 import { createSchedulerRuntime } from './scheduler-runtime.js'
+import { createCleanupRuntime } from './cleanup-runtime.js'
 import { flushAutomaticEventWakes } from './auto-event-wake.js'
 import { requestHumanAcceptance } from './acceptance.js'
 import { assertRuntimePreconditions } from './presets.js'
@@ -443,10 +444,22 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // durable state machine lives in domain/plan + app/scheduler.js.
   const schedulerRuntime = createSchedulerRuntime(ctx, { getHandlers: () => runtimeState.facadeHandlers })
   runtimeState.schedulerRuntime = schedulerRuntime
+  // #408: one Host-owned debounced automatic cleanup runtime per plugin
+  // instance, independent of the scheduler and its owner-live gate. Tests and
+  // embedders may inject clock/timers/log/round seams through
+  // `options.cleanupRuntime`; production uses the real clock and unref'ed timers.
+  const cleanupRuntime = createCleanupRuntime(ctx, options.cleanupRuntime ?? {})
+  runtimeState.cleanupRuntime = cleanupRuntime
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {
       schedulerRuntime.dispose()
       if (runtimeState.schedulerRuntime === schedulerRuntime) runtimeState.schedulerRuntime = null
+    })
+    // HMR/plugin teardown cancels every future cleanup timer and aborts safe
+    // in-flight work; the runtime is idempotent under repeated disposal.
+    ctx.effect(() => () => {
+      cleanupRuntime.dispose()
+      if (runtimeState.cleanupRuntime === cleanupRuntime) runtimeState.cleanupRuntime = null
     })
   }
   // #121/#122: capability tools are part of this build even while their

@@ -29,6 +29,7 @@ import { ralphLoopSnapshot, ralphPolicy } from './ralph-stance.js'
 import { recordRalphRelease } from './ralph-release.js'
 import { assertModeEntryIdentity } from './mode-identity.js'
 import { recordQuestionAnswer } from './human-answer-events.js'
+import { runtimeState } from './tool-runtime.js'
 
 const OWNERSHIP_QUESTION_ID = 'tower-ownership'
 const TRANSFER_OPTION = 'Transfer ownership'
@@ -103,6 +104,11 @@ export async function runTowerControl(ctx, args, exec, { config }) {
       throw new TowerToolError('invalid-transition', 'takeover requires this session to be in Tower mode; run /tower on first')
     }
     const tower = await openTowerFor(exec.agent)
+    // R451/F340-3 (#408): openTowerFor uses a direct Tower.open; attach the
+    // cleanup runtime passively so performTakeover's durable state commit reaches
+    // the commit hook. Nothing is armed for reads, blockers, declined/cancelled
+    // approval or an already-owner result.
+    try { runtimeState.cleanupRuntime?.attachPassive?.(tower) } catch { /* scheduling is advisory */ }
     const facts = await readOwnership(tower, { caller: key })
     if (facts.snapshot.sameOwner) {
       return {
@@ -162,6 +168,12 @@ export async function runTowerControl(ctx, args, exec, { config }) {
       return { ok: true, action: 'takeover', approved: false, transferred: false, reason, mode: 'on', selected }
     }
     const result = await performTakeover(tower, { caller: key, reason, authorization })
+    // A real successful transfer may arm at most the one initial cleanup round
+    // (the durable commit hook already scheduled it; armInitial coalesces and
+    // is idempotent). Declined/cancelled/already-owner paths never reach here.
+    if (result.transferred === true) {
+      try { runtimeState.cleanupRuntime?.armInitial?.(tower) } catch { /* scheduling is advisory */ }
+    }
     // ADR 0025 human.answer: after the transfer records this asking session as
     // towerAgentId, record the approval addressed to it. A declined transfer
     // leaves the asking non-owner session unrecorded in Tower state, so there

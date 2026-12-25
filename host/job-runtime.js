@@ -22,7 +22,7 @@ import { withCallContext } from '../adapters/call-context.js'
 import { acceptJob, findActiveJob, jobActiveError, reconcileJobs, settleJob } from '../app/jobs.js'
 import { REPO_CODE_JOB_KINDS, jobOutcomeForError, jobOutcomeForResult } from '../domain/jobs.js'
 import { TowerToolError } from '../domain/errors.js'
-import { towerDeps } from './tool-runtime.js'
+import { runtimeState, towerDeps } from './tool-runtime.js'
 import { flushAutomaticEventWakes } from './auto-event-wake.js'
 
 /**
@@ -65,7 +65,15 @@ export function createJobRuntime(ctx, options = {}) {
   const host = Object.freeze({ pid, boot })
   const isAlive = typeof options.isAlive === 'function' ? options.isAlive : processAlive
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
-  const openTower = typeof options.openTower === 'function' ? options.openTower : (repoRoot) => Tower.open(repoRoot, towerDeps())
+  // #408/R450: background job Towers attach the cleanup runtime passively so
+  // their committed state writes (for example an async forge PR merge) still
+  // schedule the debounced cleanup hook, while opening a job Tower arms nothing.
+  const openTower = typeof options.openTower === 'function'
+    ? options.openTower
+    : (repoRoot) => Tower.open(repoRoot, towerDeps()).then((tower) => {
+        try { runtimeState.cleanupRuntime?.attachPassive?.(tower) } catch { /* scheduling is advisory */ }
+        return tower
+      })
 
   let disposed = false
   /** Repositories whose first authorized mutation in this runtime reconciled successfully. @type {Set<string>} */

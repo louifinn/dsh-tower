@@ -15,15 +15,20 @@
 // advisory and the plan's non-merged/status inventory stay independent of the
 // enabled/category switches; effective `enabled:false` only replaces an
 // otherwise safe worktree action with reason `auto-cleanup-disabled`.
+//
+// #408 keeps the view read-only while the Host now runs the automatic runtime
+// elsewhere: this view reports the bounded tail of actual `cleanup` activity
+// rows appended by that runtime, with explicit window truncation and aggregates.
+// Reading the tail is the only addition; it never arms a timer, acquires a lock
+// or invokes the cleaner.
 import path from 'node:path'
-import { DEFAULT_AUTO_CLEANUP } from '../../domain/config/schema.js'
 import { MISSION_STATUSES } from '../../domain/vocabulary.js'
-import { isFullSha } from '../../domain/forge/model.js'
+import { CLEANUP_PLAN_REASONS } from '../../domain/integration/cleanup-plan.js'
 import {
-  CLEANUP_PLAN_REASONS,
-  buildWorktreeCleanupPlan,
-} from '../../domain/integration/cleanup-plan.js'
-import { observeMissionLanding } from '../../app/landing.js'
+  cleanupAdvisoryFailureReason,
+  cleanupSettings,
+  collectCleanupPlan,
+} from '../../app/cleanupFacts.js'
 import { teardownWorktreeRoot } from '../../app/teardown.js'
 import {
   isInsideWorktreeRoot,
@@ -32,6 +37,14 @@ import {
   reservedCheckoutPaths,
 } from '../../app/reviewCheckout.js'
 import { resolvedRepoRoot } from '../../host/tool-repo.js'
+import {
+  CLEANUP_ACTIVITY_TAIL,
+  availableCleanupActivityReport,
+  cleanupActivityReport,
+  cleanupActivityUnavailable,
+} from '../../domain/integration/cleanup-activity.js'
+
+export { cleanupAdvisoryFailureReason, cleanupSettings } from '../../app/cleanupFacts.js'
 
 /** Machine category for the unrecorded-worktree advisory (never a removable candidate). */
 export const CLEANUP_ADVISORY_CATEGORY = 'E'
@@ -46,6 +59,11 @@ export const CLEANUP_ADVISORY_UNAVAILABLE_REASON = Object.freeze({
   gitUnavailable: 'git-unavailable',
   worktreeListFailed: 'worktree-list-failed',
 })
+
+/** @param {unknown} signal @returns {boolean} */
+function aborted(signal) {
+  return /** @type {any} */ (signal)?.aborted === true
+}
 
 /** @returns {Record<string, number>} */
 function emptyStatusCounts() {
@@ -78,27 +96,6 @@ function hasRecordedSandbox(mission) {
 /** @param {any} entry */
 function hasRecordedReviewCheckout(entry) {
   return typeof entry?.reviewCheckout === 'string' && entry.reviewCheckout.length > 0
-}
-
-/**
- * The five effective `worktrees.autoCleanup` booleans. Real Tower instances
- * always carry the resolved config (code defaults overlaid by profile then
- * repository); the code default is used only when a synthetic viewer config
- * omits a key, never to replace an explicit override with a different value.
- * @param {any} config effective resolved Tower config
- * @returns {{ enabled: boolean, includeAbandoned: boolean, includeSandboxes: boolean, includeReviewCheckouts: boolean, includeLeftovers: boolean }}
- */
-export function cleanupSettings(config) {
-  const section = config?.worktrees?.autoCleanup
-  const pick = (/** @type {keyof typeof DEFAULT_AUTO_CLEANUP} */ key) =>
-    typeof section?.[key] === 'boolean' ? section[key] : DEFAULT_AUTO_CLEANUP[key]
-  return {
-    enabled: pick('enabled'),
-    includeAbandoned: pick('includeAbandoned'),
-    includeSandboxes: pick('includeSandboxes'),
-    includeReviewCheckouts: pick('includeReviewCheckouts'),
-    includeLeftovers: pick('includeLeftovers'),
-  }
 }
 
 /**
@@ -178,38 +175,6 @@ function advisoryAvailable(items, root) {
 }
 
 /**
- * Stable reason for an unavailable category-E observation. Raw error text and
- * absolute paths are deliberately never copied into the view output.
- * @param {any} error the thrown listWorktrees/classification failure
- * @param {{ aborted?: boolean } | null | undefined} [signal]
- * @returns {string} one CLEANUP_ADVISORY_UNAVAILABLE_REASON value
- */
-export function cleanupAdvisoryFailureReason(error, signal = null) {
-  const candidate = /** @type {any} */ (error)
-  const message = String(candidate?.message ?? candidate ?? '')
-  if (
-    signal?.aborted === true ||
-    candidate?.cancelled === true ||
-    candidate?.name === 'AbortError' ||
-    candidate?.code === 'ABORT_ERR'
-  ) {
-    return CLEANUP_ADVISORY_UNAVAILABLE_REASON.cancelled
-  }
-  if (candidate?.timedOut === true || candidate?.code === 'ETIMEDOUT' || candidate?.name === 'TimeoutError') {
-    return CLEANUP_ADVISORY_UNAVAILABLE_REASON.gitTimeout
-  }
-  if (
-    candidate?.code === 'ENOENT' ||
-    /\bENOENT\b/i.test(message) ||
-    /not recognized as an internal or external command/i.test(message) ||
-    /command not found/i.test(message)
-  ) {
-    return CLEANUP_ADVISORY_UNAVAILABLE_REASON.gitUnavailable
-  }
-  return CLEANUP_ADVISORY_UNAVAILABLE_REASON.worktreeListFailed
-}
-
-/**
  * Pure category-E classification from already-read registration entries and
  * committed state. A row is E only when the registered checkout is strictly
  * inside the effective root, is not the main checkout, is not referenced by
@@ -255,421 +220,31 @@ export function unrecordedWorktreeItems({ entries, state, root, mainPath }) {
   })
 }
 
-/** @param {unknown} signal @returns {boolean} */
-function aborted(signal) {
-  return /** @type {any} */ (signal)?.aborted === true
-}
-
-/** @param {unknown} value @returns {boolean} */
-function isPlainRecord(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-/** A cancelled read never reports a plan decision as fact; every row is kept with `cancelled`. @param {any} state @param {any} settings @param {string} root */
-function cancelledCleanupPlan(state, settings, root) {
-  return buildWorktreeCleanupPlan({
-    state,
-    settings,
-    root,
-    canonicalRoot: null,
-    reservedKeys: [],
-    observations: { cancelled: true },
-  })
-}
-
 /**
- * Canonical realpath of the effective worktree root. A missing/non-directory
- * root or a failed canonicalization is unknown evidence, never a lexical
- * fallback. Read-only: `store.stat` follows a root symlink, the ownership port
- * canonicalizes the real location.
+ * Bounded read-only projection of actual `cleanup` activity rows. The store's
+ * tail reader stops after `limit + 1` newest rows so the view can tell whether
+ * older history exists before the window. A missing capability, read failure or
+ * non-array result reports `available:false` and infers no events. Never writes.
  * @param {any} tower
- * @param {string} root
- * @returns {Promise<string | null>}
+ * @returns {Promise<ReturnType<typeof availableCleanupActivityReport> | ReturnType<typeof cleanupActivityUnavailable>>}
  */
-async function canonicalWorktreeRoot(tower, root) {
-  const store = tower.deps?.store
-  const canonicalPath = tower.deps?.ownership?.canonicalPath
-  if (typeof canonicalPath !== 'function' || typeof store?.stat !== 'function') return null
+async function readCleanupActivity(tower) {
+  const store = tower?.deps?.store
+  if (typeof store?.readActivityTail !== 'function') return cleanupActivityUnavailable(CLEANUP_ACTIVITY_TAIL)
   try {
-    const info = await store.stat(root)
-    if (!info || typeof info.isDirectory !== 'function' || !info.isDirectory()) return null
-    const real = await canonicalPath(root)
-    return typeof real === 'string' && real.length > 0 ? real : null
+    const rows = await store.readActivityTail(tower.paths.activity, CLEANUP_ACTIVITY_TAIL + 1)
+    if (!Array.isArray(rows)) return cleanupActivityUnavailable(CLEANUP_ACTIVITY_TAIL)
+    return availableCleanupActivityReport(cleanupActivityReport(rows, { limit: CLEANUP_ACTIVITY_TAIL }))
   } catch {
-    return null
+    return cleanupActivityUnavailable(CLEANUP_ACTIVITY_TAIL)
   }
-}
-
-/**
- * Existing reservation helper keys, normalized for both the configured lexical
- * root and its canonical real location so ownership collisions are recognized
- * across path aliases. Pure read of state.
- * @param {any} state
- * @param {string} root
- * @param {string | null} canonicalRoot
- * @returns {string[]}
- */
-function reservedCleanupKeys(state, root, canonicalRoot) {
-  const keys = new Set()
-  for (const candidateRoot of [root, canonicalRoot]) {
-    if (typeof candidateRoot !== 'string' || candidateRoot.length === 0) continue
-    try {
-      const reserved = reservedCheckoutPaths(state, candidateRoot)
-      if (reserved && typeof reserved.keys === 'function') {
-        for (const key of reserved.keys()) keys.add(String(key))
-      }
-    } catch {
-      // A reservation read failure never grants ownership; the candidate is
-      // kept by the other safety facts instead.
-    }
-  }
-  return [...keys]
-}
-
-/**
- * Derive the canonical location an absent recorded path would occupy by
- * canonicalizing its nearest existing ancestor. Only lstat-proven ENOENT
- * ancestors are skipped; any permission/unknown failure or an existing
- * ancestor that cannot be canonicalized returns null (unavailable), never a
- * lexical guess.
- * @param {string} recordedPath
- * @param {{ lstat: (target: string) => Promise<any>, canonicalPath: (target: string) => Promise<string> }} io
- * @returns {Promise<string | null>}
- */
-async function expectedAbsentCanonicalPath(recordedPath, io) {
-  const current = path.resolve(recordedPath)
-  const tail = [path.basename(current)]
-  let parent = path.dirname(current)
-  for (;;) {
-    try {
-      const canonical = await io.canonicalPath(parent)
-      if (typeof canonical === 'string' && canonical.length > 0 && path.isAbsolute(canonical)) {
-        return path.join(canonical, ...tail)
-      }
-      return null
-    } catch {
-      // The parent may simply be absent; inspect it without following links.
-    }
-    try {
-      await io.lstat(parent)
-    } catch (error) {
-      if (/** @type {any} */ (error)?.code === 'ENOENT') {
-        const next = path.dirname(parent)
-        if (next === parent) return null
-        tail.unshift(path.basename(parent))
-        parent = next
-        continue
-      }
-      return null
-    }
-    // The parent exists but could not be canonicalized: unknown, not absent.
-    return null
-  }
-}
-
-/**
- * Read-only filesystem/directory truth for one recorded worktree path.
- * `lstat` failure with ENOENT is a proven absent directory (category B
- * candidate); EACCES/other failures and unavailable capabilities are explicit
- * `unavailable`, never missing. A symlink/junction at the recorded path is a
- * redirect, handled by the pure ownership rule. An existing directory is
- * canonicalized through the ownership port. No path is created, followed for
- * removal or modified.
- * @param {any} tower
- * @param {string} recordedPath
- */
-async function readWorktreeLocation(tower, recordedPath) {
-  const store = tower.deps?.store
-  const canonicalPath = tower.deps?.ownership?.canonicalPath
-  if (typeof store?.lstat !== 'function' || typeof canonicalPath !== 'function') return { state: 'unavailable' }
-  /** @type {any} */
-  let info
-  try {
-    info = await store.lstat(recordedPath)
-  } catch (error) {
-    if (/** @type {any} */ (error)?.code === 'ENOENT') {
-      const expectedCanonicalPath = await expectedAbsentCanonicalPath(recordedPath, {
-        lstat: (target) => store.lstat(target),
-        canonicalPath: (target) => canonicalPath(target),
-      })
-      return { state: 'missing', expectedCanonicalPath }
-    }
-    return { state: 'unavailable' }
-  }
-  if (!info) return { state: 'unavailable' }
-  if (typeof info.isSymbolicLink === 'function' && info.isSymbolicLink()) return { state: 'symlink' }
-  if (typeof info.isDirectory !== 'function' || !info.isDirectory()) return { state: 'other' }
-  try {
-    const canonical = await canonicalPath(recordedPath)
-    return typeof canonical === 'string' && canonical.length > 0
-      ? { state: 'directory', canonicalPath: canonical }
-      : { state: 'unavailable' }
-  } catch {
-    return { state: 'unavailable' }
-  }
-}
-
-/**
- * Normalize the single fresh `git worktree list` observation for the pure
- * rule. Each registration path is canonicalized where it still exists so a
- * symlinked/aliased root compares by real location; a stale missing path falls
- * back to its normalized recorded path. A malformed catalog is unavailable
- * evidence (`worktree-list-failed`), never an empty confirmed registry.
- * @param {any} entries
- * @param {any} tower
- */
-async function readRegisteredFacts(entries, tower) {
-  if (!Array.isArray(entries)) return { available: false, reason: CLEANUP_PLAN_REASONS.worktreeListFailed, entries: [] }
-  const canonicalPath = tower.deps?.ownership?.canonicalPath
-  const normalized = []
-  for (const entry of entries) {
-    if (!isPlainRecord(entry) || typeof entry.path !== 'string' || entry.path.length === 0) {
-      return { available: false, reason: CLEANUP_PLAN_REASONS.worktreeListFailed, entries: [] }
-    }
-    let canonical = null
-    if (typeof canonicalPath === 'function' && path.isAbsolute(entry.path)) {
-      try {
-        const real = await canonicalPath(entry.path)
-        if (typeof real === 'string' && path.isAbsolute(real)) canonical = real
-      } catch {
-        canonical = null
-      }
-    }
-    normalized.push({
-      path: entry.path,
-      canonicalPath: canonical,
-      branch: typeof entry.branch === 'string' && entry.branch.length > 0 ? entry.branch : null,
-      head: typeof entry.head === 'string' && entry.head.length > 0 ? entry.head : null,
-    })
-  }
-  return { available: true, reason: null, entries: normalized }
-}
-
-/**
- * Stable read-failure reason for a cleanliness/HEAD probe. Never copies raw
- * error text or absolute paths into output.
- * @param {any} error
- * @param {any} signal
- * @param {string} fallback
- * @returns {string}
- */
-function cleanupProbeFailureReason(error, signal, fallback) {
-  if (aborted(signal) || error?.cancelled === true || error?.name === 'AbortError' || error?.code === 'ABORT_ERR') {
-    return CLEANUP_PLAN_REASONS.cancelled
-  }
-  if (error?.timedOut === true || error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError') {
-    return CLEANUP_PLAN_REASONS.gitTimeout
-  }
-  const message = String(error?.message ?? '')
-  if (
-    error?.code === 'ENOENT' ||
-    /\bENOENT\b/i.test(message) ||
-    /not recognized as an internal or external command/i.test(message) ||
-    /command not found/i.test(message)
-  ) {
-    return CLEANUP_PLAN_REASONS.gitUnavailable
-  }
-  return fallback
-}
-
-/**
- * Read cleanliness of one live worktree without optional Git locks: the
- * `--no-optional-locks` form of `git status --porcelain` cannot refresh/write
- * the index while answering. Cleanliness is a fact for every registered
- * candidate; a failure keeps the item with an explicit unavailable reason.
- * @param {any} vcs
- * @param {string} target canonical real worktree directory
- * @param {any} options bounded read options (signal/timeout)
- */
-async function readWorktreeCleanliness(vcs, target, options) {
-  try {
-    const output = await vcs.git(target, ['--no-optional-locks', 'status', '--porcelain'], options)
-    if (typeof output !== 'string') {
-      return { state: 'unavailable', reason: CLEANUP_PLAN_REASONS.cleanlinessUnavailable }
-    }
-    return { state: output.trim().length === 0 ? 'clean' : 'dirty' }
-  } catch (error) {
-    return {
-      state: 'unavailable',
-      reason: cleanupProbeFailureReason(error, options?.signal, CLEANUP_PLAN_REASONS.cleanlinessUnavailable),
-    }
-  }
-}
-
-/**
- * Read actual worktree HEAD as a full 40-hex commit. Any failure or malformed
- * value is null; the pure rule keeps the item as `merge-evidence-missing`.
- * @param {any} vcs
- * @param {string} target
- * @param {any} options
- * @returns {Promise<string | null>}
- */
-async function readWorktreeHead(vcs, target, options) {
-  try {
-    const output = await vcs.git(target, ['rev-parse', 'HEAD'], options)
-    const sha = String(output ?? '').trim()
-    return isFullSha(sha) ? sha : null
-  } catch {
-    return null
-  }
-}
-
-/**
- * Read the recorded merge commit's parents and whether the recorded baseline
- * lies on the first parent's lineage. Used only for local branch merges; a PR
- * claim never falls back here. Missing/unreadable values stay null (and the
- * pure rule keeps `merge-evidence-missing`).
- * @param {any} vcs
- * @param {string} root main repository checkout
- * @param {any} mission merged local mission
- * @param {any} options
- */
-async function readLocalMergeEvidence(vcs, root, mission, options) {
-  /** @type {{ mergeParents: string[] | null, baselineAncestor: boolean | null }} */
-  const absent = { mergeParents: null, baselineAncestor: null }
-  const worktree = mission?.worktree
-  if (!isFullSha(mission?.mergedCommit) || !isPlainRecord(worktree) || !isFullSha(worktree.baseCommit)) return absent
-  let output = null
-  try {
-    output = await vcs.tryGit(root, ['rev-list', '--parents', '-n', '1', mission.mergedCommit], options)
-  } catch {
-    output = null
-  }
-  if (typeof output !== 'string') return absent
-  const tokens = output.trim().split(/\s+/).filter(Boolean)
-  if (tokens.length === 0 || tokens[0] !== mission.mergedCommit) return absent
-  const mergeParents = tokens.slice(1)
-  if (mergeParents.length !== 2) return { mergeParents, baselineAncestor: null }
-  if (mergeParents[0] === worktree.baseCommit) return { mergeParents, baselineAncestor: true }
-  let baselineAncestor = false
-  try {
-    baselineAncestor = (await vcs.tryGit(root, ['merge-base', '--is-ancestor', worktree.baseCommit, mergeParents[0]], options)) !== null
-  } catch {
-    baselineAncestor = false
-  }
-  return { mergeParents, baselineAncestor }
-}
-
-/**
- * Read-only probe object with the same surface `observeMissionLanding` uses,
- * backed only by the VcsPort reads so no Tower write-capable wrapper is
- * reached. The existing read-only landing observation supplies the advisory
- * evidence for non-merged live records.
- * @param {any} tower
- * @param {any} vcs
- * @param {any} options
- */
-function landingProbeFor(tower, vcs, options) {
-  const root = tower.root
-  /** @param {string} cwd @param {string} ref */
-  const revParse = async (cwd, ref) => String(await vcs.revParse(cwd, ref)).trim()
-  return {
-    root,
-    revParse,
-    /** @param {any} mission */
-    branchTip: async (mission) => {
-      const branch = typeof mission?.worktree?.branch === 'string' ? mission.worktree.branch : ''
-      if (branch.length === 0) throw new Error('mission has no branch to resolve')
-      return revParse(root, `refs/heads/${branch}`)
-    },
-    /** @param {string} cwd @param {string} ancestor @param {string} descendant */
-    isAncestor: async (cwd, ancestor, descendant) => Boolean(await vcs.isAncestor(cwd, ancestor, descendant)),
-    /** @param {string} cwd @param {string[]} args */
-    tryGit: async (cwd, args) => vcs.tryGit(cwd, args, options),
-  }
-}
-
-/**
- * Gather fresh read-only facts for the pure #407 plan and delegate every
- * decision to `buildWorktreeCleanupPlan`. No lock, timer, state/activity/Git/
- * filesystem write, or teardown helper is called. Partial probe failures only
- * affect their own candidate; they never blank inventory or other decisions.
- * @param {{ tower: any, state: any, settings: any, root: string, signal: any, options: any, vcs: any, registeredInput: any }} facts
- */
-async function collectCleanupPlan(facts) {
-  const { tower, state, settings, root, signal, options, vcs, registeredInput } = facts
-  const cancelled = () => cancelledCleanupPlan(state, settings, root)
-  if (aborted(signal)) return cancelled()
-  if (isPlainRecord(registeredInput) && registeredInput.available === false && registeredInput.reason === CLEANUP_PLAN_REASONS.cancelled) {
-    return cancelled()
-  }
-  const canonicalRoot = await canonicalWorktreeRoot(tower, root)
-  if (aborted(signal)) return cancelled()
-  const registered = isPlainRecord(registeredInput) && registeredInput.available === true
-    ? await readRegisteredFacts(registeredInput.entries, tower)
-    : registeredInput
-  if (aborted(signal)) return cancelled()
-  const reservedKeys = reservedCleanupKeys(state, root, canonicalRoot)
-  const canGit = (/** @type {string} */ name) => Boolean(vcs && typeof vcs[name] === 'function')
-  const landingProbe = canGit('revParse') && canGit('isAncestor') && canGit('tryGit')
-    ? landingProbeFor(tower, vcs, options)
-    : null
-  const missions = Array.isArray(state?.missions) ? state.missions : []
-  /** @type {Record<string, any>} */
-  const observedMissions = {}
-  for (const mission of missions) {
-    if (aborted(signal)) return cancelled()
-    if (!isPlainRecord(mission) || !mission.worktree || mission.worktreeRemovedAt) continue
-    const worktree = mission.worktree
-    if (!isPlainRecord(worktree) || typeof worktree.path !== 'string' || worktree.path.length === 0 || !path.isAbsolute(worktree.path)) {
-      continue
-    }
-    const missionId = typeof mission.id === 'string' ? mission.id : ''
-    /** @type {Record<string, any>} */
-    const observed = {}
-    observed.location = await readWorktreeLocation(tower, worktree.path)
-    if (aborted(signal)) return cancelled()
-    if (mission.status !== 'merged') {
-      // Advisory only: existing read-only landing observation, never a state
-      // change and never an executable decision.
-      if (typeof worktree.branch === 'string' && worktree.branch.length > 0 && landingProbe) {
-        try {
-          const landing = await observeMissionLanding(landingProbe, /** @type {any} */ (state).base, mission)
-          observed.landed = landing?.landed === true
-        } catch {
-          observed.landed = false
-        }
-        if (aborted(signal)) return cancelled()
-      }
-      observedMissions[missionId] = observed
-      continue
-    }
-    if (observed.location.state === 'directory' && typeof observed.location.canonicalPath === 'string') {
-      const target = observed.location.canonicalPath
-      if (canGit('git')) {
-        observed.clean = await readWorktreeCleanliness(vcs, target, options)
-        if (aborted(signal)) return cancelled()
-        observed.head = await readWorktreeHead(vcs, target, options)
-        if (aborted(signal)) return cancelled()
-      } else {
-        observed.clean = { state: 'unavailable', reason: CLEANUP_PLAN_REASONS.gitUnavailable }
-        observed.head = null
-      }
-      const prClaimed = mission.landing === 'pr' ||
-        (mission.pr !== undefined && mission.pr !== null) ||
-        (mission.landingOrigin !== undefined && mission.landingOrigin !== null)
-      if (!prClaimed && canGit('tryGit')) {
-        Object.assign(observed, await readLocalMergeEvidence(vcs, tower.root, mission, options))
-        if (aborted(signal)) return cancelled()
-      }
-    }
-    observedMissions[missionId] = observed
-  }
-  if (aborted(signal)) return cancelled()
-  return buildWorktreeCleanupPlan({
-    state,
-    settings,
-    root,
-    canonicalRoot,
-    reservedKeys,
-    observations: { registered, missions: observedMissions },
-  })
 }
 
 /**
  * Run the read-only `tower_inspect` cleanup view. Only `tower.load()`, the
- * resolved config, one bounded `listWorktrees` read and bounded read-only
- * filesystem/ownership/VcsPort probes for the #407 plan are used. A Git/catalog
+ * resolved config, one bounded `listWorktrees` read, bounded read-only
+ * filesystem/ownership/VcsPort probes for the #407 plan and one bounded
+ * `readActivityTail` read for the #408 activity window are used. A Git/catalog
  * failure (including timeout or cancellation) still resolves to a successful
  * JSON projection: `advisory.available:false`, `count:null`, empty items and a
  * stable reason, while state inventory stays exact and plan rows are kept with
@@ -684,6 +259,7 @@ export async function runCleanupView(args, exec, deps) {
   const settings = cleanupSettings(tower.config)
   const inventory = cleanupInventory(state)
   const root = teardownWorktreeRoot(tower)
+  const activity = await readCleanupActivity(tower)
   // The caller may abort the signal while listWorktrees is awaiting; keep it
   // un-narrowed so the post-await check still observes a later abort.
   const signal = /** @type {any} */ (exec?.signal ?? null)
@@ -694,7 +270,7 @@ export async function runCleanupView(args, exec, deps) {
   /** @param {any} advisory @param {any} registeredInput */
   const finish = async (advisory, registeredInput) => {
     const plan = await collectCleanupPlan({ tower, state, settings, root, signal, options, vcs, registeredInput })
-    return { settings, inventory, advisory, plan }
+    return { settings, inventory, advisory, plan, activity }
   }
   if (aborted(signal)) {
     return finish(advisoryUnavailable(CLEANUP_ADVISORY_UNAVAILABLE_REASON.cancelled, root), {

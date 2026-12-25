@@ -101,6 +101,15 @@ export async function writeStateWithClosures(tower, state, held) {
   } catch {
     // scheduling a tick is advisory; the durable state is already committed
   }
+  // #408: every committed state write arms the repo-level auto-cleanup debounce
+  // here, still inside the lock, without cleanup work or lock re-entry. Like the
+  // scheduler hook above, a scheduling failure is advisory and never fails the
+  // merge/state write that already landed.
+  try {
+    tower.cleanupRuntime?.onStateCommitted?.(tower, state)
+  } catch {
+    // scheduling automatic cleanup is advisory; the durable state is committed
+  }
   const closed = reports.filter((report) => Array.isArray(report.closed) && report.closed.length > 0)
   if (closed.length > 0) {
     await appendFindingClosureActivity(
