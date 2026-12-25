@@ -22,6 +22,7 @@ import {
   CLEANUP_PLAN_ADVISORIES,
   CLEANUP_PLAN_ADVISORY_VALUES,
   CLEANUP_PLAN_CATEGORY,
+  CLEANUP_PLAN_REVIEW_CHECKOUT_CATEGORY,
   CLEANUP_PLAN_CATEGORIES,
   CLEANUP_PLAN_REASONS,
   CLEANUP_PLAN_REASON_VALUES,
@@ -228,7 +229,12 @@ test('cleanup plan vocabulary is exported, stable and frozen', () => {
   assert.equal(CLEANUP_PLAN_REASONS.surveyNotFinished, 'survey-not-finished')
   assert.equal(CLEANUP_PLAN_REASONS.liveOwner, 'live-owner')
   assert.equal(CLEANUP_PLAN_REASONS.livenessUnavailable, 'liveness-unavailable')
-  assert.deepEqual([...CLEANUP_PLAN_CATEGORIES], ['worktree', 'sandbox'])
+  assert.equal(CLEANUP_PLAN_REVIEW_CHECKOUT_CATEGORY, 'review-checkout')
+  assert.equal(CLEANUP_PLAN_REASONS.reviewCheckoutActive, 'review-checkout-active')
+  assert.equal(CLEANUP_PLAN_REASONS.activeReservation, 'active-reservation')
+  assert.equal(CLEANUP_PLAN_REASON_VALUES.includes('review-checkout-active'), true, '#410 adds the D active reason')
+  assert.equal(CLEANUP_PLAN_REASON_VALUES.includes('active-reservation'), true, '#410 adds the D reservation reason')
+  assert.deepEqual([...CLEANUP_PLAN_CATEGORIES], ['worktree', 'sandbox', 'review-checkout'])
   assert.equal(CLEANUP_PLAN_REASON_VALUES.includes('landed-unrecorded'), false, 'advisories are separate from reasons')
   assert.equal(Object.isFrozen(CLEANUP_PLAN_ACTIONS), true)
   assert.equal(Object.isFrozen(CLEANUP_PLAN_REASONS), true)
@@ -346,7 +352,10 @@ test('cleanup plan pure decision table: eligible A remove, missing B reconcile, 
   }, [decision('keep', 'ownership-unclear')])
   add('path also claimed by a roster review checkout => ownership-unclear', {
     roster: [{ name: 'reviewer-1', missionId: 'M2', reviewCheckout: candidatePath('M1') }],
-  }, [decision('keep', 'ownership-unclear')])
+  }, [
+    decision('keep', 'ownership-unclear'),
+    decision('keep', 'ownership-unclear', { missionId: 'M2', path: path.resolve(candidatePath('M1')) }),
+  ])
   add('path reserved for an in-flight provision => ownership-unclear', {
     reservedKeys: [keyOf(candidatePath('M1'))],
   }, [decision('keep', 'ownership-unclear')])
@@ -630,7 +639,7 @@ test('cleanup plan pure table: cancelled observation, malformed truthy records a
     { missionId: 'M3', path: path.resolve(candidatePath('M3')), action: 'keep', reason: 'directory-unavailable', advisories: [] },
   ], 'stamped-removed and worktree-less build records are excluded; a recorded survey sandbox is a kept C row without observations')
   assert.deepEqual(excluded.decisions.map((decision) => decision.category), ['worktree', 'sandbox'])
-  assert.deepEqual(excluded.aggregates.byCategory, { worktree: 1, sandbox: 1 })
+  assert.deepEqual(excluded.aggregates.byCategory, { worktree: 1, sandbox: 1, 'review-checkout': 0 })
 })
 
 test('cleanup plan pure aggregates: exact counts by category/action/reason with advisories counted separately', () => {
@@ -675,7 +684,7 @@ test('cleanup plan pure aggregates: exact counts by category/action/reason with 
   Object.assign(expectedReasonCounts, { eligible: 3, dirty: 1, 'head-moved': 1, 'merge-evidence-missing': 1, 'status-not-merged': 3 })
   assert.deepEqual(result.aggregates, {
     total: 9,
-    byCategory: { worktree: 9, sandbox: 0 },
+    byCategory: { worktree: 9, sandbox: 0, 'review-checkout': 0 },
     byAction: { remove: 2, reconcile: 1, keep: 6 },
     byReason: expectedReasonCounts,
     byAdvisory: { 'landed-unrecorded': 2 },
@@ -701,7 +710,7 @@ test('cleanup plan pure aggregates: exact counts by category/action/reason with 
   Object.assign(disabledReasonCounts, { 'auto-cleanup-disabled': 3, dirty: 1, 'head-moved': 1, 'merge-evidence-missing': 1, 'status-not-merged': 3 })
   assert.deepEqual(disabled.aggregates, {
     total: 9,
-    byCategory: { worktree: 9, sandbox: 0 },
+    byCategory: { worktree: 9, sandbox: 0, 'review-checkout': 0 },
     byAction: { remove: 0, reconcile: 0, keep: 9 },
     byReason: disabledReasonCounts,
     byAdvisory: { 'landed-unrecorded': 2 },
@@ -717,7 +726,7 @@ test('cleanup plan pure: empty state zeros, input immutability, pure imports and
     decisions: [],
     aggregates: {
       total: 0,
-      byCategory: { worktree: 0, sandbox: 0 },
+      byCategory: { worktree: 0, sandbox: 0, 'review-checkout': 0 },
       byAction: { remove: 0, reconcile: 0, keep: 0 },
       byReason: Object.fromEntries(CLEANUP_PLAN_REASON_VALUES.map((reason) => [reason, 0])),
       byAdvisory: { 'landed-unrecorded': 0 },
@@ -743,14 +752,19 @@ test('cleanup plan pure: empty state zeros, input immutability, pure imports and
   first.decisions[0].advisories.push('mutated-by-caller')
   assert.deepEqual(buildWorktreeCleanupPlan(input).decisions[0].advisories, [], 'no shared mutable decision state')
 
-  // The pure module imports only node:path, the pure forge model and the pure
-  // shape registry (#409 resolves survey shape through shapeFor), and has no
-  // filesystem/process/timer/deletion/write surface in executable code.
+  // The pure plan imports only node:path, the pure forge model, the pure shape
+  // registry and the pure #410 D-rules module, and has no filesystem/process/
+  // timer/deletion/write surface in executable code.
   const source = fs.readFileSync(new URL('../domain/integration/cleanup-plan.js', import.meta.url), 'utf8')
   const imports = [...source.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1])
-  assert.deepEqual(imports.sort(), ['../forge/model.js', '../shapes/index.js', 'node:path'])
-  for (const forbidden of ['node:fs', 'node:child_process', 'node:worker_threads', 'setTimeout', 'setInterval', 'writeState', 'appendActivity', 'rmSync', 'unlinkSync', 'worktree remove']) {
-    assert.equal(source.includes(forbidden), false, `pure module must not contain ${forbidden}`)
+  assert.deepEqual(imports.sort(), ['../forge/model.js', '../shapes/index.js', './cleanup-review-checkout.js', 'node:path'])
+  const dSource = fs.readFileSync(new URL('../domain/integration/cleanup-review-checkout.js', import.meta.url), 'utf8')
+  const dImports = [...dSource.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1])
+  assert.deepEqual(dImports.sort(), ['../vocabulary.js', 'node:path'])
+  for (const pureSource of [source, dSource]) {
+    for (const forbidden of ['node:fs', 'node:child_process', 'node:worker_threads', 'setTimeout', 'setInterval', 'writeState', 'appendActivity', 'rmSync', 'unlinkSync', 'worktree remove']) {
+      assert.equal(pureSource.includes(forbidden), false, `pure module must not contain ${forbidden}`)
+    }
   }
 
   // Direct table for the exported expected-tip helper (same rules the plan uses).

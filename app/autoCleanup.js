@@ -1,15 +1,21 @@
-// #408/#409: automatic cleanup executor for merged recorded main worktrees
-// (A/B) and finished surveys' disposable detached sandboxes (C).
+// #408/#409/#410: automatic cleanup executor for merged recorded main worktrees
+// (A/B), finished surveys' disposable detached sandboxes (C) and merged
+// missions' still-recorded disposable review checkouts (D).
 //
 // One round is a sequence of independent candidates chosen by the SAME pure
 // plan as the read-only `cleanup` view (`domain/integration/cleanup-plan.js`).
 // Only a proven live merged A worktree (`remove`), proven missing merged B
-// record (`reconcile`) or a finished survey sandbox with no live owner and
+// record (`reconcile`), a finished survey sandbox with no live owner and
 // valid ownership/root (`remove` live registered checkout, `reconcile` proven
-// absent directory) is executed; every keep, disabled, non-terminal or
-// unavailable row is untouched. Category C uses the same caller-held-lock
-// physical helper (`removeDisposableWorktree`, #405); it never writes legacy
-// `sandboxCleanupError` on automatic failure and never self-triggers a retry.
+// absent directory), or a merged mission's inactive/unreserved review checkout
+// (`remove` live registered directory or empty shell, `reconcile` proven absent
+// directory) is executed; every keep, disabled, non-terminal or unavailable row
+// is untouched. Category C uses the same caller-held-lock physical helper
+// (`removeDisposableWorktree`, #405) and category D uses the #405 lock-free
+// `removeDisposableReviewCheckout` helper (bounded retry/force plus proven
+// empty residual shell); neither writes a legacy cleanup-error field on
+// automatic failure and neither self-triggers a retry. D never requires a clean
+// tree, attached HEAD or branch.
 //
 // Lock order and authority:
 //  1. A cheap read-only plan shortlist runs outside every lock. No candidate ->
@@ -41,13 +47,19 @@
 import path from 'node:path'
 import { validateState } from '../domain/state.js'
 import { shapeFor } from '../domain/shapes/index.js'
-import { CLEANUP_PLAN_REASONS, cleanupSandboxRecordOwnership, cleanupWorktreeRecordOwnership } from '../domain/integration/cleanup-plan.js'
+import {
+  CLEANUP_PLAN_REASONS,
+  cleanupSandboxRecordOwnership,
+  cleanupWorktreeRecordOwnership,
+} from '../domain/integration/cleanup-plan.js'
 import {
   CLEANUP_FAILURE_REASONS,
   buildCleanupActivity,
 } from '../domain/integration/cleanup-activity.js'
 import { removeDisposableWorktree } from './disposableCleanup.js'
+import { executeReviewCheckoutCandidate } from './reviewCleanup.js'
 import {
+  canonicalStateClaimKey,
   cleanupAdvisoryFailureReason,
   cleanupSettings,
   gatherCleanupPlan,
@@ -479,6 +491,14 @@ async function executeSandboxCandidate(tower, candidate, context) {
  */
 async function executeCandidate(tower, candidate, context) {
   if (candidate.category === 'sandbox') return executeSandboxCandidate(tower, candidate, context)
+  if (candidate.category === 'review-checkout') {
+    return executeReviewCheckoutCandidate(
+      { loadFreshState, readFreshPlan, appendCleanupActivityBestEffort, errorText, logWarn, logDebug, canonicalClaimKey: canonicalStateClaimKey, autoPhase: AUTO_CLEANUP_PHASE, autoTool: AUTO_CLEANUP_TOOL },
+      tower,
+      candidate,
+      context,
+    )
+  }
   const { settings, now, disposed, signal, probeOptions, removalOptions, log, observeLiveness } = context
   /** @type {any} */
   let phaseResult

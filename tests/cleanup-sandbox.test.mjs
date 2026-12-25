@@ -339,7 +339,7 @@ test('category C pure aggregates with mixed A/B/C rows preserve state mission or
   ])
   assert.deepEqual(result.aggregates, planAggregates(result.decisions))
   assert.equal(result.aggregates.total, 5)
-  assert.deepEqual(result.aggregates.byCategory, { worktree: 1, sandbox: 4 })
+  assert.deepEqual(result.aggregates.byCategory, { worktree: 1, sandbox: 4, 'review-checkout': 0 }, '#410 adds the zero-initialized D category')
   assert.deepEqual(result.aggregates.byAction, { remove: 2, reconcile: 1, keep: 2 })
   assert.equal(result.aggregates.byReason.eligible, 3)
   assert.equal(result.aggregates.byReason['survey-not-finished'], 1)
@@ -824,7 +824,7 @@ test('real repo category C success: completed/abandoned/observed-gone sandboxes 
       { category: 'sandbox', missionId: records.unavailable.id, path: path.resolve(records.unavailable.target), action: 'keep', reason: CLEANUP_PLAN_REASONS.livenessUnavailable, advisories: [] },
     ])
     assert.deepEqual(view.plan.aggregates, planAggregates(view.plan.decisions))
-    assert.deepEqual(view.plan.aggregates.byCategory, { worktree: 0, sandbox: 4 })
+    assert.deepEqual(view.plan.aggregates.byCategory, { worktree: 0, sandbox: 4, 'review-checkout': 0 })
     assert.deepEqual(view.plan.aggregates.byAction, { remove: 0, reconcile: 0, keep: 4 })
     assert.equal(view.plan.aggregates.byReason['survey-not-finished'], 1)
     assert.equal(view.plan.aggregates.byReason['live-owner'], 2)
