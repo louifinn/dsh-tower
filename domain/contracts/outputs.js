@@ -650,7 +650,8 @@ const SCHEMAS = {
   ),
   importLegacy: S.obj({ ok: S.bool, summary: S.obj(), snapshot: S.obj() }, ['ok', 'summary']),
   legacyMap: S.obj({ ok: S.bool, map: S.obj(), maps: S.arr(S.obj()) }, ['ok']),
-  // #163 Phase 3: one schema for six views; `view` identifies which shape the
+  // #163 Phase 3: one open schema for the tower_inspect views (#406 adds
+  // cleanup); `view` identifies which shape the
   // value carries and the view-specific fields stay additive.
   inspect: S.obj({ view: S.str }, ['view']),
   // ADR 0025 (#357): the bounded blocking `wait` output contract was removed

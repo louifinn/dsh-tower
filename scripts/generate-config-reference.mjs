@@ -9,7 +9,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { Config, configSurface, resolveTowerConfig } from '../domain/config/schema.js'
+import { Config, configKeyEntries, configSurface, resolveTowerConfig } from '../domain/config/schema.js'
 import { SURFACE_BASELINE_FILE, surfaceLine } from '../domain/surface.js'
 import { readBaseline } from './lib/surface.mjs'
 
@@ -26,18 +26,11 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
  * @returns {{ key: string, value: string, description: string }[]}
  */
 export function configReferenceRows(config = Config, defaults = resolveTowerConfig({})) {
-  const rows = []
-  for (const [key, schema] of Object.entries(config?.dict ?? {})) {
-    const dict = schema?.dict
-    if (dict && typeof dict === 'object') {
-      for (const [child, childSchema] of Object.entries(dict)) {
-        rows.push(format(`${key}.${child}`, childSchema, schema, defaults))
-      }
-    } else {
-      rows.push(format(key, schema, config, defaults))
-    }
-  }
-  return rows
+  // #406: one row per counted key. Boolean-switch groups (for example
+  // worktrees.autoCleanup.*) contribute one row per leaf, while mixed nested
+  // objects keep their single object-valued row; configKeyEntries is the one
+  // traversal the surface, gate and reference all share.
+  return configKeyEntries(config).map(({ key, schema, parent }) => format(key, schema, parent, defaults))
 }
 
 function format(key, schema, parent, defaults) {

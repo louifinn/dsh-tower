@@ -159,6 +159,18 @@ These keys are tuning/settings, not component rows: `scheduler.enabled`, `schedu
 editability matrix, admission policy and human loop are documented in
 [scheduler.md](scheduler.md).
 
+## Automatic cleanup policy (`worktrees.autoCleanup`, #406)
+
+`worktrees.autoCleanup` is a nested `optional-config` object under the existing `worktrees` section (not a new section or component row; see [Component surface](component-surface.md)). It carries five independent booleans, all counted config keys:
+
+- `enabled` defaults `true`: the automatic-cleanup master switch. `false` disables automatic cleanup only; explicit teardown, state commits, merges and the scheduler are unchanged.
+- `includeAbandoned` defaults `false`: opt-in extension that also considers abandoned missions' main worktrees and review checkouts when the existing liveness rules prove no live owner. It is never required for survey sandboxes.
+- `includeSandboxes`, `includeReviewCheckouts` and `includeLeftovers` each default `true`: independent category switches for finished surveys' disposable sandboxes, roster-recorded review checkouts, and empty or Tower-registered-link-only leftover directories under the worktree root. Unrecorded registered worktrees stay advisory only and are never leftovers.
+
+A missing `autoCleanup` section, a missing `worktrees` section or `{}` yields all five defaults. A partial object inherits only the keys it omits, and an explicit `false` is preserved: code defaults are overlaid by profile config, then repository config, with no implicit coupling between the five keys. Each raw layer is validated strictly before resolution: a non-plain-object `autoCleanup` (including `null`, array, string, number or boolean) or any non-boolean value for a known key (`null`, `"true"`, `0`, `1`, arrays or objects) fails with `config-invalid`; an unknown nested key fails with `config-unknown-key`. There is no type coercion or silent drop, and this release adds no environment or CLI override and no numeric threshold. Existing validation and profile-only restrictions are unchanged.
+
+The #406 slice is configuration plus a read-only baseline: inside `tower_script`, all five roles can call the read-only facade method `tower.repo.cleanup({})` (the internal `cleanup` inspect view) to read the five effective values, state-derived residual inventory and the category-E advisory (see [Tools reference](tools.md)); it performs no automatic cleanup, deletion or scheduling. All five keys are classified in [surface-budget.md](surface-budget.md) and [component-surface.json](../../scripts/component-surface.json).
+
 ## Forge and PR landing (`forge`, `landing`, #266, ADR 0020)
 
 Four keys in two sections were added by M327; both default to the pre-existing branch-only behaviour. They are classified `optional-config` in `scripts/component-surface.json` and are not component rows. **No token, credential or secret key exists in the schema**: unknown keys such as `forge.token` or `landing.tokens` are refused with `config-unknown-key`.
@@ -301,15 +313,17 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
   execution is governed by [ADR 0013](../adr/0013-durable-jobs-and-wakeups.md).
 - `perf.ciCoarseCeilingMs` (natural, `1..600000`, default `30000`): the **coarse absolute ceiling**
   the dual CI gate enforces. The committed baseline is
-  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), recaptured for the 3.0 facade with the
-  real harness defaults `--reps 15 --warmup 2` from clean `c3ef7d5` on a shared Windows host: **78
-  call-SLO rows** — 13 real `tower_script` rows per fixture across six fixtures. Its worst measured row
-  is an `injected-slow-disk` row at p99 **389 ms**. The default 30,000 ms is about **77×** that worst
-  row. It is a coarse catastrophic-regression bound only, intentionally not the 1000 ms SLO target and
-  not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms. The #349-era 90-row
-  `dad096a` baseline (worst `injected-slow-disk/tower_script operational read[doctor]` 252 ms, measured removed direct
-  tools) and the #348-era 72-row `8d5eed3` baseline (11,150 ms) are history only, retained in the
-  [#349 performance report](../operations/perf-349.md).
+  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), recaptured by #406/R446 for the 3.0 facade
+  with the real harness defaults `--reps 15 --warmup 2` from clean
+  `15a23d2fbb27fae64b3738b53c64aa0e3383eada` on a shared Windows host: **84 call-SLO rows** — 14 real
+  `tower_script` rows per fixture across six fixtures, including the measured read-only `repo.cleanup`
+  cleanup baseline. Its worst measured row is an `injected-slow-disk` doctor row at p99 **220 ms**. The
+  default 30,000 ms is about **136×** that worst row. It is a coarse catastrophic-regression bound only,
+  intentionally not the 1000 ms SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not
+  enforce 300 ms. The previous M323 recapture (78 rows from `c3ef7d5`, worst p99 389 ms) and the #349-era
+  90-row `dad096a` baseline (worst `injected-slow-disk/tower_script operational read[doctor]` 252 ms,
+  measured removed direct tools) and #348-era 72-row `8d5eed3` baseline (11,150 ms) are history only,
+  retained in the [#349 performance report](../operations/perf-349.md).
 - `perf.baselineRegressionTolerancePct` (natural, `0..1000`, default `200`): the **relative
   regression tolerance** against the committed baseline. For a positive tolerance a row is a
   baseline regression only on a **sustained** slowdown: its measured p99 **and** its measured
@@ -347,7 +361,8 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
    ceiling (`perf.ciCoarseCeilingMs`) plus the relative comparison (with the 50 ms noise floor
    above) against the committed baseline (`perf.baselineRegressionTolerancePct`). The committed
    baseline was measured on a shared Windows host with the harness defaults `--reps 15 --warmup 2`
-   on clean `c3ef7d5`, not in a quiet lab; the #347 harness is the measurement oracle. Precise SLO
+   on clean `15a23d2` (#406/R446 recapture of 84 rows including `repo.cleanup`), not in a quiet lab;
+   the #347 harness is the measurement oracle. Precise SLO
    tracking belongs to the benchmark report and a noise-controlled or scheduled precision bench,
    never to a single noisy shared-runner p99. `perf:gate` checks only the coarse ceiling and the
    baseline regression rule and does **not** enforce the 300 ms Phase-1 target or the 1000 ms sync

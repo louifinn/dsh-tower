@@ -211,6 +211,7 @@ domain/component-locale.js
 domain/component-rules.js
 domain/component-surface.js
 domain/components.js
+domain/config/auto-cleanup.js
 domain/config/command-owners.js
 domain/config/forge.js
 domain/config/schema.js
@@ -492,6 +493,7 @@ tools/teardown.js
 tools/test.js
 tools/verify.js
 tools/views/adopt.js
+tools/views/cleanup.js
 tools/views/diff.js
 tools/views/doctor.js
 tools/views/findings.js

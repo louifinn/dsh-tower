@@ -36,8 +36,9 @@ const CLIENT_FILES = fs
   .sort()
 const ALL_SOURCE = CLIENT_FILES.map((name) => fs.readFileSync(path.join(CLIENT_DIR, name), 'utf8')).join('\n')
 
-// #163 Phase 3: the six read-only views (status, roster, diff, preflight,
-// findings, doctor) are one tower_inspect toolview.
+// #163 Phase 3: the read-only views (status, roster, diff, preflight, findings,
+// doctor) are one tower_inspect toolview; #406 adds the seventh read-only view
+// cleanup to the same tool without adding a new tool card or badge.
 const TOOL_NAMES = [
   'tower_inspect',
   'tower_spawn',

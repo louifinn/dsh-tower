@@ -435,10 +435,11 @@ default 200: advisory async acceptance target, reported as not applicable by the
 harness), `perf.ciCoarseCeilingMs`
 (natural, 1..600000, default 30000: coarse absolute ceiling of the dual CI gate. The
 M291 baseline sizing row with worst p99 11,150 ms is **historical**, from the #348 decision time,
-not the current committed baseline: the current `scripts/perf-baseline.json` is the M323 recapture
-of 78 real `tower_script` rows measured on a shared Windows host from clean `c3ef7d5` at
-`--reps 15 --warmup 2`, with worst p99 389 ms, so 30,000 ms is about 77× that worst row. The earlier
-#349 90-row `dad096a` direct-tool baseline with worst p99 252 ms is history only. The ceiling is a coarse catastrophic bound, not the 300 ms Phase-1 goal or the
+not the current committed baseline: the current `scripts/perf-baseline.json` is the #406/R446 recapture
+of 84 real `tower_script` rows (including the measured read-only `repo.cleanup` row) measured on a shared
+Windows host from clean `15a23d2` at `--reps 15 --warmup 2`, with worst p99 220 ms, so 30,000 ms is about
+136× that worst row. The earlier M323 recapture of 78 rows from `c3ef7d5` with worst p99 389 ms and the
+#349 90-row `dad096a` direct-tool baseline with worst p99 252 ms are history only. The ceiling is a coarse catastrophic bound, not the 300 ms Phase-1 goal or the
 1000 ms sync target; `perf:gate` does not enforce 300 ms) and `perf.baselineRegressionTolerancePct`
 (natural, 0..1000, default 200: relative regression tolerance against the committed baseline; for
 a positive tolerance it also requires exceeding the fixed 50 ms absolute noise floor for sub-noise
@@ -482,6 +483,11 @@ record. Recorded as growth decisions in
 | `merge.maxBufferBytes` | tuning | Captured merge output buffer. |
 | `git.timeoutMs` | tuning | Default Git command timeout outside merge. |
 | `worktrees.root` | tuning | Default worktree placement. |
+| `worktrees.autoCleanup.enabled` | tuning | Nested `worktrees.autoCleanup` master switch for automatic cleanup policy (boolean, default true; #406/#403). False disables automatic cleanup only; explicit teardown, state commits, merges and the scheduler keep their existing behaviour. Not a component row. |
+| `worktrees.autoCleanup.includeAbandoned` | tuning | Nested opt-in extension for abandoned missions' main worktrees and review checkouts (boolean, default false; #406/#403). Independent of the other four booleans and never required for survey sandboxes. Not a component row. |
+| `worktrees.autoCleanup.includeSandboxes` | tuning | Nested category preference for finished surveys' disposable detached sandboxes (boolean, default true; #406/#403), independent of the other four booleans. Not a component row. |
+| `worktrees.autoCleanup.includeReviewCheckouts` | tuning | Nested category preference for review checkouts still recorded on roster entries (boolean, default true; #406/#403), independent of the other four booleans. Not a component row. |
+| `worktrees.autoCleanup.includeLeftovers` | tuning | Nested category preference for empty or Tower-link-only leftover directories under the worktree root (boolean, default true; #406/#403), independent of the other four booleans; unrecorded registered worktrees stay advisory only. Not a component row. |
 | `spawn.workerPreset` | core | Chooses the tool surface a worker receives. |
 | `spawn.models` | tuning | Profile-owned named model pool alias → `{provider, model, description?, reasoningEffort?, maxTokens?, fallback?}`; direct fallback is deduplicated, bounded to four candidates including the primary and never recursive. Governance stays elsewhere: a repository config cannot define models, and every alias must fit the live Host allowed routes (ADR 0027). |
 | `spawn.defaults` | tuning | Profile-owned default selections `{worker, reviewer, survey}`, each a defined `spawn.models` alias or `inherit`; omitted inherits the parent/tower model. It is the only routing selection a repository config may set (ADR 0027). |
@@ -522,7 +528,7 @@ record. Recorded as growth decisions in
 | `diagnostics.timing` | tuning | Opt-in per-call timing envelope: when on, tool results, refusals and guard denials carry `{ requestedAt, completedAt, durationMs }`. Off adds no field and nothing is persisted (#271). |
 | `perf.syncP99TargetMs` | tuning | Advisory SLO target (default 1000, range 1..600000) for each synchronous call-SLO row's p99; compared by the benchmark report consumer and the doctor `perf-latency` row, never asserted as a hard shared-runner CI target (#348). |
 | `perf.asyncAcceptanceP99TargetMs` | tuning | Advisory async acceptance SLO target (default 200, range 1..600000); validated and reported as not applicable because the #347 harness records only synchronous call rows and measures no async tool (async tools exist since 2.13.0). Async admission stays ADR 0013's gate, separate from this key (#348). |
-| `perf.ciCoarseCeilingMs` | tuning | Coarse absolute p99 ceiling (default 30000, range 1..600000) enforced by the dual CI perf gate for catastrophic regressions; about 77× the 389 ms worst row of the current M323 78-row `tower_script` committed baseline (clean `c3ef7d5`, `--reps 15 --warmup 2`, shared Windows host); the earlier #349 90-row `dad096a` 252 ms baseline and M291 11,150 ms sizing row are historical, not current; a breach fails unless an explicit dated waiver covers the exact row and class. Not the 300 ms target; the gate does not enforce that target (#348, #349 rework). |
+| `perf.ciCoarseCeilingMs` | tuning | Coarse absolute p99 ceiling (default 30000, range 1..600000) enforced by the dual CI perf gate for catastrophic regressions; about 136× the 220 ms worst row of the current #406/R446 84-row `tower_script` committed baseline (clean `15a23d2`, `--reps 15 --warmup 2`, shared Windows host, including the measured read-only `repo.cleanup` row); the earlier M323 `c3ef7d5` 78-row 389 ms recapture, #349 90-row `dad096a` 252 ms baseline and M291 11,150 ms sizing row are historical, not current; a breach fails unless an explicit dated waiver covers the exact row and class. Not the 300 ms target; the gate does not enforce that target (#348, #349 rework). |
 | `perf.baselineRegressionTolerancePct` | tuning | Allowed relative regression above the committed baseline (default 200, range 0..1000) before the dual CI perf gate fails; with a positive tolerance a row regresses only when measured p99 and median p50 each exceed allowed = baseline + max(baseline × pct / 100, 50 ms), so a lone p99 spike is an ignored `[tail-spike]` note (0 is strict p99 any-increase with no floor and no median bound), noise headroom for shared runners, separate from the SLO targets (#348, #349 rework F197, F199). |
 | `ui.enabled` | tuning | Profile-only Web Client presentation switch (boolean, default true; #276, 3.0.0). False renders no Tower UI surface or UI dictionary entry while the review-policy settings form, config validation and every host capability keep working. It replaces the retired `tower-ui` component row as configuration, not as a capability row. |
 | `scheduler.enabled` | tuning | Autonomous mission-DAG scheduler master switch (boolean, default true; ADR 0018, #263). Off disables only automatic advancement through internal services; direct manual `tower_script` paths, gates and the plan state remain. Not a capability row. |

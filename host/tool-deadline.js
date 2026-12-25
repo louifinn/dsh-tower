@@ -259,7 +259,7 @@ const LEGACY_TOOL_DEADLINE_RULES = Object.freeze({
     // slack is enough to outlast it and keeps the declaration at 90000ms,
     // below the 120000ms Host call limit that was killing the preflight.
     slackMs: 30000,
-    source: 'state read plus one catalog observation; the preflight view answers partial at 60000ms',
+    source: 'state read plus one catalog observation; the preflight view answers partial at 60000ms, and the cleanup view adds one bounded git worktree-list read for its advisory',
   },
   tower_interrupt: { budget: () => STATE_LOCK_BUDGET_MS, source: 'catalog read plus the state lock' },
   tower_merge: {

@@ -138,6 +138,18 @@ Host 运行时会自行打开一个后台 `tower-plan-review` 问题（pass/revi
 与 `plan.autoReview` 已在 `docs/reference/surface-budget.md` 与 `scripts/component-surface.json` 分类。
 完整行为、可编辑矩阵、准入策略与人类循环见 [scheduler.md](scheduler.md)。
 
+## 自动清理策略（`worktrees.autoCleanup`，#406）
+
+`worktrees.autoCleanup` 是现有 `worktrees` 分组下的嵌套 `optional-config` 对象（不是新的分组或组件行，见[组件表面](../../reference/component-surface.md)）。它包含五个彼此独立的布尔键，全部计入配置键：
+
+- `enabled` 默认 `true`：自动清理总开关。`false` 只停用自动清理；显式 teardown、状态提交、merge 与调度器保持原行为。
+- `includeAbandoned` 默认 `false`：opt-in 扩展；开启后在现有 liveness 规则证明没有 live owner 时，abandoned 任务线的主工作树与 review checkout 也纳入自动清理策略。survey sandbox 从不要求它。
+- `includeSandboxes`、`includeReviewCheckouts` 与 `includeLeftovers` 各自默认 `true`：彼此独立的类别开关，分别对应已结束 survey 的可丢弃 sandbox、roster 仍记录的 review checkout，以及工作树根目录下空目录或仅含 Tower 已登记 node_modules 链接的遗留目录。Git 已注册但状态未记录的工作树只作 advisory，绝不当成遗留目录。
+
+缺少 `autoCleanup`、缺少 `worktrees` 或空对象 `{}` 都得到这五个默认值。部分对象只让未写出的键继承，显式 `false` 会被保留：代码默认值先被 profile 配置覆盖，再被仓库配置覆盖，五个键之间没有隐式连带。每一原始层在解析前都严格校验：`autoCleanup` 不是普通对象（包括 `null`、数组、字符串、数字或布尔值），或任一已知键给出非布尔值（`null`、`"true"`、`0`、`1`、数组、对象等）都会以 `config-invalid` 失败；未知嵌套键以 `config-unknown-key` 失败。不做类型转换、不静默丢弃；本版本不增加环境变量、CLI 覆盖或数字阈值。既有校验与仅限 profile 的限制保持不变。
+
+#406 这一片只交付配置与只读基线：在 `tower_script` 内，五种角色都可调用只读门面方法 `tower.repo.cleanup({})`（内部 `cleanup` 检查视图）读取五个生效值、仅由 state 得出的剩余库存，以及 E 类 advisory（见[工具参考](../../reference/tools.md)）；它不执行自动清理、删除或调度。五个键的组件轴归类见[表面预算](../../reference/surface-budget.md)与[component-surface.json](../../../scripts/component-surface.json)。
+
 ## Forge 与 PR landing（`forge`、`landing`，#266，ADR 0020）
 
 M327 在两个 section 中新增四个键，默认全部保持原有 branch-only 行为；在 `scripts/component-surface.json` 中分类为 `optional-config`，不是组件行。**schema 中不存在 token、凭据或密钥键**：`forge.token`、`landing.tokens` 等未知键以 `config-unknown-key` 拒绝。
@@ -244,13 +256,14 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
   doctor 行会校验该键并如实报告为 `not applicable (no async tool measured)`；没有代码拿实测行与它比较，
   它也不是异步准入开关，异步执行由 [ADR 0013](../../adr/0013-durable-jobs-and-wakeups.md) 管。
 - `perf.ciCoarseCeilingMs`（自然数，`1..600000`，默认 `30000`）：双轨 CI 门禁执行的**粗粒度绝对上限**。已提交基线为
-  [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，已针对 3.0 facade 以真实框架默认参数
-  `--reps 15 --warmup 2` 在共享 Windows 主机上从干净提交 `c3ef7d5` 重新采集：共 **78 条调用 SLO 行**，每个
-  fixture 13 条真实 `tower_script` 行，覆盖六个 fixture；最差实测行为 `injected-slow-disk` 行，p99 **389 ms**。
-  默认 30,000 ms 约为该最差行的 **77 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是
-  300 ms 的 Phase-1 热点目标；门禁不强制执行 300 ms。#349 时期 90 行 `dad096a` 基线（最差
-  `injected-slow-disk/tower_script operational read[doctor]` 252 ms，测的是已移除的直接工具）与 #348 时期 72 行 `8d5eed3` 基线
-  （11,150 ms）仅属历史，保留在[#349 性能报告](../../operations/perf-349.md)。
+  [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，已由 #406/R446 针对 3.0 facade 以真实框架默认参数
+  `--reps 15 --warmup 2` 在共享 Windows 主机上从干净提交 `15a23d2fbb27fae64b3738b53c64aa0e3383eada` 重新采集：
+  共 **84 条调用 SLO 行**，每个 fixture 14 条真实 `tower_script` 行（含实测只读 `repo.cleanup` 清理基线），覆盖
+  六个 fixture；最差实测行为 `injected-slow-disk` doctor 行，p99 **220 ms**。默认 30,000 ms 约为该最差行的
+  **136 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是 300 ms 的 Phase-1 热点目标；
+  门禁不强制执行 300 ms。此前的 M323 重采（`c3ef7d5` 的 78 行，最差 p99 389 ms）、#349 时期 90 行 `dad096a`
+  基线（最差 `injected-slow-disk/tower_script operational read[doctor]` 252 ms，测的是已移除的直接工具）与 #348
+  时期 72 行 `8d5eed3` 基线（11,150 ms）仅属历史，保留在[#349 性能报告](../../operations/perf-349.md)。
 - `perf.baselineRegressionTolerancePct`（自然数，`0..1000`，默认 `200`）：相对已提交基线的**相对回归容差**。容差为正
   时，只有**持续性**变慢才算基线回归：实测 p99 **与**实测中位数 p50 都必须超过按对应基线统计量算出的余量，
 
@@ -274,7 +287,7 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
    不适用。CI 门禁绝不在共享 runner 上把实测行与这些目标比较；同步路径的准入由 ADR 0013 的独立阈值决定。
 2. **CI 双轨门禁** 描述共享 runner 何时让构建失败：粗粒度绝对上限（`perf.ciCoarseCeilingMs`）加上相对已提交
    基线的比较（`perf.baselineRegressionTolerancePct`，正容差时附带上述 50 ms 噪声底与中位数约束）。已提交基线是在共享 Windows
-   主机上从干净提交 `c3ef7d5` 以框架默认 `--reps 15 --warmup 2` 测得，而不是在安静实验室里测得；#347 框架是测量的预言机。精确 SLO
+   主机上从干净提交 `15a23d2`（#406/R446 重采 84 行，含 `repo.cleanup`）以框架默认 `--reps 15 --warmup 2` 测得，而不是在安静实验室里测得；#347 框架是测量的预言机。精确 SLO
    跟踪属于基准报告以及噪声受控或定时的精度基准，绝不属于单次嘈杂共享 runner 的 p99。`perf:gate` 只检查粗粒度
    上限与基线回归规则，**不**强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标。
 3. **异步准入** 仍由 ADR 0013 的门禁管理，本任务不改动：同步 p95 > 120 秒，或超过 5% 的调用接近其声明截止时间，

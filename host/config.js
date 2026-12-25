@@ -16,6 +16,7 @@ import {
   Config,
   DEFAULT_DENY_TOOLS,
   assertKnownKeys,
+  assertAutoCleanupValues,
   assertForgeValues,
   assertPerfValues,
   assertSafeKeys,
@@ -125,6 +126,9 @@ export async function readRepoConfig(commonDir) {
     assertPerfValues(parsed, `repo config at ${file}`)
     assertUiValues(parsed, `repo config at ${file}`)
     assertForgeValues(parsed, `repo config at ${file}`)
+    // #406: the nested worktrees.autoCleanup section is strictly boolean per
+    // layer; null/string/number values are refused instead of defaulted.
+    assertAutoCleanupValues(parsed, `repo config at ${file}`)
     // Validate value types without letting the schema's defaults win over the
     // profile layer: merge into an empty raw object and discard the result.
     Config(parsed)

@@ -53,6 +53,7 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `repo.status` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the repository dashboard or one mission detail. |
 | `repo.gate` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read a page of missions with merge-gate digests. |
 | `repo.doctor` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the read-only health contract, including the Host PTC runtime floor. |
+| `repo.cleanup` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the read-only cleanup baseline: effective cleanup settings, state-only residual inventory and the category-E unrecorded-worktree advisory. |
 | `repo.teardown` | admin | tower | no | no | core | tower only | Remove eligible merged/abandoned worktrees and branches. |
 | `mission.plan` | admin | tower | no | no | core | tower only | Create a plan of missions in one state transaction. |
 | `mission.list` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | List missions, newest page first. |
@@ -115,33 +116,33 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 
 ## Methods per role
 
-### `tower` (64)
+### `tower` (65)
 
-`repo.init`, `repo.adopt`, `repo.status`, `repo.gate`, `repo.doctor`, `repo.teardown`, `mission.plan`, `mission.list`, `mission.get`, `mission.update`, `mission.updateMany`, `mission.accept`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.resolveWiden`, `mission.foldNotes`, `mission.merge`, `mission.rebase`, `mission.planDag`, `mission.schedulerStatus`, `mission.hotEdit`, `mission.pauseScheduler`, `mission.resumeScheduler`, `mission.requestPlanReview`, `mission.revisePlan`, `agent.spawn`, `agent.takeover`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `agent.interrupt`, `inbox.list`, `inbox.ack`, `review.submit`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `test.run`, `job.list`, `job.get`, `lock.status`, `lock.clearStale`, `lock.clearWorkspace`, `rule.set`, `landing.status`, `landing.open`, `landing.sync`, `landing.land`, `batch.status`, `batch.create`, `batch.close`, `batch.abandon`, `lease.status`, `lease.acquire`, `lease.release`, `import.snapshot`, `import.map`, `import.status`.
-
-Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
-
-### `worker` (27)
-
-`repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.update`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.planDag`, `mission.schedulerStatus`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `inbox.list`, `inbox.ack`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `job.list`, `job.get`, `landing.status`.
+`repo.init`, `repo.adopt`, `repo.status`, `repo.gate`, `repo.doctor`, `repo.cleanup`, `repo.teardown`, `mission.plan`, `mission.list`, `mission.get`, `mission.update`, `mission.updateMany`, `mission.accept`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.resolveWiden`, `mission.foldNotes`, `mission.merge`, `mission.rebase`, `mission.planDag`, `mission.schedulerStatus`, `mission.hotEdit`, `mission.pauseScheduler`, `mission.resumeScheduler`, `mission.requestPlanReview`, `mission.revisePlan`, `agent.spawn`, `agent.takeover`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `agent.interrupt`, `inbox.list`, `inbox.ack`, `review.submit`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `test.run`, `job.list`, `job.get`, `lock.status`, `lock.clearStale`, `lock.clearWorkspace`, `rule.set`, `landing.status`, `landing.open`, `landing.sync`, `landing.land`, `batch.status`, `batch.create`, `batch.close`, `batch.abandon`, `lease.status`, `lease.acquire`, `lease.release`, `import.snapshot`, `import.map`, `import.status`.
 
 Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
 
-### `reviewer` (25)
+### `worker` (28)
 
-`repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.planDag`, `mission.schedulerStatus`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `inbox.list`, `inbox.ack`, `review.submit`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `job.list`, `job.get`, `landing.status`.
-
-Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
-
-### `survey` (24)
-
-`repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.update`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.planDag`, `mission.schedulerStatus`, `agent.roster`, `agent.get`, `agent.transcript`, `inbox.list`, `inbox.ack`, `finding.report`, `finding.list`, `finding.update`, `job.list`, `job.get`, `landing.status`.
+`repo.status`, `repo.gate`, `repo.doctor`, `repo.cleanup`, `mission.list`, `mission.get`, `mission.update`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.planDag`, `mission.schedulerStatus`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `inbox.list`, `inbox.ack`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `job.list`, `job.get`, `landing.status`.
 
 Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
 
-### `survey-sandbox` (24)
+### `reviewer` (26)
 
-`repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.update`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.planDag`, `mission.schedulerStatus`, `agent.roster`, `agent.get`, `agent.transcript`, `inbox.list`, `inbox.ack`, `finding.report`, `finding.list`, `finding.update`, `job.list`, `job.get`, `landing.status`.
+`repo.status`, `repo.gate`, `repo.doctor`, `repo.cleanup`, `mission.list`, `mission.get`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.planDag`, `mission.schedulerStatus`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `inbox.list`, `inbox.ack`, `review.submit`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `job.list`, `job.get`, `landing.status`.
+
+Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
+
+### `survey` (25)
+
+`repo.status`, `repo.gate`, `repo.doctor`, `repo.cleanup`, `mission.list`, `mission.get`, `mission.update`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.planDag`, `mission.schedulerStatus`, `agent.roster`, `agent.get`, `agent.transcript`, `inbox.list`, `inbox.ack`, `finding.report`, `finding.list`, `finding.update`, `job.list`, `job.get`, `landing.status`.
+
+Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
+
+### `survey-sandbox` (25)
+
+`repo.status`, `repo.gate`, `repo.doctor`, `repo.cleanup`, `mission.list`, `mission.get`, `mission.update`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.planDag`, `mission.schedulerStatus`, `agent.roster`, `agent.get`, `agent.transcript`, `inbox.list`, `inbox.ack`, `finding.report`, `finding.list`, `finding.update`, `job.list`, `job.get`, `landing.status`.
 
 Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
 
@@ -200,6 +201,14 @@ Read the read-only health contract, including the Host PTC runtime floor. Access
 |---|---|---|---|
 | `checks` | no | boolean | Only the check rows, without diagnostics. |
 | `compact` | no | boolean | Summary with counts and non-passing rows only. |
+
+### `repo.cleanup`
+
+Read the read-only cleanup baseline: effective cleanup settings, state-only residual inventory and the category-E unrecorded-worktree advisory. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| _(none)_ | | | |
 
 ### `repo.teardown`
 

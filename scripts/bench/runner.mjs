@@ -45,9 +45,9 @@ export const SELF_CHECK_PROBES = 3
 /**
  * Measured call-SLO rows for the 3.0 facade. Every row invokes the real
  * registered tower_script tool and awaits one generated tower.* method through
- * the bounded VM runtime. `view` keeps the historical dashboard concern
- * buckets (status/roster/diff/preflight/findings/doctor) so reports can compare
- * which read concern was exercised; it is no longer a direct tower_inspect tool.
+ * the bounded VM runtime. `view` keeps the read-concern bucket (status, roster,
+ * diff, preflight, findings, doctor, and #406 cleanup) so reports can compare
+ * which read concern was exercised; these are no longer direct Host tools.
  */
 function facadeCase(method, view, variant, args) {
   return Object.freeze({
@@ -67,6 +67,7 @@ export const BENCH_CASES = Object.freeze([
   facadeCase('mission.preflight', 'preflight', 'default', (fixture) => ({ missionId: fixture.missionIds.preflight })),
   facadeCase('mission.findings', 'findings', 'mission', (fixture) => ({ missionId: fixture.missionIds.findings })),
   facadeCase('repo.doctor', 'doctor', 'default', () => ({})),
+  facadeCase('repo.cleanup', 'cleanup', 'default', () => ({})),
   facadeCase('finding.list', null, 'list', () => ({})),
   facadeCase('lock.status', null, 'status', () => ({})),
   facadeCase('job.list', null, 'tower-jobs', () => ({})),
@@ -100,7 +101,7 @@ export const NA_TOOLS = Object.freeze([
 export const NA_INSPECT_VIEWS = Object.freeze([
   {
     view: 'plan',
-    reason: 'not a registered tower_inspect view at this commit; INSPECT_VIEWS in domain/vocabulary.js registers only status, roster, diff, preflight, findings and doctor',
+    reason: 'not a registered tower_inspect view at this commit; INSPECT_VIEWS in domain/vocabulary.js registers only status, roster, diff, preflight, findings, doctor and cleanup',
   },
 ])
 

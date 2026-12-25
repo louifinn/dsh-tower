@@ -831,6 +831,73 @@ export interface InspectMissionDetailProjection {
   detailFields?: string[]
   reviews?: ReviewProjection
 }
+
+/**
+ * #406: the five effective `worktrees.autoCleanup` booleans after code default
+ * < profile < repository layering. A read-only `tower_inspect({view:"cleanup"})`
+ * reports these without adding any cleanup runtime or write surface.
+ */
+export interface CleanupSettings {
+  enabled: boolean
+  includeAbandoned: boolean
+  includeSandboxes: boolean
+  includeReviewCheckouts: boolean
+  includeLeftovers: boolean
+}
+
+/**
+ * #406: one state-derived residual inventory group. `count` equals the sum of
+ * `byStatus`; every mission status starts at zero. `reviewCheckouts.byStatus`
+ * also carries the explicit `unlinked` bucket for roster rows whose mission is
+ * not in current state.
+ */
+export interface CleanupInventoryGroup {
+  count: number
+  byStatus: Record<string, number>
+}
+
+/** #406: residual inventory derived only from committed state, independent of the enabled switch. */
+export interface CleanupInventory {
+  worktrees: CleanupInventoryGroup
+  sandboxes: CleanupInventoryGroup
+  reviewCheckouts: CleanupInventoryGroup
+}
+
+/**
+ * #406: one category-E advisory row. It is factual registration data followed
+ * by the stable `unrecorded-worktree` reason only: never a removable or
+ * executable candidate decision.
+ */
+export interface CleanupAdvisoryWorktree {
+  name: string
+  path: string
+  branch: string | null
+  head: string | null
+  reason: 'unrecorded-worktree'
+}
+
+/**
+ * #406: category-E Git-registered, state-unrecorded/unreserved worktrees inside
+ * the effective worktree root. When Git/worktree-list evidence is unavailable,
+ * `available` is false, `count` is null, `items` is empty and `reason` is one
+ * of the stable unavailability codes (or null when `available` is true).
+ */
+export interface CleanupAdvisoryEvidence {
+  category: 'E'
+  available: boolean
+  reason: 'cancelled' | 'git-timeout' | 'git-unavailable' | 'worktree-list-failed' | null
+  root: string
+  count: number | null
+  items: CleanupAdvisoryWorktree[]
+}
+
+/** #406: read-only `tower_inspect` cleanup view result (never writes state, Git, files or activity). */
+export interface CleanupView {
+  view: 'cleanup'
+  settings: CleanupSettings
+  inventory: CleanupInventory
+  advisory: CleanupAdvisoryEvidence
+}
 export interface Finding {
   id: string
   type: FindingType

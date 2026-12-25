@@ -1,5 +1,6 @@
 // tower_inspect input contract (#163 Phase 3): one read-only tool whose `view`
-// selects the five former dashboard tools. Pure TypeBox only; no I/O.
+// selects among the read-only views. Pure TypeBox only; no I/O. #406 adds
+// `cleanup` through the shared INSPECT_VIEWS enum.
 import { INSPECT_VIEWS, STATUS_FORMATS } from '../../vocabulary.js'
 import { Type, enumOf } from './shared.js'
 

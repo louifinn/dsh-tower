@@ -36,7 +36,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { Config, configSurface } from '../domain/config/schema.js'
+import { Config, configKeyEntries, configSurface } from '../domain/config/schema.js'
 import {
   COMPONENT_PATCH_FILES,
   COMPONENT_REFERENCE_FILE,
@@ -1705,15 +1705,11 @@ export function checkRowLocaleCoverage(surface, locales, rows) {
 export function liveKeyTypes() {
   /** @type {Record<string, string>} */
   const types = {}
-  for (const [key, schema] of Object.entries(Config.dict ?? {})) {
-    const dict = schema?.dict
-    if (dict && typeof dict === 'object') {
-      for (const [child, childSchema] of Object.entries(dict)) {
-        types[`${key}.${child}`] = childSchema?.type ?? 'unknown'
-      }
-    } else {
-      types[key] = schema?.type ?? 'unknown'
-    }
+  // #406: share the schema traversal with configSurface/configKeyEntries so a
+  // nested boolean-switch group (worktrees.autoCleanup.*) reports each live
+  // leaf as its own boolean type instead of one opaque object key.
+  for (const entry of configKeyEntries(Config)) {
+    types[entry.key] = entry.schema?.type ?? 'unknown'
   }
   return types
 }
