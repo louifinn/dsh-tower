@@ -1,14 +1,13 @@
-// #407/#409/#410/#411: pure read-only safety plan for recorded A/B merged main
-// worktrees, finished-survey sandboxes (C), merged-mission review checkouts (D)
-// and direct-root leftover shells (F). Facts are gathered by the read-only
-// view/runtime; nothing here reads files/Git/state/locks/clocks, deletes,
-// writes, schedules or reserves.
+// #407/#409/#410/#411/#412: pure read-only safety plan for recorded A/B main
+// worktrees (merged, or opted-in abandoned under the liveness gate), C survey
+// sandboxes, D review checkouts and F leftover shells; reads/writes/deletes nothing.
 // @ts-check
 import path from 'node:path'
 import { LANDING_ORIGINS, isFullSha } from '../forge/model.js'
 import { shapeFor } from '../shapes/index.js'
-import { decideReviewCheckoutDecisions, reviewCheckoutRecordOwnership } from './cleanup-review-checkout.js'
+import { claimKeyMatches, decideReviewCheckoutDecisions, expandReviewCheckoutAliasKeys, reservedKeyMatches, reviewCheckoutRecordOwnership } from './cleanup-review-checkout.js'
 import { decideLeftoverDecisions } from './cleanup-leftovers.js'
+import { abandonedLivenessKeepReason, abandonedMissionRosterKeys, isAbandonedStatus } from './cleanup-abandoned.js'
 /** Machine category for an A/B merged worktree decision. */
 export const CLEANUP_PLAN_CATEGORY = 'worktree'
 /** Machine category for a C finished-survey sandbox decision (#409). */
@@ -157,10 +156,11 @@ function worktreePlacementReason(mission, index, claims, reservedKeys, root, can
   }
   const recordedKey = pathKey(recordedPath)
   const ownOwner = `worktree:${index}`
-  if (claims.some((claim) => claim.key === recordedKey && claim.owner !== ownOwner)) {
+  const recordedAliases = expandReviewCheckoutAliasKeys(recordedKey, root, canonicalRoot)
+  if (claims.some((claim) => claim.owner !== ownOwner && (recordedAliases.has(claim.key) || claimKeyMatches(claim.key, recordedKey, root, canonicalRoot)))) {
     return CLEANUP_PLAN_REASONS.ownershipUnclear
   }
-  if (reservedKeys.has(recordedKey)) return CLEANUP_PLAN_REASONS.ownershipUnclear
+  if (reservedKeyMatches(reservedKeys, recordedKey, root, canonicalRoot)) return CLEANUP_PLAN_REASONS.ownershipUnclear
   if (!canonicalRoot || root.length === 0) return CLEANUP_PLAN_REASONS.rootUnavailable
   return null
 }
@@ -255,7 +255,7 @@ export function cleanupReviewCheckoutRecordOwnership(input = {}) {
  * other state claims as well as the recorded path). Returns `{ ok: true,
  * mission }` on success or `{ ok: false, reason }` with a stable vocabulary
  * value.
- * @param {{ state?: any, missionId?: string, expectedPath?: string | null, expectedBranch?: string | null, targetKey?: string | null, root?: string, canonicalRoot?: string | null, reservedKeys?: string[] }} input
+ * @param {{ state?: any, missionId?: string, expectedPath?: string | null, expectedBranch?: string | null, targetKey?: string | null, root?: string, canonicalRoot?: string | null, reservedKeys?: string[], extraClaimKeys?: Array<{ owner: string, key: string }>, allowAbandoned?: boolean, allowedRosterKeys?: string[] }} input
  * @returns {{ ok: true, index: number, mission: any } | { ok: false, reason: string }}
  */
 export function cleanupWorktreeRecordOwnership(input = {}) {
@@ -266,11 +266,32 @@ export function cleanupWorktreeRecordOwnership(input = {}) {
   const missionId = typeof input.missionId === 'string' ? input.missionId : ''
   const missions = Array.isArray(state.missions) ? state.missions : []
   const claims = stateClaims(state)
+  if (Array.isArray(input.extraClaimKeys)) {
+    for (const extra of input.extraClaimKeys) {
+      if (isObject(extra) && typeof extra.owner === 'string' && typeof extra.key === 'string' && extra.key.length > 0) {
+        claims.push({ owner: extra.owner, kind: 'canonical-claim', key: pathKey(extra.key) })
+      }
+    }
+  }
   const index = missions.findIndex(
     (mission) => isObject(mission) && mission.id === missionId && mission.worktree && !mission.worktreeRemovedAt,
   )
   if (index < 0) return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
   const mission = missions[index]
+  // #412: an abandoned mission is stampable only with the explicit opt-in in
+  // effect and, when supplied, no new non-terminal roster row beyond those
+  // proven gone under Git authority (a new live owner keeps as live-owner).
+  const abandonedMission = isAbandonedStatus(mission.status)
+  if (mission.status !== 'merged' && !abandonedMission) return { ok: false, reason: CLEANUP_PLAN_REASONS.statusNotMerged }
+  if (abandonedMission) {
+    if (input.allowAbandoned !== true) return { ok: false, reason: CLEANUP_PLAN_REASONS.statusNotMerged }
+    if (Array.isArray(input.allowedRosterKeys)) {
+      const allowed = new Set(input.allowedRosterKeys.map((key) => String(key)))
+      if (abandonedMissionRosterKeys(state, missionId).some((key) => !allowed.has(key))) {
+        return { ok: false, reason: CLEANUP_PLAN_REASONS.liveOwner }
+      }
+    }
+  }
   const placement = worktreePlacementReason(mission, index, claims, reservedKeys, root, canonicalRoot)
   if (placement) return { ok: false, reason: placement }
   const worktree = mission.worktree
@@ -282,9 +303,9 @@ export function cleanupWorktreeRecordOwnership(input = {}) {
   }
   const targetKey = typeof input.targetKey === 'string' && input.targetKey.length > 0 ? input.targetKey : null
   if (targetKey !== null) {
-    if (reservedKeys.has(targetKey)) return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
+    if (reservedKeyMatches(reservedKeys, targetKey, root, canonicalRoot)) return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
     const ownOwner = `worktree:${index}`
-    if (claims.some((claim) => claim.key === targetKey && claim.owner !== ownOwner)) {
+    if (claims.some((claim) => claim.owner !== ownOwner && claimKeyMatches(claim.key, targetKey, root, canonicalRoot))) {
       return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
     }
   }
@@ -380,36 +401,18 @@ export function expectedCleanupMergeTip(mission, observation) {
   return branchParent
 }
 /**
- * Build the pure #407 read-only worktree cleanup plan.
- *
- * Input:
- * - `state`: committed Tower state snapshot (read only).
- * - `settings`: effective `worktrees.autoCleanup` object (`enabled`, `includeSandboxes` authoritative).
- * - `root`: resolved effective worktree root (lexical record domain).
- * - `canonicalRoot`: canonical realpath of the effective root, or null when it
- *   could not be proven; candidates are kept `root-unavailable` then.
- * - `reservedKeys`: normalized path keys reserved for in-flight provisions.
- * - `observations`:
- *   - `cancelled: true` means evidence collection was aborted; every row keeps
- *     `cancelled` and no advisory is attached.
- *   - `registered: { available, reason, entries: [{ path, canonicalPath?,
- *     branch?, head? }] }` is the single fresh `git worktree list` observation.
- *   - `missions: { [missionId]: { location, clean?, head?, mergeParents?,
- *     baselineAncestor?, landed? } }` holds fresh A/B worktree facts.
- *   - `sandboxes: { [missionId]: { location, liveness? } }` holds fresh C facts.
- *     `location` is `{ state:'directory', canonicalPath }`,
- *     `{ state:'missing', expectedCanonicalPath }`, `{ state:'symlink' }`,
- *     `{ state:'other' }` or `{ state:'unavailable' }`. `liveness` normalizes
- *     existing liveness rules to `{ state:'gone'|'live'|'quiet'|'unavailable' }`.
- *     A/B `clean` is `{ state:'clean'|'dirty'|'unavailable', reason? }`; `head`
- *     is a full 40-hex sha or null; `mergeParents`/`baselineAncestor` prove a
- *     local merge; `landed` is the read-only landing advisory fact.
- *   - `reviewCheckouts: { [rosterName]: { location } }` holds fresh D location facts for still-recorded roster review checkouts (keyed by unique roster name).
- *   - `leftovers: { entries: [{ name, path, state, canonicalPath, childrenAvailable, children }], registeredTargets }` holds fresh F read-only observations; omitted observations produce no F rows.
- *
- * Returns `{ category:'cleanup', readOnly:true, decisions, aggregates }` where each decision is `{ category, missionId, path, action, reason, advisories }`,
- * ordered like state (A/B by mission, C, D by roster), then F direct-child leftover rows in observation order (`missionId:null`). `aggregates` carries `total`,
- * `byCategory` (zero-initialized for all four categories), `byAction`, `byReason` (all stable reasons zero-initialized) and `byAdvisory`. No input is mutated and nothing is deleted or written.
+ * Build the pure read-only combined cleanup plan (#407/#409/#410/#411/#412).
+ * `state` is committed Tower state; `settings` effective worktrees.autoCleanup;
+ * `root`/`canonicalRoot` effective root spellings; `reservedKeys` normalized
+ * in-flight provision keys. `observations` carries `cancelled`, `registered`
+ * (`git worktree list`), per-mission A/B facts (`location`, `clean`, `head`,
+ * merge evidence, `landed`, and for abandoned rows normalized `liveness`),
+ * `sandboxes` (location + normalized liveness), `reviewCheckouts` (location and,
+ * for abandoned missions, normalized liveness), and F `leftovers`.
+ * Returns `{ category:'cleanup', readOnly:true, decisions, aggregates }`; each
+ * decision is `{ category, missionId, path, action, reason, advisories }` in
+ * state order (A/B, then C, D by roster, F observation order). No input is
+ * mutated and nothing is deleted or written.
  * @param {any} input
  */
 export function buildCleanupPlan(input = {}) {
@@ -556,7 +559,8 @@ export function buildCleanupPlan(input = {}) {
       decisions.push(decide(KEEP, CLEANUP_PLAN_REASONS.cancelled))
       continue
     }
-    if (mission.status !== 'merged') {
+    const abandonedMission = isAbandonedStatus(mission.status)
+    if (mission.status !== 'merged' && !abandonedMission) {
       // Non-merged live records never enter merged authorization. A read-only
       // landing observation may only add the advisory to this kept item.
       const advisories = observation?.landed === true ? [CLEANUP_PLAN_ADVISORIES.landedUnrecorded] : []
@@ -565,9 +569,16 @@ export function buildCleanupPlan(input = {}) {
     }
     /** @type {(reason: string) => any} */
     const keep = (reason) => decide(KEEP, reason)
+    // #412: an otherwise-eligible abandoned row is downgraded only by the
+    // switches; landed evidence stays the status-not-merged advisory.
+    /** @param {string} reason @returns {any} */
+    const keepNotMerged = (reason) => observation?.landed === true
+      ? decide(KEEP, reason, [CLEANUP_PLAN_ADVISORIES.landedUnrecorded])
+      : keep(reason)
     /** @param {'remove'|'reconcile'} action @returns {any} */
     const eligible = (action) => {
       if (settings.enabled === false) return keep(CLEANUP_PLAN_REASONS.autoCleanupDisabled)
+      if (abandonedMission && settings.includeAbandoned !== true) return keepNotMerged(CLEANUP_PLAN_REASONS.statusNotMerged)
       return decide(action, ELIGIBLE)
     }
     // 1. Record identity and ownership placement (state-derived claims).
@@ -575,6 +586,11 @@ export function buildCleanupPlan(input = {}) {
     if (placement) {
       decisions.push(keep(placement))
       continue
+    }
+    if (abandonedMission) {
+      // #412 liveness gate: every non-terminal roster row must be proven gone.
+      const livenessReason = abandonedLivenessKeepReason(state.roster, missionId, observation?.liveness, CLEANUP_PLAN_REASONS)
+      if (livenessReason) { decisions.push(keep(livenessReason)); continue }
     }
     const recordedPath = worktree.path
     const branch = worktree.branch
@@ -705,21 +721,24 @@ export function buildCleanupPlan(input = {}) {
         decisions.push(keep(CLEANUP_PLAN_REASONS.cleanlinessUnavailable))
         continue
       }
-      // 4. Expected merge tip from trustworthy durable evidence only.
-      const expectedTip = expectedCleanupMergeTip(mission, observation)
-      if (!expectedTip) {
-        decisions.push(keep(CLEANUP_PLAN_REASONS.mergeEvidenceMissing))
-        continue
-      }
-      // 5. Actual worktree HEAD: unreadable/malformed keeps as missing evidence.
-      const actualHead = fullShaOrNull(observation.head)
-      if (!actualHead) {
-        decisions.push(keep(CLEANUP_PLAN_REASONS.mergeEvidenceMissing))
-        continue
-      }
-      if (actualHead !== expectedTip) {
-        decisions.push(keep(CLEANUP_PLAN_REASONS.headMoved))
-        continue
+      // 4-5. Merged records need trustworthy merge-tip evidence and matching
+      // HEAD. #412 abandoned A deliberately requires neither: only ownership,
+      // registration and cleanliness gate it, and dirty never reaches here.
+      if (!abandonedMission) {
+        const expectedTip = expectedCleanupMergeTip(mission, observation)
+        if (!expectedTip) {
+          decisions.push(keep(CLEANUP_PLAN_REASONS.mergeEvidenceMissing))
+          continue
+        }
+        const actualHead = fullShaOrNull(observation.head)
+        if (!actualHead) {
+          decisions.push(keep(CLEANUP_PLAN_REASONS.mergeEvidenceMissing))
+          continue
+        }
+        if (actualHead !== expectedTip) {
+          decisions.push(keep(CLEANUP_PLAN_REASONS.headMoved))
+          continue
+        }
       }
       decisions.push(eligible(REMOVE))
       continue

@@ -445,9 +445,10 @@ function planAggregates(decisions) {
 /**
  * #407 plan for the #406 rich fixture: m1 is a legacy merged record whose
  * `mergedCommit` is the seed commit with no merge-parent proof, so it keeps
- * `merge-evidence-missing`; m2/m3 are non-merged live worktrees sitting on the
- * base tip (nothing to land), so they keep `status-not-merged` with no
- * landed-unrecorded advisory. m4 is stamped removed and is not a row.
+ * `merge-evidence-missing`; m2 is a completed live worktree sitting on the
+ * base tip (nothing to land), so it keeps `status-not-merged`; m3 is abandoned
+ * but the default includeAbandoned:false still keeps it status-not-merged
+ * (#412). m4 is stamped removed and is not a row.
  */
 function expectedRichPlan(fixture) {
   const decisions = [
@@ -491,12 +492,12 @@ function expectedRichPlan(fixture) {
       reason: CLEANUP_PLAN_REASONS.eligible,
       advisories: [],
     },
-    // #410 category D: roster rows still recording a reviewCheckout. reviewer-m1
+    // #410/#412 category D: roster rows still recording a reviewCheckout. reviewer-m1
     // belongs to the merged m1 and is inactive with a live registered detached
     // checkout, so the read-only preview is remove/eligible (nothing is deleted
-    // by the view). m5 is completed and m3 is abandoned (includeAbandoned does
-    // not authorize D), both status-not-merged; the unlinked M999 row is
-    // ownership-unclear because no current mission owns it.
+    // by the view). m5 is completed and m3 is abandoned with the default
+    // includeAbandoned:false, so both keep status-not-merged; the unlinked M999
+    // row is ownership-unclear because no current mission owns it.
     {
       category: 'review-checkout',
       missionId: fixture.missionIds.m1,
@@ -726,22 +727,36 @@ test('cleanup view end-to-end: effective settings, state inventory, E advisory, 
     assert.deepEqual(Object.keys(repoCall).sort(), ['activity', 'advisory', 'inventory', 'plan', 'settings', 'view'])
     assert.deepEqual(repoCall.inventory, first.inventory, 'state inventory remains visible when enabled is false')
     assert.deepEqual(repoCall.advisory, first.advisory, 'E advisory remains visible when enabled and categories are false')
-    // A disabled switch never masks a real safety reason: A/B legacy rows stay
-    // merge-evidence-missing, while the otherwise eligible C sandbox decisions
-    // become auto-cleanup-disabled (master takes precedence over includeSandboxes).
-    const expectedRepoDisabledDecisions = first.plan.decisions.map((decision) =>
-      (decision.category === 'sandbox' || decision.category === 'review-checkout' || decision.category === 'leftover') && decision.action === 'remove'
-        ? { ...decision, action: 'keep', reason: CLEANUP_PLAN_REASONS.autoCleanupDisabled }
-        : decision,
-    )
+    // A disabled switch never masks a real safety reason: merged A/B legacy rows
+    // stay merge-evidence-missing, completed rows stay status-not-merged, while
+    // otherwise eligible C sandbox decisions become auto-cleanup-disabled
+    // (master takes precedence over includeSandboxes). #412: with the explicit
+    // includeAbandoned:true the otherwise eligible abandoned m3 worktree and
+    // abandoned m3 roster review checkout are downgraded by the master switch
+    // to auto-cleanup-disabled too, never reported as eligible.
+    const expectedRepoDisabledDecisions = first.plan.decisions.map((decision) => {
+      if ((decision.category === 'sandbox' || decision.category === 'review-checkout' || decision.category === 'leftover') && decision.action === 'remove') {
+        return { ...decision, action: 'keep', reason: CLEANUP_PLAN_REASONS.autoCleanupDisabled }
+      }
+      if (
+        decision.reason === CLEANUP_PLAN_REASONS.statusNotMerged &&
+        decision.missionId === fixture.missionIds.m3 &&
+        (decision.category === 'worktree' || decision.category === 'review-checkout')
+      ) {
+        return { ...decision, action: 'keep', reason: CLEANUP_PLAN_REASONS.autoCleanupDisabled }
+      }
+      return decision
+    })
     assert.deepEqual(repoCall.plan, {
       category: 'cleanup',
       readOnly: true,
       decisions: expectedRepoDisabledDecisions,
       aggregates: planAggregates(expectedRepoDisabledDecisions),
     })
-    assert.equal(repoCall.plan.aggregates.byReason['auto-cleanup-disabled'], 4)
+    assert.equal(repoCall.plan.aggregates.byReason['auto-cleanup-disabled'], 6)
+    assert.equal(repoCall.plan.aggregates.byReason['status-not-merged'], 2)
     assert.equal(repoCall.plan.aggregates.byReason['merge-evidence-missing'], 1)
+    assert.equal(repoCall.plan.aggregates.byReason['eligible'], 0)
     assert.equal(repoCall.plan.decisions.some((decision) => decision.reason === 'category-disabled'), false, 'master disabled precedence outranks the category switch')
     // State, activity bytes/mtime, worktrees, checkout tree and main status are
     // byte-identical to the pre-call snapshot; only the test-authored config

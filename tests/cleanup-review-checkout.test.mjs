@@ -169,7 +169,7 @@ function ownershipCase(overrides = {}) {
   })
 }
 
-test('category D pure decision table: merged-only eligibility, inactive/reservation safety, ownership/root, registration and disabled precedence', () => {
+test('category D pure decision table: merged eligibility plus #412 abandoned opt-in, inactive/reservation safety, ownership/root, registration and disabled precedence', () => {
   /** @type {Array<{ name: string, input: Record<string, any>, expected: any[] }>} */
   const cases = []
   const add = (name, input, expected) => cases.push({ name, input, expected })
@@ -205,16 +205,19 @@ test('category D pure decision table: merged-only eligibility, inactive/reservat
     settings: { ...CODE_DEFAULTS, includeAbandoned: true },
   }, [done])
 
-  // --- mission status: merged only, abandoned opt-in is ignored ------------
-  for (const status of ['planned', 'active', 'completed', 'blocked', 'paused', 'abandoned']) {
+  // --- mission status: merged always; abandoned only with explicit opt-in ---
+  for (const status of ['planned', 'active', 'completed', 'blocked', 'paused']) {
     add(`mission status ${status} is never authorized => status-not-merged`, {
-      mission: { status, ...(status === 'abandoned' ? { abandonedAt: T0 } : {}) },
+      mission: { status },
     }, [keep(CLEANUP_PLAN_REASONS.statusNotMerged)])
   }
-  add('abandoned mission is still status-not-merged with includeAbandoned:true (belongs to #412)', {
+  add('abandoned mission default includeAbandoned:false => status-not-merged', {
+    mission: { status: 'abandoned', abandonedAt: T0 },
+  }, [keep(CLEANUP_PLAN_REASONS.statusNotMerged)])
+  add('abandoned mission includeAbandoned:true with no non-terminal roster row => remove eligible (#412)', {
     mission: { status: 'abandoned', abandonedAt: T0 },
     settings: { ...CODE_DEFAULTS, includeAbandoned: true },
-  }, [keep(CLEANUP_PLAN_REASONS.statusNotMerged)])
+  }, [done])
   add('missing/unlinked mission owner => ownership-unclear', { entry: { missionId: 'M999' } }, [keep(CLEANUP_PLAN_REASONS.ownershipUnclear, { missionId: 'M999' })])
   add('roster row with no missionId => ownership-unclear', { entry: { missionId: '' } }, [keep(CLEANUP_PLAN_REASONS.ownershipUnclear, { missionId: '' })])
   add('duplicate mission id cannot prove unique ownership => ownership-unclear', {

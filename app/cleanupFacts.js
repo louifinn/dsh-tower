@@ -418,15 +418,16 @@ function landingProbeFor(tower, vcs, options) {
 }
 
 /**
- * Run the caller's read-only liveness capability for the survey sandbox
- * missions in play. A missing capability, throw or explicit unavailable result
- * is normalized to `available:false`, never a confirmed absence.
+ * Run the caller's read-only liveness capability for every mission in play
+ * (finished survey sandboxes plus abandoned A/B/D candidates). A missing
+ * capability, throw or explicit unavailable result is normalized to
+ * `available:false`, never a confirmed absence.
  * @param {((tower: any, request: { missions: string[], signal?: any }) => Promise<any>) | null} observeLiveness
  * @param {any} tower
  * @param {string[]} missions
  * @param {any} signal
  */
-async function readSandboxLivenessObservation(observeLiveness, tower, missions, signal) {
+async function readMissionLivenessObservation(observeLiveness, tower, missions, signal) {
   if (missions.length === 0 || typeof observeLiveness !== 'function') return { available: false, observation: null }
   try {
     const observed = await observeLiveness(tower, { missions, signal: signal ?? undefined })
@@ -483,7 +484,46 @@ export function normalizeSandboxLiveness(state, missionId, observed, options = {
 }
 
 /**
- * Gather fresh read-only facts for the pure #407/#409/#410 plan and delegate every
+ * #412: liveness normalization for abandoned A/B/D rows. It reuses the same
+ * existing `deriveLiveness` rules through `livenessKeepEvidence` but keeps the
+ * verdict vocabulary explicit: an authoritative catalog reporting `live`,
+ * `quiet` or `unknown` keeps as `live` (live-owner); a missing/unreadable/
+ * non-authoritative catalog keeps as `unavailable` (liveness-unavailable);
+ * only a proven `gone` authorizes. With no non-terminal roster row the rules
+ * return null and the normalized state is `gone` (no obstacle).
+ * @param {any} state
+ * @param {string} missionId
+ * @param {{ available: boolean, observation: any }} observed
+ * @param {{ now?: () => number, quietAfterMs?: number }} [options]
+ * @returns {{ state: 'gone' | 'live' | 'unavailable', verdict?: string, reason?: string }}
+ */
+export function normalizeAbandonedLiveness(state, missionId, observed, options = {}) {
+  const quietAfterMs = Number(options?.quietAfterMs) || 0
+  const now = typeof options?.now === 'function' ? Number(options.now()) : Date.now()
+  const observation = observed?.available === true && isPlainRecord(observed.observation)
+    ? observed.observation
+    : { activity: {}, parentStatus: {}, parentAuthoritative: {} }
+  try {
+    const keep = livenessKeepEvidence(state, missionId, observation, { now, quietAfterMs })
+    if (!keep) return { state: 'gone' }
+    if (observed?.available !== true) return { state: 'unavailable', verdict: 'unknown', reason: 'liveness-catalog-unavailable' }
+    const verdict = keep.liveness?.verdict
+    if (verdict === LIVENESS_VERDICT.gone) return { state: 'gone', verdict, reason: keep.liveness?.reason }
+    const catalog = keep.liveness?.catalog
+    if (
+      (catalog === LIVENESS_CATALOG.present || catalog === LIVENESS_CATALOG.absent) &&
+      (verdict === LIVENESS_VERDICT.live || verdict === LIVENESS_VERDICT.quiet || verdict === LIVENESS_VERDICT.unknown)
+    ) {
+      return { state: 'live', verdict, reason: keep.liveness?.reason }
+    }
+    return { state: 'unavailable', verdict: verdict ?? 'unknown', reason: keep.liveness?.reason }
+  } catch {
+    return { state: 'unavailable', verdict: 'unknown', reason: 'liveness-unavailable' }
+  }
+}
+
+/**
+ * Gather fresh read-only facts for the pure #407/#412 plan and delegate every
  * decision to `buildCleanupPlan`. No lock, timer, state/activity/Git/filesystem
  * write, or teardown helper is called. Partial probe failures only affect their
  * own candidate; they never blank inventory or other decisions.
@@ -534,6 +574,14 @@ export async function gatherCleanupPlan(facts) {
   const landingProbe = canGit('revParse') && canGit('isAncestor') && canGit('tryGit')
     ? landingProbeFor(tower, vcs, options)
     : null
+  const isSurvey = (mission) => {
+    if (!isPlainRecord(mission)) return false
+    try {
+      return shapeFor(mission.kind).fields.sandbox === true
+    } catch {
+      return false
+    }
+  }
   const missions = Array.isArray(state?.missions) ? state.missions : []
   /** @type {Record<string, any>} */
   const observedMissions = {}
@@ -545,6 +593,9 @@ export async function gatherCleanupPlan(facts) {
       continue
     }
     const missionId = typeof mission.id === 'string' ? mission.id : ''
+    // #412: only non-survey abandoned build/artifact records enter the A/B
+    // abandoned rules; a survey shape stays on the C-only path.
+    const abandonedMission = mission.status === 'abandoned' && !isSurvey(mission)
     /** @type {Record<string, any>} */
     const observed = {}
     observed.location = await readWorktreeLocation(tower, worktree.path)
@@ -561,26 +612,34 @@ export async function gatherCleanupPlan(facts) {
         }
         if (aborted(signal)) return cancelledPlan()
       }
-      observedMissions[missionId] = observed
-      continue
+      if (!abandonedMission) {
+        observedMissions[missionId] = observed
+        continue
+      }
     }
     if (observed.location.state === 'directory' && typeof observed.location.canonicalPath === 'string') {
       const target = observed.location.canonicalPath
       if (canGit('git')) {
         observed.clean = await readWorktreeCleanliness(vcs, target, options)
         if (aborted(signal)) return cancelledPlan()
-        observed.head = await readWorktreeHead(vcs, target, options)
-        if (aborted(signal)) return cancelledPlan()
+        if (mission.status === 'merged') {
+          observed.head = await readWorktreeHead(vcs, target, options)
+          if (aborted(signal)) return cancelledPlan()
+        }
       } else {
         observed.clean = { state: 'unavailable', reason: CLEANUP_PLAN_REASONS.gitUnavailable }
-        observed.head = null
+        if (mission.status === 'merged') observed.head = null
       }
-      const prClaimed = mission.landing === 'pr' ||
-        (mission.pr !== undefined && mission.pr !== null) ||
-        (mission.landingOrigin !== undefined && mission.landingOrigin !== null)
-      if (!prClaimed && canGit('tryGit')) {
-        Object.assign(observed, await readLocalMergeEvidence(vcs, tower.root, mission, options))
-        if (aborted(signal)) return cancelledPlan()
+      // #412 abandoned A needs cleanliness but deliberately never probes HEAD
+      // or merge-parent evidence: no merged-tip proof is required there.
+      if (mission.status === 'merged') {
+        const prClaimed = mission.landing === 'pr' ||
+          (mission.pr !== undefined && mission.pr !== null) ||
+          (mission.landingOrigin !== undefined && mission.landingOrigin !== null)
+        if (!prClaimed && canGit('tryGit')) {
+          Object.assign(observed, await readLocalMergeEvidence(vcs, tower.root, mission, options))
+          if (aborted(signal)) return cancelledPlan()
+        }
       }
     }
     observedMissions[missionId] = observed
@@ -589,14 +648,6 @@ export async function gatherCleanupPlan(facts) {
   // #409 category C: terminal survey missions still recording an absolute
   // sandbox. Liveness is observed once for the missions in play; a location
   // probe per candidate then feeds the shared pure builder.
-  const isSurvey = (mission) => {
-    if (!isPlainRecord(mission)) return false
-    try {
-      return shapeFor(mission.kind).fields.sandbox === true
-    } catch {
-      return false
-    }
-  }
   const sandboxMissions = missions.filter(
     (mission) =>
       isSurvey(mission) &&
@@ -607,9 +658,31 @@ export async function gatherCleanupPlan(facts) {
       (mission.status === 'completed' || mission.status === 'abandoned'),
   )
   const sandboxIds = sandboxMissions.map((mission) => (typeof mission.id === 'string' ? mission.id : ''))
-  const livenessObservation = await readSandboxLivenessObservation(observeLiveness, tower, sandboxIds, signal)
+  // #412 abandoned A/B/D share the one read-only liveness capability with C.
+  const abandonedWorktreeIds = missions
+    .filter((mission) =>
+      isPlainRecord(mission) && !isSurvey(mission) && mission.status === 'abandoned' &&
+      mission.worktree && !mission.worktreeRemovedAt && typeof mission.id === 'string' && mission.id.length > 0)
+    .map((mission) => mission.id)
+  const roster = Array.isArray(state?.roster) ? state.roster : []
+  const abandonedReviewIds = []
+  for (const entry of roster) {
+    if (!isPlainRecord(entry) || typeof entry.missionId !== 'string' || entry.missionId.length === 0) continue
+    if (entry.reviewCheckout === undefined || entry.reviewCheckout === null || entry.reviewCheckout === '') continue
+    if (entry.state === 'active' || entry.state === 'reserved') continue
+    const owner = missions.find((mission) => isPlainRecord(mission) && mission.id === entry.missionId)
+    if (owner && owner.status === 'abandoned' && !abandonedReviewIds.includes(entry.missionId)) abandonedReviewIds.push(entry.missionId)
+  }
+  const livenessMissionIds = [...new Set([...sandboxIds, ...abandonedWorktreeIds, ...abandonedReviewIds])]
+  const livenessObservation = await readMissionLivenessObservation(observeLiveness, tower, livenessMissionIds, signal)
   if (aborted(signal)) return cancelledPlan()
   const quietAfterMs = Number(tower.config?.spawn?.staleMs) || 0
+  for (const missionId of abandonedWorktreeIds) {
+    if (observedMissions[missionId]) {
+      observedMissions[missionId].liveness = normalizeAbandonedLiveness(state, missionId, livenessObservation, { now, quietAfterMs })
+    }
+  }
+  const abandonedLiveness = (missionId) => normalizeAbandonedLiveness(state, missionId, livenessObservation, { now, quietAfterMs })
   /** @type {Record<string, any>} */
   const observedSandboxes = {}
   for (const mission of sandboxMissions) {
@@ -628,7 +701,6 @@ export async function gatherCleanupPlan(facts) {
   // gathered because D never requires them. Key follows the plan's resolver:
   // the unique roster name, or the roster index for a malformed/missing name.
   const observedReviewCheckouts = /** @type {Record<string, any>} */ ({})
-  const roster = Array.isArray(state?.roster) ? state.roster : []
   for (let index = 0; index < roster.length; index += 1) {
     if (aborted(signal)) return cancelledPlan()
     const entry = roster[index]
@@ -641,6 +713,7 @@ export async function gatherCleanupPlan(facts) {
       observed.location = await readWorktreeLocation(tower, entry.reviewCheckout)
       if (aborted(signal)) return cancelledPlan()
     }
+    if (abandonedReviewIds.includes(entry.missionId)) observed.liveness = abandonedLiveness(entry.missionId)
     observedReviewCheckouts[key] = observed
   }
   if (aborted(signal)) return cancelledPlan()
