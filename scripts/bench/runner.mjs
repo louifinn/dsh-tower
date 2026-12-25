@@ -7,7 +7,7 @@
 // removed the 2.x polling wait tool, so the separate blocking list is empty and
 // every registered tool measured here belongs to the ordinary call SLO.
 import { createStorePort } from '../../adapters/store-fs.js'
-import { INSPECT_VIEW, INSPECT_VIEWS } from '../../domain/vocabulary.js'
+import { INSPECT_VIEWS } from '../../domain/vocabulary.js'
 import {
   FIXTURE_IDS,
   FIXTURE_VERSION,
@@ -45,9 +45,9 @@ export const SELF_CHECK_PROBES = 3
 /**
  * Measured call-SLO rows for the 3.0 facade. Every row invokes the real
  * registered tower_script tool and awaits one generated tower.* method through
- * the bounded VM runtime. `view` keeps the historical dashboard concern
- * buckets (status/roster/diff/preflight/findings/doctor) so reports can compare
- * which read concern was exercised; it is no longer a direct tower_inspect tool.
+ * the bounded VM runtime. `view` keeps the read-concern bucket (status, roster,
+ * diff, preflight, findings, doctor, and #406 cleanup) so reports can compare
+ * which read concern was exercised; these are no longer direct Host tools.
  */
 function facadeCase(method, view, variant, args) {
   return Object.freeze({
@@ -67,6 +67,7 @@ export const BENCH_CASES = Object.freeze([
   facadeCase('mission.preflight', 'preflight', 'default', (fixture) => ({ missionId: fixture.missionIds.preflight })),
   facadeCase('mission.findings', 'findings', 'mission', (fixture) => ({ missionId: fixture.missionIds.findings })),
   facadeCase('repo.doctor', 'doctor', 'default', () => ({})),
+  facadeCase('repo.cleanup', 'cleanup', 'default', () => ({})),
   facadeCase('finding.list', null, 'list', () => ({})),
   facadeCase('lock.status', null, 'status', () => ({})),
   facadeCase('job.list', null, 'tower-jobs', () => ({})),
@@ -95,14 +96,6 @@ export const NA_TOOLS = Object.freeze([
     reason: 'optional dev-only HMR plugin reload through the Host hmr bridge; unavailable without HMR and not a Tower data path',
   },
 ])
-
-/**
- * The read-concern buckets the facade call-SLO matrix measures. #406 adds the
- * seventh tower_inspect view `cleanup`, but it is a direct inspect-only read
- * with no tower_script facade method, so it is outside this facade benchmark
- * matrix rather than an unmeasured facade concern or a registered N/A entry.
- */
-export const BENCH_INSPECT_VIEWS = Object.freeze(INSPECT_VIEWS.filter((view) => view !== INSPECT_VIEW.cleanup))
 
 /** Views named by #347 that are not registered at this commit, with a reason. */
 export const NA_INSPECT_VIEWS = Object.freeze([
@@ -293,7 +286,7 @@ export async function runBenchmark(options = {}) {
     rows,
     blockingRows,
     naTools: NA_TOOLS,
-    registeredViews: BENCH_INSPECT_VIEWS,
+    registeredViews: INSPECT_VIEWS,
     viewNa: NA_INSPECT_VIEWS,
   })
   failures.push(...coverage.problems)

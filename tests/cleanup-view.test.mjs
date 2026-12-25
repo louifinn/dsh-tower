@@ -11,10 +11,16 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
-import { registerTowerTools } from './helpers/legacy-registry.mjs'
+// The production surface is registered through the real host/tool-registry
+// entry (tower_script only); no legacy bridge is used here. The internal
+// tower_inspect projection handler is read from runtimeState only to exercise
+// its endpoint-level filters directly, while every production reachability
+// assertion below goes through the real tower_script -> repo.cleanup path.
+import { registerTowerTools } from '../host/tool-registry.js'
 import { Tower } from '../host/tower.js'
 import { configureRuntime, repoConfigPath } from '../host/config.js'
-import { towerDeps } from '../host/tool-runtime.js'
+import { runtimeState, towerDeps } from '../host/tool-runtime.js'
+import { RESOLVED_REPO_ROOT } from '../host/tool-repo.js'
 import { teardownWorktreeRoot } from '../app/teardown.js'
 import { sandboxPath, worktreePath } from '../domain/integration/provision.js'
 import { ToolInputs } from '../domain/contracts/tool-inputs/index.js'
@@ -78,6 +84,7 @@ function editState(tower, mutate) {
 
 function makeCtx() {
   const tools = new Map()
+  const disposers = []
   const subagents = { list: () => ['spawn'], listDescendants: async () => [], sendMessage: async () => {} }
   const agentPresets = { list: async () => [] }
   const services = { subagents, agentPresets }
@@ -85,11 +92,15 @@ function makeCtx() {
   const ctx = {
     effect(fn) {
       const dispose = fn()
-      return typeof dispose === 'function' ? dispose : () => {}
+      if (typeof dispose !== 'function') return () => {}
+      disposers.push(dispose)
+      return dispose
     },
     get(name) {
+      if (name === 'ptcRuntime') return { language: 'typescript', programFormat: 'scoped-repl', resolve() {}, run() {} }
       return services[name]
     },
+    provide() {},
     tools: {
       register(definition) {
         tools.set(definition.name, definition)
@@ -102,12 +113,18 @@ function makeCtx() {
     },
     systemPrompt: { section() {} },
     emit() {},
+    on() {
+      return () => {}
+    },
+    logger: { warn() {} },
     inject(_deps, callback) {
       callback(ctx)
     },
   }
+  // Real production registration: the map contains tower_script (and optional
+  // tower_reload), never the internal tower_inspect handler as a direct tool.
   registerTowerTools(ctx)
-  return { ctx, tools }
+  return { ctx, tools, disposers }
 }
 
 function execFor(repo, extra = {}) {
@@ -118,9 +135,24 @@ function execFor(repo, extra = {}) {
 }
 
 function callInspect(tools, repo, extra = {}) {
-  const tool = tools.get('tower_inspect')
-  assert.ok(tool, 'tower_inspect is registered for the real inspect surface')
-  return tool.execute({ view: 'cleanup' }, execFor(repo, extra))
+  // Endpoint-level tests call the collected internal projection directly (the
+  // same handler the facade dispatcher invokes for repo.cleanup -> view cleanup).
+  // It is intentionally not a registered direct production tool.
+  const definition = runtimeState.facadeHandlers.get('tower_inspect')
+  assert.ok(definition && typeof definition.execute === 'function', 'internal tower_inspect projection handler is collected for facade repo.cleanup')
+  // The facade dispatcher passes the resolved repository root under this private
+  // symbol after validating the session cwd; mirror that internal call shape.
+  const args = { view: 'cleanup' }
+  args[RESOLVED_REPO_ROOT] = repo
+  return definition.execute(args, execFor(repo, extra))
+}
+
+/** @param {Map<string, any>} tools @param {string} repo @param {string} code @param {string} agentId @param {string} [agentPreset] */
+async function runFacade(tools, repo, code, agentId = 'tower-agent', agentPreset = undefined) {
+  const tool = tools.get('tower_script')
+  assert.ok(tool, 'the real production tower_script tool is registered')
+  const header = agentPreset === undefined ? { cwd: repo } : { cwd: repo, agentPreset }
+  return tool.execute({ code }, { agent: { id: agentId, session: { header } }, signal: new AbortController().signal })
 }
 
 /** @param {string} file */
@@ -249,6 +281,9 @@ async function buildRichFixture() {
   const now = Date.now()
   const worktreeRecord = (target, branch) => ({ path: target, branch, baseCommit: head, createdAt: now })
   editState(tower, (state) => {
+    // Owned repository: the production facade resolves tower-agent as tower and
+    // the roster rows below as worker/reviewer actors for repo.cleanup role checks.
+    state.towerAgentId = 'tower-agent'
     Object.assign(state.missions.find((mission) => mission.id === m1.id), {
       status: 'merged',
       mergedCommit: head,
@@ -403,21 +438,23 @@ test('cleanup view end-to-end: effective settings, state inventory, E advisory, 
   const { tower, repo, checkoutRoot, tempRoot, head, paths } = fixture
   try {
     configureRuntime({})
-    const tool = tools.get('tower_inspect')
+    const scriptTool = tools.get('tower_script')
+    assert.ok(scriptTool, 'production registration exposes tower_script')
+    assert.equal(tools.has('tower_inspect'), false, 'tower_inspect is an internal handler, not a direct production tool')
     // define() consumes the readOnly flag as the runtime's read-only execution
     // metadata instead of re-exporting it on the wrapped definition; pin that
-    // the single tower_inspect registration still declares it (the no-mutation
-    // assertions below prove the read path actually stays read-only).
+    // the single internal tower_inspect registration still declares it (the
+    // no-mutation assertions below prove the read path actually stays read-only).
     const inspectSource = fs.readFileSync(new URL('../tools/inspect.js', import.meta.url), 'utf8')
     assert.match(inspectSource, /name:\s*'tower_inspect'[\s\S]*?readOnly:\s*true/)
     assert.ok(ToolInputs.tower_inspect.properties.view.enum.includes('cleanup'), 'InspectInput advertises cleanup')
     assert.ok(INSPECT_VIEWS.includes('cleanup'))
     assert.deepEqual(SCHEMAS.inspect.required, ['view'])
-    assert.equal(tool.output.schema.type, 'object')
+    assert.equal(scriptTool.output.schema.type, 'object')
+    assert.equal(typeof scriptTool.output.render, 'function')
 
     const before = snapshotNoMutation(tower, repo, checkoutRoot, tempRoot)
     const first = await callInspect(tools, repo)
-    assert.deepEqual(validateJsonSchema(tool.output.schema, first), [], 'cleanup view satisfies the open inspect output schema')
     const afterFirst = snapshotNoMutation(tower, repo, checkoutRoot, tempRoot)
     assert.deepEqual(afterFirst, before, 'one cleanup read changes no state/activity/Git/files')
 
@@ -569,6 +606,70 @@ test('cleanup view traps: a write-ish cleanup runtime, state/activity writer, mu
     globalThis.setTimeout = originalSetTimeout
     globalThis.setInterval = originalSetInterval
     for (const [name, value] of saved) proto[name] = value
+    removeTemp(tempRoot)
+  }
+})
+
+test('production facade: tower_script exposes read-only repo.cleanup to every role on a real Git repository with no mutation', async () => {
+  const { tools, disposers } = makeCtx()
+  const fixture = await buildRichFixture()
+  const { tower, repo, checkoutRoot, tempRoot } = fixture
+  try {
+    configureRuntime({})
+    const scriptTool = tools.get('tower_script')
+    assert.ok(scriptTool, 'real production registration installs tower_script')
+    assert.equal(tools.has('tower_inspect'), false, 'tower_inspect is collected as an internal handler, never a direct production tool')
+    // Generated bindings expose the new read method to all five roles in ACL order.
+    const readOnlyRepoNames = ['status', 'gate', 'doctor', 'cleanup']
+    const roles = [
+      { role: 'tower', agentId: 'tower-agent', repoKeys: ['init', 'adopt', ...readOnlyRepoNames, 'teardown'] },
+      { role: 'worker', agentId: 'agent-worker-m1', repoKeys: readOnlyRepoNames },
+      { role: 'reviewer', agentId: 'agent-reviewer-m1', repoKeys: readOnlyRepoNames },
+      { role: 'survey', agentId: 'unknown-survey-child', preset: 'tower-survey', repoKeys: readOnlyRepoNames },
+      { role: 'survey-sandbox', agentId: 'unknown-survey-sandbox-child', preset: 'tower-survey-sandbox', repoKeys: readOnlyRepoNames },
+    ]
+    const before = snapshotNoMutation(tower, repo, checkoutRoot, tempRoot)
+    for (const { role, agentId, preset, repoKeys } of roles) {
+      const result = await runFacade(tools, repo, 'return JSON.stringify(await tower.repo.cleanup({}))', agentId, preset)
+      assert.equal(result.ok, true, `${role}: ${JSON.stringify(result.error ?? result.output)}`)
+      assert.equal(result.error, undefined, `${role}: repo.cleanup is a successful read`)
+      assert.deepEqual(validateJsonSchema(scriptTool.output.schema, result), [], `${role}: tower_script output satisfies its declared schema`)
+      const value = JSON.parse(result.output)
+      assert.equal(value.view, 'cleanup', role)
+      assert.deepEqual(value.settings, CODE_DEFAULTS, role)
+      assert.deepEqual(value.inventory, expectedInventory(), role)
+      assert.equal(value.advisory.category, 'E', role)
+      assert.equal(value.advisory.available, true, role)
+      assert.equal(value.advisory.count, 2, role)
+      assert.equal(value.advisory.items.length, 2, role)
+      assert.deepEqual(value.advisory.items.map((item) => item.name), ['tower/orphan-e', 'orphan-detached'], role)
+      assert.deepEqual(Object.keys(value).sort(), ['advisory', 'inventory', 'settings', 'view'], `${role}: production reply has no plan/decision/activity fields`)
+      assert.equal(/auto-cleanup-disabled|category-disabled|"executable"\s*:\s*true|"removable"\s*:\s*true/.test(result.output), false, `${role}: advisory is never executable`)
+      assert.equal(/auto-cleanup-disabled|category-disabled/.test(result.output), false, role)
+      const keys = await runFacade(tools, repo, 'return JSON.stringify(Object.keys(tower.repo))', agentId, preset)
+      assert.equal(keys.ok, true, `${role}: generated repo bindings readable`)
+      assert.deepEqual(JSON.parse(keys.output), repoKeys, `${role}: generated repo bindings include cleanup`)
+      assert.deepEqual(snapshotNoMutation(tower, repo, checkoutRoot, tempRoot), before, `${role}: repo.cleanup changes no state/activity/Git/files`)
+    }
+    // Strict input: repo.cleanup takes no override/argument; the read-only view is not configurable per call.
+    await assert.rejects(
+      () => runFacade(tools, repo, `return await tower.repo.cleanup({ enabled: false })`),
+      (error) => error.code === 'invalid-argument' && /repo\.cleanup does not declare input key "enabled"/.test(error.message),
+    )
+    await assert.rejects(
+      () => runFacade(tools, repo, `return await tower.repo.cleanup({ view: 'status' })`),
+      (error) => error.code === 'invalid-argument' && /repo\.cleanup does not declare input key "view"/.test(error.message),
+    )
+    assert.deepEqual(snapshotNoMutation(tower, repo, checkoutRoot, tempRoot), before, 'rejected facade inputs change nothing')
+  } finally {
+    configureRuntime({})
+    for (const dispose of disposers.reverse()) {
+      try {
+        dispose()
+      } catch {
+        // test cleanup is best effort
+      }
+    }
     removeTemp(tempRoot)
   }
 })

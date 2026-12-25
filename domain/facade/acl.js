@@ -64,6 +64,7 @@ function legacyNameFor(handler) {
     'repo.status': 'tower_inspect',
     'repo.gate': 'tower_inspect',
     'repo.doctor': 'tower_inspect',
+    'repo.cleanup': 'tower_inspect',
     'repo.teardown': 'tower_teardown',
     'mission.plan': 'tower_plan',
     'mission.list': 'tower_inspect',
@@ -170,6 +171,8 @@ export const FACADE_INPUTS = Object.freeze({
     checks: opt(bool('Only the check rows, without diagnostics.')),
     compact: opt(bool('Summary with counts and non-passing rows only.')),
   },
+  // #406: read-only cleanup baseline; strict empty input (no config overrides).
+  'repo.cleanup': {},
   'repo.teardown': {
     force: opt(bool('Remove worktrees that contain uncommitted changes (never a live agent).')),
     exclude: opt(arr('Mission ids to keep.', { items: 'string' })),
@@ -523,6 +526,7 @@ export const FACADE_ACL = Object.freeze({
   'repo.status': method({ access: 'read', roles: ALL, ownership: 'all roles', handler: 'repo.status', summary: 'Read the repository dashboard or one mission detail.', fields: FACADE_INPUTS['repo.status'] }),
   'repo.gate': method({ access: 'read', roles: ALL, ownership: 'all roles', handler: 'repo.gate', summary: 'Read a page of missions with merge-gate digests.', fields: FACADE_INPUTS['repo.gate'] }),
   'repo.doctor': method({ access: 'read', roles: ALL, ownership: 'all roles', handler: 'repo.doctor', summary: 'Read the read-only health contract, including the Host PTC runtime floor.', fields: FACADE_INPUTS['repo.doctor'] }),
+  'repo.cleanup': method({ access: 'read', roles: ALL, ownership: 'all roles', handler: 'repo.cleanup', summary: 'Read the read-only cleanup baseline: effective cleanup settings, state-only residual inventory and the category-E unrecorded-worktree advisory.', fields: FACADE_INPUTS['repo.cleanup'] }),
   'repo.teardown': method({ access: 'admin', roles: TOWER, ownership: 'tower only', handler: 'repo.teardown', summary: 'Remove eligible merged/abandoned worktrees and branches.', fields: FACADE_INPUTS['repo.teardown'] }),
   'mission.plan': method({ access: 'admin', roles: TOWER, ownership: 'tower only', handler: 'mission.plan', summary: 'Create a plan of missions in one state transaction.', fields: FACADE_INPUTS['mission.plan'] }),
   'mission.list': method({ access: 'read', roles: ALL, ownership: 'all roles', handler: 'mission.list', summary: 'List missions, newest page first.', fields: FACADE_INPUTS['mission.list'] }),

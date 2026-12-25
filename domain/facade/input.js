@@ -206,6 +206,8 @@ export function toLegacyArgs(method, input) {
       return rename(input, {}, { view: 'status', includeGate: true })
     case 'repo.doctor':
       return rename(input, {}, { view: 'doctor' })
+    case 'repo.cleanup':
+      return rename(input, {}, { view: 'cleanup' })
     case 'repo.teardown':
       return rename(input, { dryRun: 'dry_run' })
     case 'mission.plan':

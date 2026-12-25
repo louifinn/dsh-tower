@@ -190,7 +190,7 @@ node scripts/bench-tools.mjs --fixtures injected-slow-disk --reps 3 --warmup 1 -
 
 On Windows PowerShell the `npm run bench:tools -- --json ...` shape is not portable: after `--`, PowerShell drops the separator; npm then consumes `--json` (and every other `--flag`) as its own config, so the script receives bare positional values or nothing and prints usage. Call `node scripts/bench-tools.mjs --json ...` directly instead; it works in PowerShell, cmd and bash. Keep the npm form only in an explicitly bash/CI-only note carrying this PowerShell caveat and the direct-node alternative. With no output flag the Markdown report prints to stdout, and `-` as a path sends that one document to stdout while progress lines go to stderr. Useful flags: `--fixtures <ids>` (comma-separated subset of `small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`), `--reps <n>` (default 15 measured calls per row), `--warmup <n>` (default 2 discarded calls), `--slow-disk-ms <n>` (default 10), `--json <path>`, `--md <path>`, `--baseline <path>`, `--help`. The command exits 0 on success and 1 for a failed self-check, incomplete coverage, a throwing call or a cleanup failure (2 for usage errors).
 
-How to read it: the harness registers the real Tower tools through `registerTowerTools(ctx, { deps })` with `deps` from `createDefaultDeps()` and `configureTiming({ diagnostics: { timing: true } })`, then executes each measured registered handler as the tower caller. Every sample is the returned #271 timing envelope's measured `durationMs` (the envelope has `requestedAt`/`completedAt`/`durationMs` at this commit); nothing is estimated or post-processed. Each call-SLO row carries fixture, tool, `tower_inspect` view, variant, measured call count, `stats` (nearest-rank `p50`/`p95`/`p99` plus `min`/`max`), raw `samplesMs`, and `flags`/`flagCounts` for `truncated`, `degraded` and `budgetExceeded`. Every facade-measured `tower_inspect` read concern (`status` dashboard and mission detail, `roster`, `diff`, `preflight`, `findings`, `doctor`) has measured rows; the unregistered `plan` view and every unmeasured tool carry an N/A reason. The seventh registered view `cleanup` (#406) is direct-inspect-only with no `tower_script` facade method, so it is outside the facade benchmark matrix rather than an unmeasured facade concern. ADR 0025 removed the former blocking wait tool; there is no blocking section or wait row in the SLO. The six deterministic fixtures (`small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`) are temporary local Git repositories built from exact declared sizes recorded in the report; `large-diff` exceeds the 64 KiB patch cap and reports `truncated:true`. `injected-slow-disk` wraps the real StorePort adapter seam with an explicit async delay and self-checks that the measured in-shim wait is real and contained in the returned timing envelope; a no-op injection fails the run. `--baseline` emits the stable `dsh-tower.bench-tools.baseline` format #348 can consume later; volatile timestamps and machine environment stay in the full report's `meta` only. The complete fixture construction, flag definitions, quantile rule and baseline schema are documented in [docs/reference/testing.md](../docs/reference/testing.md#tool-latency-benchmark-harness-347).
+How to read it: the harness registers the real Tower tools through `registerTowerTools(ctx, { deps })` with `deps` from `createDefaultDeps()` and `configureTiming({ diagnostics: { timing: true } })`, then executes each measured registered handler as the tower caller. Every sample is the returned #271 timing envelope's measured `durationMs` (the envelope has `requestedAt`/`completedAt`/`durationMs` at this commit); nothing is estimated or post-processed. Each call-SLO row carries fixture, tool, `tower_inspect` view, variant, measured call count, `stats` (nearest-rank `p50`/`p95`/`p99` plus `min`/`max`), raw `samplesMs`, and `flags`/`flagCounts` for `truncated`, `degraded` and `budgetExceeded`. Every registered read concern (`status` dashboard and mission detail, `roster`, `diff`, `preflight`, `findings`, `doctor`, and `cleanup` through the real `tower.repo.cleanup({})` facade method added by #406) has measured rows; the unregistered `plan` view and every unmeasured tool carry an N/A reason. The report matrix therefore carries 14 real `tower_script` rows per fixture across the six fixtures. ADR 0025 removed the former blocking wait tool; there is no blocking section or wait row in the SLO. The six deterministic fixtures (`small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`) are temporary local Git repositories built from exact declared sizes recorded in the report; `large-diff` exceeds the 64 KiB patch cap and reports `truncated:true`. `injected-slow-disk` wraps the real StorePort adapter seam with an explicit async delay and self-checks that the measured in-shim wait is real and contained in the returned timing envelope; a no-op injection fails the run. `--baseline` emits the stable `dsh-tower.bench-tools.baseline` format #348 can consume later; volatile timestamps and machine environment stay in the full report's `meta` only. The complete fixture construction, flag definitions, quantile rule and baseline schema are documented in [docs/reference/testing.md](../docs/reference/testing.md#tool-latency-benchmark-harness-347).
 
 ### CI: the canonical gate, the four required contexts and the workflow contract (#M72/W5-D)
 
@@ -243,8 +243,8 @@ pin remains DSH `0.3.0-rc.4`, and Node stays `>=24.9`.
 **Unchanged rc.3 contract surface.** Registered tools stay **3** in the build surface and **2**
 mounted by default: the sole orchestration entry `tower_script` for all five roles, direct
 tower-only `tower_mode`, and optional direct tower-only `tower_reload` registered only while
-`tower-hmr` is on. `tower_script` still exposes **64** strict camelCase methods in **15** namespaces
-(tower 64, worker 27, reviewer 25, survey 24, survey-sandbox 24), with the same four default-async
+`tower-hmr` is on. `tower_script` still exposes **65** strict camelCase methods in **15** namespaces
+(tower 65, worker 28, reviewer 26, survey 25, survey-sandbox 25), with the same four default-async
 methods and four synchronous human gates. Config now counts **83 keys in 24 sections** (the five nested `worktrees.autoCleanup` booleans added by #406; 78 before that, and the legacy top-level aliases remain included); visible components stay **12**; process-local events stay **28**; durable
 automatic events stay **16 typed names from 9 sources**; stable tool error codes stay **60** and
 blocker/failure codes stay **48** (32 gate, 14 merge, 3 rebase). `ui.enabled` (still a strict
@@ -361,8 +361,8 @@ floor is unchanged (`0.3.0-rc.2+` with `ctx.ptcRuntime`), the installed verified
 **Unchanged rc.2 contract surface.** Registered tools stay **3** in the build surface and **2**
 mounted by default: the sole orchestration entry `tower_script` for all five roles, direct
 tower-only `tower_mode`, and optional direct tower-only `tower_reload` registered only while
-`tower-hmr` is on. `tower_script` still exposes **64** strict camelCase methods in **15** namespaces
-(tower 64, worker 27, reviewer 25, survey 24, survey-sandbox 24), with the same four default-async
+`tower-hmr` is on. `tower_script` still exposes **65** strict camelCase methods in **15** namespaces
+(tower 65, worker 28, reviewer 26, survey 25, survey-sandbox 25), with the same four default-async
 methods and four synchronous human gates. Config now counts **83 keys in 24 sections** (the five nested `worktrees.autoCleanup` booleans added by #406; 78 before that, and the legacy top-level aliases remain included); visible components stay **12**; process-local events stay **28**; durable
 automatic events stay **16 typed names from 9 sources**; stable tool error codes stay **60** and
 blocker/failure codes stay **48** (32 gate, 14 merge, 3 rebase). `ui.enabled` (still a strict
@@ -455,8 +455,8 @@ claim. State schema stays **v5**: all 3.0 state additions are optional additive 
 mounted by default: the sole orchestration entry `tower_script` for all five roles, direct
 tower-only `tower_mode`, and optional direct tower-only `tower_reload` registered only while
 `tower-hmr` is on. All legacy `tower_*` tools (including `tower_wait`) are removed with no aliases.
-`tower_script` exposes **64** strict camelCase methods in **15** namespaces (role method counts:
-tower 64, worker 27, reviewer 25, survey 24, survey-sandbox 24), of which exactly four default async
+`tower_script` exposes **65** strict camelCase methods in **15** namespaces (role method counts:
+tower 65, worker 28, reviewer 26, survey 25, survey-sandbox 25), of which exactly four default async
 (`verify.run`, `test.run`, `mission.complete`, `mission.merge`) and four are synchronous human gates
 (`repo.init` when `autoGitInit` needs authorization, `mission.accept`, `mission.revisePlan`,
 `rule.set`). Config is **83 keys in 24 sections** (78 before #406 added the five nested `worktrees.autoCleanup` booleans; the legacy top-level `section` and
@@ -493,7 +493,7 @@ and makes at most one best-effort wake after unlock (`followup` idle, `steer` bu
 notice-only, no retry loop, failed wake never rolls back state). `inbox.list` is pure, `inbox.ack`
 acknowledges explicitly, unread direct mail still blocks completion, and `human.answer` covers real
 approved/declined artifact acceptance, takeover and `autoGitInit` paths. Internal `event.list`
-exists as a bounded service/descriptor but is intentionally not exposed among the 64 `tower_script`
+exists as a bounded service/descriptor but is intentionally not exposed among the 65 `tower_script`
 methods in this candidate; the generated events reference now states that explicitly. Evidence:
 `tests/automatic-events.test.mjs` and related job/inbox suites.
 
@@ -570,7 +570,7 @@ planned/paused/blocked and before PR identity/intent); pure-forge planning refus
 `forge-unavailable` with zero writes and no branch fallback; PR-mode build missions always require
 a clean Tower review bound to PR head even under `optional` review, artifacts keep head-bound human
 acceptance. `landing.status` (pure read, all roles), `landing.open`, `landing.sync` and
-`landing.land` (tower-only synchronous actions) are in the 64-method facade; PR-mode
+`landing.land` (tower-only synchronous actions) are in the 65-method facade; PR-mode
 `mission.merge` stays in the existing durable merge job. Intents reconcile before provider calls,
 `landing.open` pushes only absent branches or safely fast-forwards an open PR tip with non-force
 push and missing/moved refs fail closed as retryable `stale-head`; merge intent is a revision CAS

@@ -104,11 +104,11 @@ are in [tower-script.generated.md](tower-script.generated.md). Do not duplicate 
 | `tower_mode` | `active?` (`true`/`false`/`"takeover"`), `reason?`, `authorization?` | Omitting `active` reads the session stance. Writes require `mode.allowAgentControl`; takeover is human-gated through `userQuestions` and records a `human.answer`. |
 | `tower_reload` | none | Dev-only direct tool, registered only while the optional `tower-hmr` row is on (shipped off). Asks DSH HMR to reload Tower; fails `reload-unavailable` without HMR. |
 
-### Read-only cleanup view (`tower_inspect({view:"cleanup"})`, #406)
+### Read-only cleanup baseline (`tower.repo.cleanup({})`, #406)
 
-`cleanup` is the seventh read-only `tower_inspect` view (#406, parent spec #403). It shares the tool's existing view-level authorization and `readOnly` metadata: an allowed actor needs no write capability, no new model-facing tool, facade method, CLI or UI card/badge is added, and calling the view never writes state or activity, increments revision, alters Git or files, arms timers or invokes a cleaner. The `tower_inspect` output contract stays the open `{ view }` object.
+Inside `tower_script`, `await tower.repo.cleanup({})` is the production read-only facade method for the cleanup baseline (#406, parent spec #403). It is available to all five roles with ACL access `read`, ownership `all roles`, no default async and no human gate; it needs no write capability and adds no new model-facing tool, CLI or UI card/badge to the three-tool surface. The method maps to the internal `tower_inspect` projection view `cleanup` (the seventh registered read concern) through the single facade ACL/dispatcher, so it shares that handler's `readOnly` metadata and generated bindings. Its strict input is the empty object `{}` (or no argument): `enabled`, `view` or any other key is refused with `invalid-argument` before the handler, so the baseline is never overridden per call. Calling it never writes state or activity, increments revision, alters Git or files, arms timers or invokes a cleaner; the output stays the open `{ view }` object below.
 
-The view returns `{ view: "cleanup", settings, inventory, advisory }`:
+The method returns `{ view: "cleanup", settings, inventory, advisory }`:
 
 - `settings` — the five effective resolved `worktrees.autoCleanup` booleans: `enabled` (code default `true`), `includeAbandoned` (`false`), `includeSandboxes` (`true`), `includeReviewCheckouts` (`true`) and `includeLeftovers` (`true`), after code default < profile < repository layering. An effective `false` set by profile or repository config is reported as `false`, never replaced with the code default.
 - `inventory` — state-only residual counts independent of every switch: `worktrees` (missions with a truthy `worktree` and no `worktreeRemovedAt`), `sandboxes` (missions with a recorded non-empty `sandbox` and no `sandboxRemovedAt`) and `reviewCheckouts` (roster rows with a non-empty `reviewCheckout` attributed through `missionId`). Each group is `{ count, byStatus }`: every mission status starts at zero, a roster checkout with no matching current mission lands in the explicit `unlinked` bucket, and `count` always equals the sum of `byStatus` values. Empty state yields zero counts.
@@ -120,7 +120,7 @@ Inventory and the E advisory remain present when `enabled` or any category key i
 
 | Namespace | Methods |
 |---|---|
-| `repo` | `init`, `adopt`, `status`, `gate`, `doctor`, `teardown` |
+| `repo` | `init`, `adopt`, `status`, `gate`, `doctor`, `cleanup`, `teardown` |
 | `mission` | `plan`, `list`, `get`, `update`, `updateMany`, `accept`, `complete`, `diff`, `preflight`, `findings`, `requestWiden`, `resolveWiden`, `foldNotes`, `merge`, `rebase`, `planDag`, `schedulerStatus`, `hotEdit`, `pauseScheduler`, `resumeScheduler`, `requestPlanReview`, `revisePlan` |
 | `landing` | `status` (read, all roles); `open`, `sync`, `land` (tower-only synchronous PR landing actions, #266 / ADR 0020; no dedicated forge tool) |
 | `agent` | `spawn`, `takeover`, `roster`, `get`, `transcript`, `send`, `interrupt` |
@@ -183,7 +183,7 @@ each disabled row and its enable step.
 | `tower_init` | `repo.init`; `repo.adopt` for the old adopt operation |
 | `tower_plan` | `mission.plan` (`dryRun` camelCase) |
 | `tower_mission` | `mission.update` / `mission.updateMany` / `mission.accept` / `mission.requestWiden` / `mission.resolveWiden` / `mission.foldNotes`; `verify.record` for the old outside-check recording |
-| `tower_inspect` | `repo.status`, `repo.gate` (status with gate digests), `repo.doctor`, `mission.list`, `mission.get`, `mission.diff`, `mission.preflight`, `mission.findings`, `agent.roster`, `agent.get`, `agent.transcript` |
+| `tower_inspect` | `repo.status`, `repo.gate` (status with gate digests), `repo.doctor`, `repo.cleanup`, `mission.list`, `mission.get`, `mission.diff`, `mission.preflight`, `mission.findings`, `agent.roster`, `agent.get`, `agent.transcript` |
 | `tower_spawn` | `agent.spawn`; `agent.takeover` for the old takeover operation |
 | `tower_send` | `agent.send`; `interrupt` renamed `preempt` (tower-only, delivery preemption only) |
 | `tower_inbox` | `inbox.list` (pure) and `inbox.ack` (explicit acknowledgement); `minWaitMs` removed |

@@ -109,7 +109,7 @@ Host plugin (index.js — Cordis apply/effect glue)
  │                    (+ tower_mode registered by the Host entry; 2 default,
  │                     3 total once the optional tower-hmr row is on)
  │                    (+ 2 define()-registered tools: tower_script and tower_reload)
- │                    (the 64 resource.verb methods are internal handlers behind tower_script)
+ │                    (the 65 resource.verb methods are internal handlers behind tower_script)
  ├─ host/facade-runtime.js -> tower_script dispatcher, role generation, result contract
  ├─ host/ptc-floor.js -> hard DSH 0.3.0-rc.2+ ctx.ptcRuntime startup/doctor floor
  ├─ domain/facade/acl.js -> the one method ACL matrix (enforcement + generated docs)
