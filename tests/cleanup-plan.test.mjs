@@ -22,6 +22,7 @@ import {
   CLEANUP_PLAN_ADVISORIES,
   CLEANUP_PLAN_ADVISORY_VALUES,
   CLEANUP_PLAN_CATEGORY,
+  CLEANUP_PLAN_CATEGORIES,
   CLEANUP_PLAN_REASONS,
   CLEANUP_PLAN_REASON_VALUES,
   buildWorktreeCleanupPlan,
@@ -140,7 +141,7 @@ function planAggregates(decisions) {
   const byAction = Object.fromEntries(CLEANUP_PLAN_ACTIONS.map((action) => [action, 0]))
   const byReason = Object.fromEntries(CLEANUP_PLAN_REASON_VALUES.map((reason) => [reason, 0]))
   const byAdvisory = Object.fromEntries(CLEANUP_PLAN_ADVISORY_VALUES.map((advisory) => [advisory, 0]))
-  const byCategory = { [CLEANUP_PLAN_CATEGORY]: 0 }
+  const byCategory = Object.fromEntries(CLEANUP_PLAN_CATEGORIES.map((category) => [category, 0]))
   for (const decision of decisions) {
     assert.deepEqual(Object.keys(decision).sort(), ['action', 'advisories', 'category', 'missionId', 'path', 'reason'])
     assert.equal(Object.hasOwn(decision, 'executable'), false)
@@ -188,7 +189,7 @@ function compact(result) {
 }
 
 function assertConsistent(result, label) {
-  assert.equal(result.category, 'worktree', label)
+  assert.equal(result.category, 'cleanup', label)
   assert.equal(result.readOnly, true, label)
   assert.deepEqual(Object.keys(result).sort(), ['aggregates', 'category', 'decisions', 'readOnly'], label)
   assert.deepEqual(result.aggregates, planAggregates(result.decisions), `${label}: aggregates count exactly the decisions`)
@@ -203,7 +204,11 @@ function assertConsistent(result, label) {
     result.aggregates.total,
     `${label}: byReason total`,
   )
-  assert.equal(result.aggregates.byCategory.worktree, result.aggregates.total, label)
+  assert.equal(
+    Object.values(result.aggregates.byCategory).reduce((sum, value) => sum + value, 0),
+    result.aggregates.total,
+    `${label}: byCategory total`,
+  )
 }
 
 test('cleanup plan vocabulary is exported, stable and frozen', () => {
@@ -218,7 +223,12 @@ test('cleanup plan vocabulary is exported, stable and frozen', () => {
   assert.equal(CLEANUP_PLAN_REASONS.ownershipUnclear, 'ownership-unclear')
   assert.equal(CLEANUP_PLAN_REASONS.autoCleanupDisabled, 'auto-cleanup-disabled')
   assert.equal(CLEANUP_PLAN_ADVISORIES.landedUnrecorded, 'landed-unrecorded')
-  assert.equal(CLEANUP_PLAN_REASON_VALUES.includes('category-disabled'), false)
+  assert.equal(CLEANUP_PLAN_REASONS.categoryDisabled, 'category-disabled')
+  assert.equal(CLEANUP_PLAN_REASON_VALUES.includes('category-disabled'), true, '#409 adds the C category switch reason')
+  assert.equal(CLEANUP_PLAN_REASONS.surveyNotFinished, 'survey-not-finished')
+  assert.equal(CLEANUP_PLAN_REASONS.liveOwner, 'live-owner')
+  assert.equal(CLEANUP_PLAN_REASONS.livenessUnavailable, 'liveness-unavailable')
+  assert.deepEqual([...CLEANUP_PLAN_CATEGORIES], ['worktree', 'sandbox'])
   assert.equal(CLEANUP_PLAN_REASON_VALUES.includes('landed-unrecorded'), false, 'advisories are separate from reasons')
   assert.equal(Object.isFrozen(CLEANUP_PLAN_ACTIONS), true)
   assert.equal(Object.isFrozen(CLEANUP_PLAN_REASONS), true)
@@ -615,7 +625,12 @@ test('cleanup plan pure table: cancelled observation, malformed truthy records a
     ],
   })
   assertConsistent(excluded, 'exclusion')
-  assert.deepEqual(compact(excluded).map((decision) => decision.missionId), ['M1'], 'only live recorded worktrees are rows')
+  assert.deepEqual(compact(excluded), [
+    { missionId: 'M1', path: path.resolve(candidatePath('M1')), action: 'remove', reason: 'eligible', advisories: [] },
+    { missionId: 'M3', path: path.resolve(candidatePath('M3')), action: 'keep', reason: 'directory-unavailable', advisories: [] },
+  ], 'stamped-removed and worktree-less build records are excluded; a recorded survey sandbox is a kept C row without observations')
+  assert.deepEqual(excluded.decisions.map((decision) => decision.category), ['worktree', 'sandbox'])
+  assert.deepEqual(excluded.aggregates.byCategory, { worktree: 1, sandbox: 1 })
 })
 
 test('cleanup plan pure aggregates: exact counts by category/action/reason with advisories counted separately', () => {
@@ -660,7 +675,7 @@ test('cleanup plan pure aggregates: exact counts by category/action/reason with 
   Object.assign(expectedReasonCounts, { eligible: 3, dirty: 1, 'head-moved': 1, 'merge-evidence-missing': 1, 'status-not-merged': 3 })
   assert.deepEqual(result.aggregates, {
     total: 9,
-    byCategory: { worktree: 9 },
+    byCategory: { worktree: 9, sandbox: 0 },
     byAction: { remove: 2, reconcile: 1, keep: 6 },
     byReason: expectedReasonCounts,
     byAdvisory: { 'landed-unrecorded': 2 },
@@ -686,7 +701,7 @@ test('cleanup plan pure aggregates: exact counts by category/action/reason with 
   Object.assign(disabledReasonCounts, { 'auto-cleanup-disabled': 3, dirty: 1, 'head-moved': 1, 'merge-evidence-missing': 1, 'status-not-merged': 3 })
   assert.deepEqual(disabled.aggregates, {
     total: 9,
-    byCategory: { worktree: 9 },
+    byCategory: { worktree: 9, sandbox: 0 },
     byAction: { remove: 0, reconcile: 0, keep: 9 },
     byReason: disabledReasonCounts,
     byAdvisory: { 'landed-unrecorded': 2 },
@@ -697,12 +712,12 @@ test('cleanup plan pure: empty state zeros, input immutability, pure imports and
   const empty = buildWorktreeCleanupPlan({ state: {}, settings: CODE_DEFAULTS, root: ROOT, canonicalRoot: null, reservedKeys: [], observations: {} })
   assertConsistent(empty, 'empty')
   assert.deepEqual(empty, {
-    category: 'worktree',
+    category: 'cleanup',
     readOnly: true,
     decisions: [],
     aggregates: {
       total: 0,
-      byCategory: { worktree: 0 },
+      byCategory: { worktree: 0, sandbox: 0 },
       byAction: { remove: 0, reconcile: 0, keep: 0 },
       byReason: Object.fromEntries(CLEANUP_PLAN_REASON_VALUES.map((reason) => [reason, 0])),
       byAdvisory: { 'landed-unrecorded': 0 },
@@ -728,11 +743,12 @@ test('cleanup plan pure: empty state zeros, input immutability, pure imports and
   first.decisions[0].advisories.push('mutated-by-caller')
   assert.deepEqual(buildWorktreeCleanupPlan(input).decisions[0].advisories, [], 'no shared mutable decision state')
 
-  // The pure module imports only node:path and the pure forge model, and has
-  // no filesystem/process/timer/deletion/write surface in executable code.
+  // The pure module imports only node:path, the pure forge model and the pure
+  // shape registry (#409 resolves survey shape through shapeFor), and has no
+  // filesystem/process/timer/deletion/write surface in executable code.
   const source = fs.readFileSync(new URL('../domain/integration/cleanup-plan.js', import.meta.url), 'utf8')
   const imports = [...source.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1])
-  assert.deepEqual(imports.sort(), ['../forge/model.js', 'node:path'])
+  assert.deepEqual(imports.sort(), ['../forge/model.js', '../shapes/index.js', 'node:path'])
   for (const forbidden of ['node:fs', 'node:child_process', 'node:worker_threads', 'setTimeout', 'setInterval', 'writeState', 'appendActivity', 'rmSync', 'unlinkSync', 'worktree remove']) {
     assert.equal(source.includes(forbidden), false, `pure module must not contain ${forbidden}`)
   }
@@ -1139,7 +1155,7 @@ test('real Git view: repo.cleanup returns eligible A/B, hazards, forge/local pro
       decision('noProof', 'keep', 'merge-evidence-missing'),
     ]
     const expectedEnabledPlan = {
-      category: 'worktree',
+      category: 'cleanup',
       readOnly: true,
       decisions: expectedEnabledDecisions,
       aggregates: planAggregates(expectedEnabledDecisions),
@@ -1229,7 +1245,8 @@ test('real Git view: repo.cleanup returns eligible A/B, hazards, forge/local pro
     assert.equal(disabled.plan.aggregates.byReason['auto-cleanup-disabled'], 3)
     assert.equal(disabled.plan.aggregates.byReason['status-not-merged'], 3)
     assert.equal(disabled.plan.aggregates.byAdvisory['landed-unrecorded'], 1)
-    assert.equal(JSON.stringify(disabled.plan).includes('category-disabled'), false)
+    assert.equal(disabled.plan.aggregates.byReason['category-disabled'], 0)
+    assert.equal(disabled.plan.decisions.some((decision) => decision.reason === 'category-disabled'), false)
 
     // No cleanup activity row and no state stamp were produced by any read.
     const stateDoc = JSON.parse(fs.readFileSync(tower.paths.state, 'utf8'))

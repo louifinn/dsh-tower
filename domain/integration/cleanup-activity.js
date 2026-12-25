@@ -1,18 +1,19 @@
-// #408: pure cleanup activity vocabulary and bounded read-only report (#403).
+// #408/#409: pure cleanup activity vocabulary and bounded read-only report (#403).
 //
 // Automatic cleanup appends `type:"cleanup"` rows to the existing append-only
-// activity log only for real outcomes: `removed` (live A worktree physically
-// deleted), `reconciled` (missing B record stamped), or `failed` (a physical
-// attempt that did not remove anything). Keeps add no row. The cleanup inspect
-// view projects a bounded tail of those rows into recent visible events and
-// counts; it never treats the window as lifetime history. Nothing here reads or
-// writes files, Git, state or activity, and no scheduling heuristic lives here.
+// activity log only for real outcomes: `removed` (A worktree or C survey sandbox
+// physically deleted), `reconciled` (missing A/B or C record stamped), or
+// `failed` (a physical attempt that did not remove anything). Keeps add no row.
+// The cleanup inspect view projects a bounded tail of those rows into recent
+// visible events and counts; it never treats the window as lifetime history.
+// Nothing here reads or writes files, Git, state or activity, and no scheduling
+// heuristic lives here.
 // @ts-check
 
 /** The activity row type produced by automatic cleanup. */
 export const CLEANUP_ACTIVITY_TYPE = 'cleanup'
 
-/** Category vocabulary reserved by #403; this slice only emits `worktree`. */
+/** Category vocabulary reserved by #403; #408 emits `worktree` and #409 adds `sandbox`. */
 export const CLEANUP_ACTIVITY_CATEGORIES = Object.freeze(['worktree', 'sandbox', 'review-checkout', 'leftover'])
 
 /** Top-level cleanup outcomes. A branch retained after a real removal stays `removed`. */
@@ -155,7 +156,15 @@ export function projectCleanupActivity(row) {
   return event
 }
 
-/** @returns {{ tailLimit: number, inspected: number, truncated: boolean | null, events: CleanupActivityEvent[], totals: { removed: number, reconciled: number, failed: number }, branches: { deleted: number, retained: number } }} */
+/** Zero-initialized per-category outcome counts over the visible window only. */
+function emptyCategoryOutcomeCounts() {
+  /** @type {Record<string, { removed: number, reconciled: number, failed: number }>} */
+  const counts = {}
+  for (const category of CLEANUP_ACTIVITY_CATEGORIES) counts[category] = { removed: 0, reconciled: 0, failed: 0 }
+  return counts
+}
+
+/** @returns {{ tailLimit: number, inspected: number, truncated: boolean | null, events: CleanupActivityEvent[], totals: { removed: number, reconciled: number, failed: number }, branches: { deleted: number, retained: number }, byCategory: Record<string, { removed: number, reconciled: number, failed: number }> }} */
 function emptyActivityReport(limit) {
   return {
     tailLimit: limit,
@@ -164,6 +173,7 @@ function emptyActivityReport(limit) {
     events: [],
     totals: { removed: 0, reconciled: 0, failed: 0 },
     branches: { deleted: 0, retained: 0 },
+    byCategory: emptyCategoryOutcomeCounts(),
   }
 }
 
@@ -190,8 +200,10 @@ export function cleanupActivityReport(rows, options = {}) {
   const totals = { removed: 0, reconciled: 0, failed: 0 }
   /** @type {{ deleted: number, retained: number }} */
   const branches = { deleted: 0, retained: 0 }
+  const byCategory = emptyCategoryOutcomeCounts()
   for (const event of events) {
     totals[event.outcome] += 1
+    byCategory[event.category][event.outcome] += 1
     if (event.branch) branches[event.branch.outcome] += 1
   }
   return {
@@ -201,6 +213,7 @@ export function cleanupActivityReport(rows, options = {}) {
     events,
     totals,
     branches,
+    byCategory,
   }
 }
 

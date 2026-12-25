@@ -899,14 +899,19 @@ export interface CleanupAdvisoryEvidence {
   items: CleanupAdvisoryWorktree[]
 }
 
-/** #407: preview action vocabulary for the read-only worktree plan. `remove` is a proven live A worktree, `reconcile` a proven vanished B record, `keep` any refusal. Nothing is executed. */
+/** #407/#409: preview action vocabulary for the read-only cleanup plan. `remove` is a proven live A worktree or C sandbox, `reconcile` a proven vanished B/C record, `keep` any refusal. Nothing is executed. */
 export type CleanupPlanAction = 'remove' | 'reconcile' | 'keep'
+/** #407/#409: decision categories in the combined read-only plan: merged main worktrees (`worktree`, A/B) and finished-survey sandboxes (`sandbox`, C). */
+export type CleanupPlanCategory = 'worktree' | 'sandbox'
 /**
- * #407: stable machine reasons for the worktree plan. `eligible` accompanies
- * an otherwise safe `remove`/`reconcile` when effective `enabled` is true;
- * `auto-cleanup-disabled` replaces only such an eligible action when effective
- * `enabled` is false. Every other value is a safety rejection or explicit
- * unavailable evidence. `landed-unrecorded` is an advisory, never a reason.
+ * #407/#409: stable machine reasons for the cleanup plan. `eligible` accompanies
+ * an otherwise safe `remove`/`reconcile` when the effective switches allow it;
+ * `auto-cleanup-disabled` replaces only an otherwise eligible action when
+ * effective `enabled` is false, and `category-disabled` only an otherwise
+ * eligible C sandbox action when `includeSandboxes` is false (master off wins).
+ * Every other value is a safety rejection or explicit unavailable evidence;
+ * safety reasons stay honest even when switches are off. `landed-unrecorded`
+ * is an advisory, never a reason.
  */
 export type CleanupPlanReason =
   | 'eligible'
@@ -918,6 +923,10 @@ export type CleanupPlanReason =
   | 'path-outside-root'
   | 'ownership-unclear'
   | 'auto-cleanup-disabled'
+  | 'category-disabled'
+  | 'survey-not-finished'
+  | 'live-owner'
+  | 'liveness-unavailable'
   | 'root-unavailable'
   | 'directory-unavailable'
   | 'cleanliness-unavailable'
@@ -928,21 +937,22 @@ export type CleanupPlanReason =
 /** #407: advisory vocabulary attached to a kept non-merged row when read-only Git evidence proves its work landed. Never executable. */
 export type CleanupPlanAdvisory = 'landed-unrecorded'
 /**
- * #407: one read-only per-item worktree decision. `category` is always the
- * #407 worktree slice (`worktree`); A (live `remove`) and B (missing
- * `reconcile`) are distinguished by action/existence evidence, not by C-F
- * categories. `path` is the normalized recorded path, or null for a malformed
- * record. `advisories` stays separate from action/reason.
+ * #407/#409: one read-only per-item cleanup decision. `category` distinguishes
+ * the merged worktree slice (`worktree`, A live `remove` / B missing
+ * `reconcile`) from the finished-survey sandbox slice (`sandbox`, C remove of a
+ * live registered checkout / reconcile of a proven missing directory).
+ * `path` is the normalized recorded path, or null for a malformed record.
+ * `advisories` stays separate from action/reason.
  */
 export interface CleanupPlanDecision {
-  category: 'worktree'
+  category: CleanupPlanCategory
   missionId: string
   path: string | null
   action: CleanupPlanAction
   reason: CleanupPlanReason
   advisories: CleanupPlanAdvisory[]
 }
-/** #407: decision aggregates. `total` equals `byCategory.worktree` and the sums of `byAction`/`byReason`; `byAdvisory` counts advisories separately and never contributes to action/reason totals. */
+/** #407/#409: decision aggregates. `total` equals the sum of `byCategory` and the sums of `byAction`/`byReason`; `byAdvisory` counts advisories separately and never contributes to action/reason totals. */
 export interface CleanupPlanAggregates {
   total: number
   byCategory: Record<string, number>
@@ -951,28 +961,29 @@ export interface CleanupPlanAggregates {
   byAdvisory: Record<CleanupPlanAdvisory, number>
 }
 /**
- * #407: pure read-only preview plan for recorded live main worktrees. One
- * `decisions` row per mission with a truthy `worktree` and no
- * `worktreeRemovedAt`, in state order. `readOnly: true` and the absence of any
+ * #407/#409: pure read-only preview plan for recorded live main worktrees and
+ * still-recorded finished-survey sandboxes. One `decisions` row per applicable
+ * mission record in state order. `readOnly: true` and the absence of any
  * executable flag make clear that no deletion, reconcile stamp, Git write,
- * state/activity write, lock or timer happens in this slice.
+ * state/activity write, lock or timer happens in this read model.
  */
 export interface CleanupPlan {
-  category: 'worktree'
+  category: 'cleanup'
   readOnly: true
   decisions: CleanupPlanDecision[]
   aggregates: CleanupPlanAggregates
 }
 
 /**
- * #408: activity row vocabulary appended by the automatic cleanup runtime only
- * for real outcomes. `removed` is a physically deleted live A worktree,
- * `reconciled` a proven-missing B record stamped with `worktreeRemovedAt`, and
- * `failed` a physical attempt that removed nothing (no state write). Pure keeps
- * append nothing. A retained branch never upgrades a real removal to failed.
+ * #408/#409: activity row vocabulary appended by the automatic cleanup runtime
+ * only for real outcomes. `removed` is a physically deleted A worktree or C
+ * survey sandbox, `reconciled` a proven-missing record stamped with its removal
+ * time (`worktreeRemovedAt` or `sandboxRemovedAt`), and `failed` a physical
+ * attempt that removed nothing (no state write). Pure keeps append nothing. A
+ * retained branch never upgrades a real removal to failed.
  */
 export type CleanupActivityOutcome = 'removed' | 'reconciled' | 'failed'
-/** #403 category vocabulary; this slice emits `worktree` and leaves C–F for later tickets. */
+/** #403 category vocabulary; #408 emits `worktree` and #409 adds `sandbox` (review-checkout/leftover remain later tickets). */
 export type CleanupActivityCategory = 'worktree' | 'sandbox' | 'review-checkout' | 'leftover'
 /** Branch annotation outcome on a real success activity row. */
 export type CleanupBranchOutcome = 'deleted' | 'retained'
@@ -1005,11 +1016,12 @@ export interface CleanupActivityEvent {
   branch?: CleanupBranchNote
 }
 /**
- * #408: bounded read-only window over actual cleanup activity. `tailLimit` is
- * the maximum rows visible, `inspected` is how many recent activity rows were
- * read (at most `tailLimit + 1`), and `truncated` is true when older rows exist
- * before the window; `null` means the window could not be read. `totals` and
- * `branches` aggregate only the visible events and are never lifetime counts.
+ * #408/#409: bounded read-only window over actual cleanup activity. `tailLimit`
+ * is the maximum rows visible, `inspected` is how many recent activity rows
+ * were read (at most `tailLimit + 1`), and `truncated` is true when older rows
+ * exist before the window; `null` means the window could not be read. `totals`,
+ * `branches` and `byCategory` (zero-initialized for every category and outcome)
+ * aggregate only the visible events and are never lifetime counts.
  * `available:false` with `reason:"activity-tail-unavailable"` infers no events.
  */
 export interface CleanupActivityWindow {
@@ -1021,16 +1033,17 @@ export interface CleanupActivityWindow {
   events: CleanupActivityEvent[]
   totals: { removed: number, reconciled: number, failed: number }
   branches: { deleted: number, retained: number }
+  byCategory: Record<CleanupActivityCategory, { removed: number, reconciled: number, failed: number }>
 }
 
-/** #406/#407/#408: read-only `tower_inspect` cleanup view result (never writes state, Git, files or activity). */
+/** #406/#407/#408/#409: read-only `tower_inspect` cleanup view result (never writes state, Git, files or activity). */
 export interface CleanupView {
   view: 'cleanup'
   settings: CleanupSettings
   inventory: CleanupInventory
   advisory: CleanupAdvisoryEvidence
   plan: CleanupPlan
-  /** #408: bounded recent actual cleanup activity window with explicit truncation. */
+  /** #408/#409: bounded recent actual cleanup activity window with explicit truncation and per-category outcome counts. */
   activity: CleanupActivityWindow
 }
 export interface Finding {

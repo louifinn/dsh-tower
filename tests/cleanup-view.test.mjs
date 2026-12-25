@@ -28,6 +28,7 @@ import {
   CLEANUP_PLAN_ACTIONS,
   CLEANUP_PLAN_ADVISORY_VALUES,
   CLEANUP_PLAN_CATEGORY,
+  CLEANUP_PLAN_CATEGORIES,
   CLEANUP_PLAN_REASON_VALUES,
   CLEANUP_PLAN_REASONS,
 } from '../domain/integration/cleanup-plan.js'
@@ -431,7 +432,7 @@ function planAggregates(decisions) {
   const byAction = Object.fromEntries(CLEANUP_PLAN_ACTIONS.map((action) => [action, 0]))
   const byReason = Object.fromEntries(CLEANUP_PLAN_REASON_VALUES.map((reason) => [reason, 0]))
   const byAdvisory = Object.fromEntries(CLEANUP_PLAN_ADVISORY_VALUES.map((advisory) => [advisory, 0]))
-  const byCategory = { [CLEANUP_PLAN_CATEGORY]: 0 }
+  const byCategory = Object.fromEntries(CLEANUP_PLAN_CATEGORIES.map((category) => [category, 0]))
   for (const decision of decisions) {
     byAction[decision.action] += 1
     byReason[decision.reason] += 1
@@ -474,8 +475,24 @@ function expectedRichPlan(fixture) {
       reason: CLEANUP_PLAN_REASONS.statusNotMerged,
       advisories: [],
     },
+    {
+      category: 'sandbox',
+      missionId: fixture.missionIds.m5,
+      path: path.resolve(fixture.paths.p5),
+      action: 'remove',
+      reason: CLEANUP_PLAN_REASONS.eligible,
+      advisories: [],
+    },
+    {
+      category: 'sandbox',
+      missionId: fixture.missionIds.m6,
+      path: path.resolve(fixture.paths.p6),
+      action: 'remove',
+      reason: CLEANUP_PLAN_REASONS.eligible,
+      advisories: [],
+    },
   ]
-  return { category: 'worktree', readOnly: true, decisions, aggregates: planAggregates(decisions) }
+  return { category: 'cleanup', readOnly: true, decisions, aggregates: planAggregates(decisions) }
 }
 
 function expectedInventory() {
@@ -605,7 +622,7 @@ test('cleanup view end-to-end: effective settings, state inventory, E advisory, 
     assert.deepEqual(profileCall.advisory, first.advisory, 'advisory ignores profile switches')
     assert.deepEqual(profileCall.plan, first.plan, 'switches not relevant to a kept legacy record change no decision')
     assert.equal(profileCall.plan.readOnly, true)
-    assert.equal(profileCall.plan.category, 'worktree')
+    assert.equal(profileCall.plan.category, 'cleanup')
 
     // Repository overrides profile; omitted keys inherit profile values, explicit false survives.
     writeRepoConfig(repo, {
@@ -629,10 +646,21 @@ test('cleanup view end-to-end: effective settings, state inventory, E advisory, 
     assert.deepEqual(Object.keys(repoCall).sort(), ['activity', 'advisory', 'inventory', 'plan', 'settings', 'view'])
     assert.deepEqual(repoCall.inventory, first.inventory, 'state inventory remains visible when enabled is false')
     assert.deepEqual(repoCall.advisory, first.advisory, 'E advisory remains visible when enabled and categories are false')
-    assert.deepEqual(repoCall.plan, first.plan, 'a disabled switch never masks a real safety reason (merge-evidence-missing here)')
-    assert.equal(repoCall.plan.aggregates.byReason['auto-cleanup-disabled'], 0)
-    assert.equal(repoCall.plan.decisions.some((decision) => decision.reason === 'auto-cleanup-disabled'), false)
-    assert.equal(JSON.stringify(repoCall).includes('category-disabled'), false, 'category-disabled is not part of the #407 worktree slice')
+    // A disabled switch never masks a real safety reason: A/B legacy rows stay
+    // merge-evidence-missing, while the otherwise eligible C sandbox decisions
+    // become auto-cleanup-disabled (master takes precedence over includeSandboxes).
+    const expectedRepoDisabledDecisions = first.plan.decisions.map((decision) =>
+      decision.category === 'sandbox' ? { ...decision, action: 'keep', reason: CLEANUP_PLAN_REASONS.autoCleanupDisabled } : decision,
+    )
+    assert.deepEqual(repoCall.plan, {
+      category: 'cleanup',
+      readOnly: true,
+      decisions: expectedRepoDisabledDecisions,
+      aggregates: planAggregates(expectedRepoDisabledDecisions),
+    })
+    assert.equal(repoCall.plan.aggregates.byReason['auto-cleanup-disabled'], 2)
+    assert.equal(repoCall.plan.aggregates.byReason['merge-evidence-missing'], 1)
+    assert.equal(repoCall.plan.decisions.some((decision) => decision.reason === 'category-disabled'), false, 'master disabled precedence outranks the category switch')
     // State, activity bytes/mtime, worktrees, checkout tree and main status are
     // byte-identical to the pre-call snapshot; only the test-authored config
     // differs from the very first snapshot taken before we rewrote it.
@@ -721,7 +749,8 @@ test('production facade: tower_script exposes read-only repo.cleanup to every ro
       assert.deepEqual(value.advisory.items.map((item) => item.name), ['tower/orphan-e', 'orphan-detached'], role)
       assert.deepEqual(Object.keys(value).sort(), ['activity', 'advisory', 'inventory', 'plan', 'settings', 'view'], `${role}: production reply carries the read-only plan and bounded activity window only`)
       assert.deepEqual(value.plan, expectedRichPlan(fixture), `${role}: every role sees the same read-only plan`)
-      assert.equal(/category-disabled|"executable"\s*:\s*true|"removable"\s*:\s*true/.test(result.output), false, `${role}: advisory and plan are never executable`)
+      assert.equal(/"executable"\s*:\s*true|"removable"\s*:\s*true/.test(result.output), false, `${role}: advisory and plan are never executable`)
+      assert.equal(value.plan.decisions.some((decision) => decision.reason === 'category-disabled'), false, `${role}: default includeSandboxes reports no disabled reason`)
       assert.equal(value.plan.decisions.every((decision) => decision.reason !== 'auto-cleanup-disabled'), true, `${role}: default enabled never reports disabled`)
       assert.equal(value.plan.decisions.some((decision) => Object.hasOwn(decision, 'executable') || Object.hasOwn(decision, 'removable')), false, role)
       const keys = await runFacade(tools, repo, 'return JSON.stringify(Object.keys(tower.repo))', agentId, preset)
@@ -1023,8 +1052,8 @@ test('cleanup unavailable evidence: missing Git, timeout, cancellation, generic 
       const serialized = JSON.stringify(result)
       assert.equal(serialized.includes(secretPath), false, `${scenario.label}: raw error paths are not leaked`)
       assert.equal(serialized.includes('fatal:'), false, `${scenario.label}: raw error text is not copied`)
-      assert.equal(serialized.includes('category-disabled'), false, `${scenario.label}: category-disabled is not in the worktree slice`)
-      assert.equal(result.plan.category, 'worktree')
+      assert.equal(result.plan.aggregates.byReason['category-disabled'], 0, `${scenario.label}: no category-disabled decision for an empty state`)
+      assert.equal(result.plan.category, 'cleanup')
       assert.equal(result.plan.readOnly, true)
       assert.deepEqual(result.plan.decisions, [], `${scenario.label}: an empty realized state has no candidate rows, never a guessed removable item`)
       assert.equal(result.plan.aggregates.total, 0)

@@ -63,9 +63,39 @@ function delay(ms) {
 }
 
 /**
+ * Canonicalize one Git registration entry path only (F341-1/F341-2). The
+ * removal target itself is deliberately never canonicalized here: a symlink or
+ * junction at the target is a redirect, not ownership, and must never turn a
+ * raw target P into authorization to force-remove a different registered
+ * worktree R. Auto callers pass the already validated canonical real target,
+ * which equals this canonical entry spelling on aliased roots; a raw redirect
+ * or foreign alias stays different and is treated as unregistered. When the
+ * entry path is missing/unreadable or the ownership port is unavailable, the
+ * normalized lexical entry path is the honest fallback.
+ * @param {any} tower
+ * @param {string} entryPath
+ * @returns {Promise<string>}
+ */
+async function entryRegistrationLocationKey(tower, entryPath) {
+  const resolved = path.resolve(entryPath)
+  const canonicalPath = tower?.deps?.ownership?.canonicalPath
+  if (typeof canonicalPath === 'function') {
+    try {
+      const real = await canonicalPath(resolved)
+      if (typeof real === 'string' && real.length > 0 && path.isAbsolute(real)) return path.resolve(real)
+    } catch {
+      // A vanished or unreadable entry falls back to its normalized spelling.
+    }
+  }
+  return resolved
+}
+
+/**
  * A registration read is tri-state: a failed `git worktree list` is not proof
  * that the path is unregistered. Keeping the error lets the caller report a
- * truthful failure instead of an idempotent `already-gone` success.
+ * truthful failure instead of an idempotent `already-gone` success. The raw
+ * normalized `target` is compared with canonicalized entry locations only
+ * (F341-2); targets are never canonicalized through a link redirect.
  * @param {any} tower
  * @param {string} target
  * @returns {Promise<{ known: boolean, registered: boolean, error?: unknown }>}
@@ -73,10 +103,16 @@ function delay(ms) {
 async function probeRegistration(tower, target) {
   try {
     const entries = await tower.deps.vcs.listWorktrees(tower.root)
-    return {
-      known: true,
-      registered: entries.some((entry) => entry.path && path.resolve(entry.path) === path.resolve(target)),
+    const targetKey = path.resolve(target)
+    let registered = false
+    for (const entry of entries) {
+      if (!entry || !entry.path) continue
+      if ((await entryRegistrationLocationKey(tower, entry.path)) === targetKey) {
+        registered = true
+        break
+      }
     }
+    return { known: true, registered }
   } catch (error) {
     return { known: false, registered: false, error }
   }

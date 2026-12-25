@@ -158,7 +158,7 @@ export function registerInspectTool(ctx, deps) {
       else if (view === INSPECT_VIEW.diff) value = await runDiffView(args, exec, actor, deps)
       else if (view === INSPECT_VIEW.preflight) value = await runPreflightView(ctx, args, exec, deps)
       else if (view === INSPECT_VIEW.findings) value = await runFindingsView(args, deps)
-      else if (view === INSPECT_VIEW.cleanup) value = await runCleanupView(args, exec, deps)
+      else if (view === INSPECT_VIEW.cleanup) value = await runCleanupView(args, exec, deps, ctx)
       else value = await runDoctorView(ctx, args, exec, deps)
       return { ...(value && typeof value === 'object' ? value : {}), view }
     },
