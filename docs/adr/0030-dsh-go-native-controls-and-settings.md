@@ -96,27 +96,41 @@ uncertainties they exercised and leave the gaps listed at the end:
   is therefore transport-only; persistence and re-render are proven only with data
   binding. The report did not separately exercise a failed handler or show a rendered
   base-revision form value; those remain explicit test and, if needed, follow-up items.
-- **G3 entry points — PASS.** One plugin declaring two `composer.actions` with static
+- **G3 entry points, live data feed, refresh, background and rotation — PASS for entry
+  and bound data rendering.** One plugin declaring two `composer.actions` with static
   `open: "panel:<id>"` effects rendered two capsules, each opened its own panel, and both
   panels requested their data. A handler on an overview-panel `actions` button returning
-  `{"open":"panel:entry-b"}` fired and the App then requested `entry-b` data. The
-  handler-returned `open` navigation works. The `refresh` effect was still not exercised,
-  and how an open panel's visible `actions` change as mode changes, plus periodic
-  refresh under rotation/background/leave, were not measured in this pass.
-- **G4 Host settings — read path and single-field write PASS; multi-field atomicity and
-  CAS-rejection shape not measured.** In the DSH Go engine `ctx.get('settings')` exists
-  and exposes `describe()` and `mutate()`. `describe()` listed about 40 namespaces,
-  including `tower-host` at revision 0 with the normal schema/revision/applies/base/user
-  shape. A disposable namespace with one `volatile()` boolean was mutated from a panel
-  `actions` callback: `set probeFlag=true` produced revision 1 and value
-  `{"probeFlag":true}`, then `set probeFlag=false` produced revision 2 and
-  `{"probeFlag":false}`; the change persisted in the profile's `cordis.patch.yml`
-  `config:` block. `tower-host` is writable through the same mechanism. Two constraints
-  were recorded: `mutate()` must run in a request/panel-handler context (calling it from
-  the plugin's own `apply()` threw `HMR transactions cannot be nested`), and only fields
-  declared `volatile()` are settings fields. The probe used a single `set` operation on
-  one field; it did not submit multiple operations in one mutate or provoke a rejected
-  revision CAS, so those outcomes are not claimed.
+  `{"open":"panel:entry-b"}` fired and the App then requested `entry-b` data. A second
+  probe panel driven by a data callback emitting `{counter, at}` every 1000 ms showed
+  lazy subscription: `data` was not called before the panel opened, and opening started
+  exactly one `panel-data` subscription. Its data-bound `text`/`keyValue` fields ticked
+  about once per second while open. The feed kept advancing while the App was
+  backgrounded for roughly five seconds and through a screen rotation, with no
+  unsubscribe/re-subscribe storm. In the previous round-trip probe, a save handler
+  returning `{"refresh":true}` caused the App to request the panel `view` again about
+  10 ms later. The remaining unmeasured point is narrower than the earlier pass: whether
+  an already-open panel's visible `actions`/tappables themselves rebuild to stay
+  state-appropriate when data changes. The live probe rendered refreshed values through
+  data-bound text fields, not through a changed action list. A data subscription starts
+  only when a panel is visible, so the overview's two-second refresh bound is a per-open
+  render-time concern, not a background timer while the panel is closed.
+- **G4 Host settings — read path, atomic multi-field write and stale-revision CAS
+  rejection PASS.** In the DSH Go engine `ctx.get('settings')` exists and exposes
+  `describe()` and `mutate()`. `describe()` listed about 40 namespaces, including
+  `tower-host` at revision 0 with the normal schema/revision/applies/base/user shape.
+  `mutate()` must run in a request/panel-handler context (calling it from the plugin's
+  own `apply()` threw `HMR transactions cannot be nested`), and only fields declared
+  `volatile()` are writable through it. The first probe declared one volatile boolean and
+  issued a single `set`: `probeFlag=true` produced revision 1 and the value persisted in
+  the profile's `cordis.patch.yml` `config:` block. A follow-up probe declared two
+  volatile fields (`probeFlag`, `probeMode`). One `mutate` carrying two `set` operations
+  at revision 0 committed both fields together at revision 1. A write that presented an
+  outdated revision was rejected with `SettingsConflictError`,
+  `code: "SETTINGS_CONFLICT"`, and inspectable `expected`/`actual` values rather than a
+  message to parse. A third call with two `set` operations at revision 1 restored both
+  values at revision 2. Revisions were monotonic per namespace and the written values
+  persisted, so one multi-field form submission can be one atomic Host transaction and a
+  stale revision has a typed rejection shape.
 - **G5 Host approval dialog — still BLOCKED.** A disposable probe could not reach a Host
   `userQuestions` prompt: the paths that raise one need a session cwd change or real
   Tower repository/mission state, which this pass must not touch. App-level permission
@@ -264,9 +278,10 @@ this mission.
    the callback payload. Any session id, agent key, cwd, repository path or mode value
    found in `event` or `event.value` is ignored or refused. A missing, malformed, stale or
    unresolvable scope, or a session that is not live, disables every native write for
-   that callback: no state, mode, settings or activity change occurs. Confirming the
-   two-argument call, the presence and equality of `scope.sessionId` and the handler's
-   locale is phone gate G1; until it passes, no native write is enabled.
+   that callback: no state, mode, settings or activity change occurs. Phone gate G1
+   confirmed the two-argument call, the presence and equality of `scope.sessionId` and
+   the handler's locale; the implementation must still enforce every binding rule above
+   on each callback, and any failure disables the native write.
 4. **Direct human taps use the human authority path with actor `user`.** Mode handlers
    call the existing human session-mode entry/exit semantics with the bound Host Agent
    and actor `user`; they never call the model `tower_mode` tool path, the model
@@ -277,13 +292,14 @@ this mission.
    security boundary is UI authorization plus these existing authorities, not obfuscation
    of action ids.
 5. **Effects are declared feedback only.** A handler may return only the protocol's
-   declared effects: `toast`, which was verified on App 2.3.3, and `refresh` only after a
-   probe confirms it (it was not exercised in the device pass). `toast` is action
+   declared effects: `toast` and `refresh`, both verified on App 2.3.3. A save handler
+   returning `refresh:true` made the App re-request the panel view about 10 ms later.
+   `refresh` is still a hint and never state truth. `toast` is action
    feedback, never state truth. No Tower write ever returns `command`; the device proved
    `command` has no effect from a panel. `insert` works on the device but is not used by
    any Tower write. `open` is used only from the manifest as the already-verified static
-   composer-action navigation; a handler-returned `open` is allowed solely for the
-   `tower-settings-open` navigation fallback and only after it is verified. Deferred
+   composer-action navigation; a handler-returned `open` was also verified and is allowed
+   for `tower-settings-open` navigation only. Deferred
    `pending` is not used, and no effect is required for correctness.
 6. **Strict validation, localized bounded feedback, no leakage.** Every handler validates
    the action id and its exact payload (types, ranges, enums and allowlisted field paths)
@@ -317,10 +333,12 @@ this mission.
    this panel is the navigation-only `tower-settings-open` fallback allowed by decisions 2
    and 13: its handler returns only `open: 'panel:tower-settings'` and changes no Tower,
    mode or Host-settings state. The view must not present an action that is wrong for the
-   current state. How a panel's `actions` reflect a state change while the
-   panel stays open — data-bound visibility, a view rebuild on data change, or another
-   confirmed mechanism — is phone gate G3. If App 2.3.3 can only render one static action
-   list for the panel's lifetime, the mode buttons do not ship in this form.
+   current state. The App probe proved that data-bound field values can repaint live
+   while a panel stays open, but it did not prove that a panel's visible `actions` rebuild
+   when data changes. How an open panel's actions remain state-appropriate — data-bound
+   visibility, a view rebuild on data change, or another confirmed mechanism — is still
+   the open G3 visibility point. If App 2.3.3 can only render one static action list for
+   the panel's lifetime, the mode buttons do not ship in this form.
 9. **Reuse the human session-mode path, not the model tool.** The implementation factors
    the human transition semantics out of the `/tower on|off` command handler into a
    shared Host entry point used by both the command and the native handler. For a native
@@ -376,20 +394,21 @@ this mission.
     editable controls, requested no settings data and the plugin page said settings were
     not supported there. The existing `towerUi` service and the generic plugin settings
     page are not modified.
-13. **Entry point is gated on the multi-action probe.** The preferred entry is a second
+13. **Entry point is admitted by the multi-action probe.** The preferred entry is a second
     `composer.actions` entry (stable id, for example `tower-settings-open`) whose effect
     is the same proven manifest-static `open` to `panel:tower-settings` used by
     `tower-open`. Its bilingual label must stay within the protocol's composer action
     label bound (`Tower 设置` in Chinese; `Settings` in English, since `Tower settings`
     exceeds the 10-character action-label limit); the panel title `Tower settings` fits
     the 16-character panel-title bound. Whether one plugin may declare two composer
-    actions that render two capsules and open two distinct panels is phone gate G3. If
-    two actions are not supported, the fallback is a `tower-settings-open` action button
-    on the overview panel whose handler returns only `open: 'panel:tower-settings'`,
-    and that fallback ships only after the handler-returned `open` effect is verified on
-    the phone. If neither entry works, the settings panel has no reachable entry and its
-    writable controls do not ship. Manifest text is bilingual and mirrored in the English
-    and Chinese bundle strings; the manifest stays within the 16 KiB manifest bound.
+    actions that render two capsules and open two distinct panels was confirmed by phone
+    gate G3. If two actions are unavailable at runtime, the fallback is a
+    `tower-settings-open` action button on the overview panel whose handler returns only
+    `open: 'panel:tower-settings'`; the handler-returned `open` effect was also verified
+    on the phone. If neither entry works, the settings panel has no reachable entry and
+    its writable controls do not ship. Manifest text is bilingual and mirrored in the
+    English and Chinese bundle strings; the manifest stays within the 16 KiB manifest
+    bound.
 14. **View v2 form only after the phone probe; otherwise read-only fallback.** The
    settings view is a pure capability-driven builder. It emits a v2 root using only the
    v2 `toggle`, `select`, `number`/`stepper` and `form` controls (plus ordinary read-only
@@ -428,9 +447,10 @@ this mission.
     and no Tower activity breadcrumb (decision 24). Repository config is read only through
     the existing read-only readers to display override truth; it is never edited by the
     panel.
-    Confirming that the DSH Go engine exposes the Host settings service with
-    `describe()`/`mutate()`, a `tower-host` namespace and a readable descriptor is phone
-    gate G4.
+    Phone gate G4 confirmed that the DSH Go engine exposes the Host settings service with
+    `describe()`/`mutate()`, a `tower-host` namespace and a readable descriptor; the
+    runtime must still render unavailable whenever that service or descriptor cannot be
+    read.
 16. **First-slice field allowlist and controls.** Exactly these seven fields are
     editable, each mapped to one exact Host settings path:
 
@@ -526,22 +546,19 @@ this mission.
        and calls `settings.mutate('tower-host', ops, descriptor.revision)` once. The
        revision CAS is the descriptor revision the handler just read and compared with
        the displayed base; no direct config-file, repository-file or state write occurs.
-21. **Atomicity and partial-failure truth.** The save is one Host `mutate` call. The
-   follow-up probe confirmed a single `set` operation on one volatile boolean: the value
-   persisted, revisions advanced, and read-back showed the stored result. It did not
-   exercise multiple `set` operations in one call or a rejected revision CAS. Until
-   both outcomes are observed, the writable implementation is restricted to
-   **single-field saves** (one `set` operation per `mutate`) with the same honest
-   read-back, and it must never present a multi-field save as atomic or claim a
-   multi-operation capability. If a later probe establishes all-or-nothing multi-op
-   mutation and the CAS rejection shape, multi-field saves may be admitted through the
-   same validation and read-back rules. If `mutate` rejects, the handler never claims the
-   save succeeded. It immediately reads back fresh descriptor values and actual runtime
-   config: if nothing took effect it reports the save failed (conflict copy when the
-   rejection is a revision/CAS conflict, generic failure copy otherwise) and rerenders
-   current values; if the read-back shows the field did take effect despite the
-   rejection, it reports truthfully what stored truth shows and never attempts a
-   file-level rollback.
+21. **Atomicity and partial-failure truth.** The save is one Host `mutate` call carrying
+   one `set` operation per changed field. The follow-up probes confirmed both the
+   single-field case and a two-operation `mutate`: two `set` operations committed
+   together at one revision, and an outdated revision was rejected as
+   `SettingsConflictError` with `code: "SETTINGS_CONFLICT"` and inspectable
+   `expected`/`actual`. Multi-field saves are therefore admitted as one atomic
+   transaction through the same validation and read-back rules. If `mutate` rejects, the
+   handler never claims the save succeeded. It immediately reads back fresh descriptor
+   values and actual runtime config: when the rejection is a typed settings conflict it
+   returns localized conflict copy with refresh/retry and current truth; other failures
+   return generic localized failure copy and current truth. If read-back contradicts a
+   rejection by showing a changed value, the handler reports what stored truth shows and
+   never promises a client-side rollback. It never attempts a file-level rollback.
 22. **Read-back, no fabricated success, recovery.** After every `mutate` that resolves,
     the handler re-reads `settings.describe()` and the resolved profile/runtime config
     (and the repository-effective truth for display) before declaring success. A
@@ -592,7 +609,7 @@ this mission.
     | Control / action | Authority path and existing gate | Stage | Native interaction | Execution class |
     |---|---|---|---|---|
     | Mode enter/leave | Human `/tower on` / `/tower off` path (`host/mode-command.js` -> `host/mode-state.js` enter/exit with actor `user`); runtime preconditions, mode identity, workspace lock, Ralph release (`ralphReleased`), goal pause (`pausedGoal`), Agent Team release (`releasedTeam`), plan-mode clearing (`planModeCleared`) and other existing mode handling, mode-store persistence. Model `tower_mode` writes are separate and require `allowAgentControl` + model reason. | **First slice** | Overview `actions` buttons `tower-mode-enter` / `tower-mode-exit`, state-appropriate; no native confirm/form | Fast synchronous, no durable job; idempotent desired-state |
-    | Dedicated settings save (Host settings edit, not a Tower action) | Host `ctx.settings.describe()`/`mutate('tower-host', ops, revision)` with `resolveTowerConfig` and existing routing/Host-policy validation; Host persistence authoritative | **First slice** (after G2/G4) | `tower-settings` panel view-v2 `toggle`/`select`/`number`/`form` gated on probe; v1 read-only unavailable fallback | Fast synchronous single CAS transaction; no durable job |
+    | Dedicated settings save (Host settings edit, not a Tower action) | Host `ctx.settings.describe()`/`mutate('tower-host', ops, revision)` with `resolveTowerConfig` and existing routing/Host-policy validation; Host persistence authoritative | **First slice** (G2/G4 passed) | `tower-settings` panel view-v2 `toggle`/`select`/`number`/`form` on bound probe-confirmed controls; v1 read-only unavailable fallback | Fast synchronous one CAS transaction, atomic for multiple changed fields; no durable job |
     | Ownership takeover | Human `/tower takeover <reason>` (`host/mode-command.js` -> `assertModeEntryIdentity`, `openTowerFor`, `host/ownership.js` `performTakeover` -> `app/ownership.js` `transferOwnership` under the state lock and existing workspace/ownership/liveness checks, with activity/audit). Model `tower_mode active:"takeover"` is a different path requiring `allowAgentControl` and Host `userQuestions` approval; `agent.takeover` is a roster replacement spawn, not ownership transfer. | Later; stays Web/`/tower` | Native `confirm` plus a non-empty reason (form/text) bound to the current session's Human path semantics; no invented model-only `userQuestions` requirement for a direct human tap; if trustworthy scope/confirm/reason cannot be bound it stays disabled | Synchronous under existing locks; no durable job |
     | Review verdict submission (`review.submit`) and human review-decision controls | `review.submit` is tower/reviewer model work through `tower_script` ACL and the review policy; not a human write control. Human acceptance/decision gates are the approval rows below. | Non-goal for a reviewer-verdict native control; any future human review-decision gate is later and approval-gated | None for verdict submission; approval-gated decisions would rely on Host `userQuestions`, never a synthetic confirm | Agent work / Host approval dialog; never auto-approved |
     | Artifact acceptance | `mission.accept` tower-only admin through `tower_script`, synchronous human acceptance gate through Host `userQuestions` (with the existing acceptance authority); declined/unavailable changes nothing | Later, approval-gated, unavailable natively | Host `userQuestions` dialog through existing gate only after App rendering plus unavailable/declined fail-closed are verified; never auto-accept or auto-approve | Synchronous with blocking human dialog; not a durable job; stays disabled until gate |
@@ -661,8 +678,8 @@ this mission.
     | Unknown action id or unexpected payload parameters | Refused by allowlist/strict validation | No state; short localized refusal toast; fresh data emitted |
     | Settings service/descriptor missing, unreadable or malformed | Panel renders clear unavailable state; save handlers refuse | No settings write; no direct-file fallback; localized unavailable toast/panel; fresh re-read |
     | Unsupported/unconfirmed view-v2 controls (G2) or missing caps components | Pure builder emits localized v1 read-only unavailable view | No writable UI, no submit path; no state |
-    | Stale panel / base revision differs from fresh descriptor revision | Detected before mutate | No mutate; explicit localized conflict copy ("changed elsewhere; refreshed, review and retry"); re-read and re-render actual values; user may retry on fresh data |
-    | Revision/CAS rejected by Host during mutate | Treated as conflict/failure, never success | No success claim; immediate read-back; conflict copy with refresh/retry or generic failure; partial effects, if any, reported truthfully from read-back |
+    | Stale panel / base revision differs from fresh descriptor revision | Detected by the handler before mutate; the Host would also reject a stale CAS | No mutate; explicit localized conflict copy ("changed elsewhere; refreshed, review and retry"); re-read and re-render actual values; user may retry on fresh data |
+    | Revision/CAS rejected by Host during mutate | Typed `SettingsConflictError` (`code: "SETTINGS_CONFLICT"`) with `expected`/`actual`; never success | No success claim; immediate read-back; localized conflict copy with refresh/retry, or generic failure for other errors; stored truth rendered |
     | Invalid field value/path/type/range/enum/alias or invalid candidate config | Rejected by strict handler validation or `resolveTowerConfig`/routing pre-validation | No mutate; friendly localized field/range copy; fresh values remain |
     | No-op submission (unchanged values, inherit when already omitted/inherit) | No write | No "saved" claim; unchanged view/state; optional neutral no-changes copy |
     | Duplicate tap / stale mode panel | Desired-state check sees actual state already equals target | Unchanged success; no transition, no store write, no opposite flip; fresh snapshot emitted |
@@ -670,7 +687,7 @@ this mission.
     | Mode store persistence failure | Enter reports not durable when only memory applied; exit rolls back to on and reports failed off | Server truth remains authoritative; localized non-durable/failure toast; `towerUi` read reflects actual on/memory state, not UI assumption |
     | Handler timeout or bridge disconnect after a tap | The protocol window may drop effects; handler must finish fast; any write already done stands as stored truth | Never assume success from a missing toast; next panel open/reconnect re-reads actual mode/Host settings; no blind retry; duplicate tap idempotent; no deferred pending |
     | Unexpected handler throw | Contained by gateway; generic localized message; no raw stack/path/token | State unchanged unless authority already committed; re-read truth; warning logging sanitized |
-    | `refresh`/handler-`open` effect unverified or ignored | Correctness never depends on them; data feed re-read still emits when changed, panel reopen shows truth | No state impact; fallback entry only ships after verified; otherwise settings panel unreachable and writable controls not shipped |
+    | `refresh`/handler-`open` effect unavailable or ignored | Both were verified on App 2.3.3, but correctness never depends on them; data feed re-read still emits when changed, panel reopen shows truth | No state impact; the static second-composer-action entry is preferred; the verified handler-open fallback ships only when that entry is unavailable at runtime; the data subscription remains the source of displayed truth |
 
 ### Verification plan for later implementation (not executed by this ADR)
 
@@ -698,12 +715,13 @@ this mission.
   descriptor, strict field/path/type validation (stringified boolean/number, floats,
   out-of-range, unknown alias, reserved/omitted inherit, unknown fields, prototype keys),
   candidate validation through `resolveTowerConfig` and routing/Host-policy checks with no
-   mutate on invalid, no-op produces no mutate (including untouched forms on omitted
+    mutate on invalid, no-op produces no mutate (including untouched forms on omitted
    `review.mode`, `ui.enabled`, `spawn.maxLiveWorkers` and `spawn.nodeModules` neither
    mutating nor materialising explicit defaults, and choosing the displayed resolved
-   default on an omitted key remaining a no-op), base-revision stale conflict before
-   mutate, Host CAS rejection, read-back success/partial/failure never fabricating
-   success, multi-op atomicity or single-field fallback, `ui.enabled` does not disable or
+    default on an omitted key remaining a no-op), base-revision stale conflict before
+    mutate, a typed Host CAS rejection (`SETTINGS_CONFLICT` with `expected`/`actual`),
+    atomic multi-field saves as one `mutate`, read-back success/failure never fabricating
+    success, `ui.enabled` does not disable or
    gate DSH Go native surfaces and remains usable to re-enable, volatile live read for
    each selected spawn field after a settings write, repository override truth and
    profile-save-does-not-change-effective copy, the review-mode copy naming the PR-mode
@@ -728,22 +746,26 @@ this mission.
     editable values. Failed-handler diagnostics and explicit report of the rendered
     revision field were not separately observed; they remain test obligations, and
     where a required mechanism cannot be shown available the view degrades to read-only.
-  - **G3 entry, visibility and refresh — entry PASS; visibility/refresh open.** Two
-    static composer actions rendered two capsules and opened two distinct panels; an
-    overview action handler returning `open: 'panel:entry-b'` switched panels. This
-    admits the settings panel's second-composer-action entry (or the verified
-    handler-open fallback). The `refresh` effect was not exercised, and live
-    state-appropriate overview `actions`, periodic refresh under rotation/background/
-    leave remain unmeasured. Mode buttons still must not ship in a form whose visible
-    actions cannot be state-appropriate; correctness never depends on `refresh` or a
-    handler `open` except for navigation.
-  - **G4 Host settings under DSH Go — read path and single-field write PASS; atomicity/
-    CAS rejection open.** `ctx.get('settings').describe()` listed `tower-host` at
-    revision 0; a single volatile-field `mutate` from a panel handler advanced revisions
-    and persisted in `cordis.patch.yml`; writes outside a request context fail. Until
-    multi-`set` atomicity and a rejected-CAS shape are observed, only single-field saves
-    are admitted under decision 21 with honest read-back; multi-field saves stay
-    unavailable, and any unavailable service/descriptor still renders read-only.
+  - **G3 entry, live feed, refresh, background and rotation — PASS; live action-list
+    rebuild still open.** Two static composer actions rendered two capsules and opened
+    two distinct panels; an overview action handler returning `open: 'panel:entry-b'`
+    switched panels. This admits the settings panel's second-composer-action entry and
+    the verified handler-open fallback. A data-callback feed began only on open, pushed
+    once per second through data-bound text fields, kept running through backgrounding
+    and rotation without a subscription storm, and a handler returning `refresh:true`
+    caused the view to be re-requested about 10 ms later. What remains unmeasured is
+    whether visible `actions` themselves rebuild from changed data while the panel stays
+    open; the live probe covered fields, not tappables. Mode buttons still must not ship
+    in a form whose visible actions cannot be state-appropriate.
+  - **G4 Host settings under DSH Go — PASS, including atomic multi-field save and typed
+    stale-revision rejection.** `ctx.get('settings').describe()` listed `tower-host` at
+    revision 0; writes from a panel handler persisted in `cordis.patch.yml`; writes
+    outside a request context fail and only volatile fields are writable. One `mutate`
+    with two `set` operations committed both fields at revision 1; a stale revision was
+    rejected with `SettingsConflictError` /
+    `code: "SETTINGS_CONFLICT"` carrying `expected`/`actual`. Multi-field saves are
+    admitted as one atomic transaction under decision 21; any unavailable
+    service/descriptor still renders read-only.
   - **G5 Host approval dialog — OPEN.** A disposable probe could not reach
     `userQuestions`; rendering, unavailable and declined/cancelled/unanswered
     fail-closed behavior remain unproven. Every approval-gated later control stays
@@ -754,22 +776,25 @@ this mission.
 
 ## Problems and open gates
 
-- The 2026-12-25 pass demonstrated `(scope, event)` binding, typed and bound view-v2
+- The 2026-12-25 probes demonstrated `(scope, event)` binding, typed and bound view-v2
   controls inside a form, two composer-action entry points plus handler-returned panel
-  `open`, and Host settings read/single-field write. Still open are how an already-open
-  overview's visible `actions` reflect mode changes, `refresh`, periodic refresh under
-  rotation/background/leave, multi-`set` atomicity, rejected-CAS shape, and the
-  `userQuestions` render/fail-closed path. The admitted first-slice limits follow those
-  gaps: single-field settings saves, verified bound controls and the verified settings
-  entry; mode buttons only if their action visibility is state-appropriate; all
-  approval-gated actions stay disabled.
+  `open`, Host settings read and atomic multi-field write with typed stale-revision
+  conflict, a lazy live panel data feed, working `refresh`, and background/rotation
+  continuation. Still open are whether an already-open overview's visible `actions`
+  rebuild to reflect mode changes, the Tower overview's own production feed behavior on
+  device, and the `userQuestions` render/fail-closed path. The admitted first-slice
+  limits follow those gaps: multi-field settings saves may use the verified atomic
+  single `mutate`, bound controls and the settings entry are admitted; mode buttons only
+  if their visible action list can be state-appropriate; all approval-gated actions stay
+  disabled.
 - `settings.items` is advertised but unusable as an editable settings UI on this App
   build. It may change in a later App release, but this decision deliberately does not
   depend on it and uses a dedicated panel.
-- The overview's periodic refresh under an open panel, rotation/background/leave
-  behavior, and action-list re-render while open remain unmeasured. The record does not
-  promise live repainting until G3 proves it; reopen/reconnect re-reads truth, and a
-  panel must not rely on a literal input value or client copy for displayed settings.
+- The App's generic data feed was verified live while visible, through background and
+  rotation, and `refresh` was verified; the Tower overview's own production feed and
+  action-list rebuild while open remain implementation/device-check items. Reopen or
+  reconnect re-reads truth, and a panel must not rely on a literal input value or client
+  copy for displayed settings.
 - The desktop rc.3 release does not change the observed App 2.3.3 facts and was not
   phone-tested. Market rollout is out of scope here: the App market still showed
   `dsh-tower 2.12.0` without an adapted marker during the report while the device ran an
@@ -791,7 +816,9 @@ this mission.
 - Making the selected spawn fields volatile widens what other Host settings surfaces
   (for example the Web Plugins-page generic form) may render; their descriptions and
   panel copy must stay suitable or explain differences. The chosen fields may appear
-  there earlier than in DSH Go, whose settings service is still a gate.
+  there earlier than in DSH Go. Phone gate G4 verified the DSH Go settings service, but
+  the runtime must still detect its absence or an unreadable descriptor on every request
+  and degrade to read-only.
 - The first slice deliberately leaves risky or complex operations in Web/tools: takeover,
   approvals, spawn, merge/landing, interrupt, teardown, scheduler, rule edits and admin
   helpers are not natively available; users still need Web or host tools for them.
@@ -848,9 +875,10 @@ this mission.
   persistence) and never a second Tower audit log (decision 24); a later audit design
   must be explicit.
 - **Treat App-advertised capabilities as implementation proof.** Rejected: App 2.3.3
-  advertises `settings.items` and view-v2 controls in caps yet did not render/edit them
-  (and ignored `command`); caps negotiation alone is not evidence. Phone gates G1–G5
-  decide enablement.
+  advertises `settings.items` even though the probe found no editable settings UI there,
+  and ignored a panel `command` effect; view-v2 controls rendered only once the
+  follow-up probes supplied bound controls inside a form. Capability negotiation alone is
+  not evidence; device probes and explicit runtime availability checks decide enablement.
 - **Gate `ui.enabled` on DSH Go native surfaces.** Rejected: `ui.enabled` is the
   profile-only Web UI presentation switch and the native bridge does not read it. The
   native panel must remain available to change it back and must label the Web UI scope
