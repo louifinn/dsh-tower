@@ -487,3 +487,139 @@ test('manual removeSandbox and removeReviewCheckout still acquire the Git lock p
     removeTemp(root)
   }
 })
+
+test('R443 F337-1: a failed registration read is a failure, never observed absence', async () => {
+  const { root, tower } = await setup('dsh-tower-disposable-list-fail-')
+  try {
+    const target = addDetachedCheckout(tower, 'sandbox-list-fail')
+    const originalDeps = tower.deps
+    const originalVcs = originalDeps.vcs
+    let probes = 0
+    tower.deps = {
+      ...originalDeps,
+      vcs: {
+        ...originalVcs,
+        listWorktrees: async () => {
+          probes += 1
+          throw new Error('git worktree list unavailable')
+        },
+      },
+    }
+    let result
+    try {
+      result = await underHeldGitLock(tower, () =>
+        removeDisposableWorktree(tower, target, { attempts: 2, delayMs: 0 }),
+      )
+    } finally {
+      tower.deps = originalDeps
+    }
+    assert.equal(result.ok, false, 'an unreadable Git catalog cannot be an idempotent success')
+    assert.equal(result.removed, false)
+    assert.equal(result.attempts, 2)
+    assert.equal(result.outcome, 'failed')
+    assert.match(result.error, /cannot read the Git worktree registration.*git worktree list unavailable/)
+    assert.equal(probes, 2, 'both bounded attempts failed at the initial registration probe')
+    assert.equal(fs.existsSync(target), true, 'the still-registered directory was not touched')
+    assert.equal(await isRegistered(tower, target), true)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('R443 F337-1: a removal refusal stays refused when the follow-up registration read fails', async () => {
+  const { root, tower } = await setup('dsh-tower-disposable-refusal-read-fail-')
+  try {
+    const target = addDetachedCheckout(tower, 'sandbox-refusal-read-fail')
+    const originalDeps = tower.deps
+    const originalVcs = originalDeps.vcs
+    const originalList = originalVcs.listWorktrees
+    let probes = 0
+    tower.deps = {
+      ...originalDeps,
+      vcs: {
+        ...originalVcs,
+        listWorktrees: async (rootPath) => {
+          probes += 1
+          if (probes === 1) return originalList.call(originalVcs, rootPath)
+          throw new Error('registration proof unavailable after refusal')
+        },
+      },
+    }
+    const refusal = Object.assign(new Error('fatal: locked working tree at sandbox-refusal-read-fail'), {
+      name: 'GitError',
+      code: 128,
+    })
+    let result
+    try {
+      result = await underHeldGitLock(tower, () =>
+        removeDisposableWorktree(tower, target, {
+          attempts: 2,
+          delayMs: 0,
+          removeStep: async () => {
+            throw refusal
+          },
+        }),
+      )
+    } finally {
+      tower.deps = originalDeps
+    }
+    assert.equal(result.ok, false)
+    assert.equal(result.removed, false)
+    assert.equal(result.attempts, 2)
+    assert.equal(result.outcome, 'refused', 'the original Git refusal is not overwritten by a read failure')
+    assert.match(result.error, /locked working tree/)
+    assert.equal(probes, 3, 'one initial probe plus the failed follow-up and retry probes')
+    assert.equal(fs.existsSync(target), true)
+    assert.equal(await isRegistered(tower, target), true)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('R443 F337-1: a successful removal is not reported as removed when registration cannot be confirmed', async () => {
+  const { root, tower } = await setup('dsh-tower-disposable-verify-read-fail-')
+  try {
+    const target = addDetachedCheckout(tower, 'sandbox-verify-read-fail')
+    const originalDeps = tower.deps
+    const originalVcs = originalDeps.vcs
+    const originalList = originalVcs.listWorktrees
+    const originalGit = tower.git
+    let probes = 0
+    let failReads = false
+    tower.deps = {
+      ...originalDeps,
+      vcs: {
+        ...originalVcs,
+        listWorktrees: async (rootPath) => {
+          probes += 1
+          if (failReads) throw new Error('post-removal registration list unavailable')
+          return originalList.call(originalVcs, rootPath)
+        },
+      },
+    }
+    tower.git = async (cwd, args, options) => {
+      const output = await originalGit.call(tower, cwd, args, options)
+      if (args[0] === 'worktree' && args[1] === 'remove') failReads = true
+      return output
+    }
+    let result
+    try {
+      result = await underHeldGitLock(tower, () =>
+        removeDisposableWorktree(tower, target, { attempts: 2, delayMs: 0 }),
+      )
+    } finally {
+      tower.git = originalGit
+      tower.deps = originalDeps
+    }
+    assert.equal(result.ok, false, 'physical deletion alone does not confirm the registration is gone')
+    assert.equal(result.removed, false)
+    assert.equal(result.attempts, 2)
+    assert.equal(result.outcome, 'failed')
+    assert.match(result.error, /cannot read the Git worktree registration.*post-removal registration list unavailable/)
+    assert.equal(probes, 3, 'initial, post-success verification and retry probes all ran')
+    assert.equal(fs.existsSync(target), false, 'the bounded removal step did physically remove the checkout')
+    assert.equal(await isRegistered(tower, target), false)
+  } finally {
+    removeTemp(root)
+  }
+})

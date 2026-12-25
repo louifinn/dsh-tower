@@ -63,17 +63,28 @@ function delay(ms) {
 }
 
 /**
+ * A registration read is tri-state: a failed `git worktree list` is not proof
+ * that the path is unregistered. Keeping the error lets the caller report a
+ * truthful failure instead of an idempotent `already-gone` success.
  * @param {any} tower
  * @param {string} target
- * @returns {Promise<boolean>}
+ * @returns {Promise<{ known: boolean, registered: boolean, error?: unknown }>}
  */
-async function registered(tower, target) {
+async function probeRegistration(tower, target) {
   try {
     const entries = await tower.deps.vcs.listWorktrees(tower.root)
-    return entries.some((entry) => entry.path && path.resolve(entry.path) === path.resolve(target))
-  } catch {
-    return false
+    return {
+      known: true,
+      registered: entries.some((entry) => entry.path && path.resolve(entry.path) === path.resolve(target)),
+    }
+  } catch (error) {
+    return { known: false, registered: false, error }
   }
+}
+
+/** @param {unknown} error @returns {string} */
+function errorMessage(error) {
+  return String(/** @type {{ message?: unknown } | null | undefined} */ (error)?.message ?? error).slice(0, 400)
 }
 
 /**
@@ -121,22 +132,55 @@ export async function removeDisposableWorktree(tower, target, options = {}) {
         }
   /** @type {unknown} */
   let lastError = null
+  /** A real removal failure outranks a later registration-read failure when
+   * classifying the exhausted result (for example a Git refusal stays refused). */
+  let removalError = null
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    try {
-      if (!(await registered(tower, target))) {
-        return { ok: true, removed: false, attempts: attempt, outcome: 'already-gone' }
+    const before = await probeRegistration(tower, target)
+    if (!before.known) {
+      lastError = removalError ?? new Error(`cannot read the Git worktree registration for ${target}: ${errorMessage(before.error)}`)
+    } else if (!before.registered) {
+      return { ok: true, removed: false, attempts: attempt, outcome: 'already-gone' }
+    } else {
+      /** @type {unknown} */
+      let stepError = null
+      try {
+        await removeStep()
+      } catch (error) {
+        stepError = error
+        removalError = error
       }
-      await removeStep()
-      // Removing the registered worktree also removes its directory. Verify
-      // both, so a git that reports success but leaves the entry is retried.
-      if (!(await tower.deps.store.exists(target)) && !(await registered(tower, target))) {
+
+      let exists = null
+      /** @type {unknown} */
+      let existsError = null
+      if (stepError === null) {
+        try {
+          exists = await tower.deps.store.exists(target)
+        } catch (error) {
+          existsError = error
+        }
+      }
+      const after = await probeRegistration(tower, target)
+      if (!after.known) {
+        // A failed list is unprovable: never report an idempotent no-op or a
+        // verified removal. Preserve a prior real removal error/classification.
+        lastError =
+          removalError ??
+          new Error(`cannot read the Git worktree registration for ${target} after removal: ${errorMessage(after.error)}`)
+      } else if (stepError !== null) {
+        if (!after.registered) {
+          return { ok: true, removed: false, attempts: attempt, outcome: 'already-gone' }
+        }
+        lastError = stepError
+      } else if (existsError !== null) {
+        lastError = existsError
+      } else if (!after.registered && exists === false) {
         return { ok: true, removed: true, attempts: attempt, outcome: 'removed' }
-      }
-      lastError = new Error(`git still reports ${target} after worktree remove`)
-    } catch (error) {
-      lastError = error
-      if (!(await registered(tower, target))) {
-        return { ok: true, removed: false, attempts: attempt, outcome: 'already-gone' }
+      } else if (!after.registered) {
+        lastError = new Error(`git unregistered ${target} but its directory still exists after worktree remove`)
+      } else {
+        lastError = new Error(`git still reports ${target} after worktree remove`)
       }
     }
     if (attempt < attempts && delayMs > 0) await delay(delayMs)
@@ -146,7 +190,7 @@ export async function removeDisposableWorktree(tower, target, options = {}) {
     removed: false,
     attempts,
     outcome: gitRefused(lastError) ? 'refused' : 'failed',
-    error: String(/** @type {{ message?: unknown }} */ (lastError)?.message ?? lastError ?? 'sandbox cleanup failed').slice(0, 400),
+    error: errorMessage(lastError ?? 'sandbox cleanup failed'),
   }
 }
 
