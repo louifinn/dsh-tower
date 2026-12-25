@@ -15,10 +15,11 @@ import { registerTowerTools } from '../host/tool-registry.js'
 import { configureRuntime, repoConfigPath } from '../host/config.js'
 import { runtimeState } from '../host/tool-runtime.js'
 import { teardownWorktreeRoot } from '../app/teardown.js'
-import { worktreePath } from '../domain/integration/provision.js'
+import { worktreePath, worktreeRoot } from '../domain/integration/provision.js'
 import { cleanupWorktreeRecordOwnership } from '../domain/integration/cleanup-plan.js'
 import { cleanupActivityReport, buildCleanupActivity } from '../domain/integration/cleanup-activity.js'
 import { validateState } from '../domain/state.js'
+import { pendingWidenRequestId, recordWidenRequest } from '../domain/missions/widen.js'
 
 const T0 = 1_800_000_000_000
 
@@ -649,15 +650,19 @@ async function buildSimpleFixture(prefix, options = {}) {
   const count = options.count ?? 1
   const plannedCount = count + (options.extraPlanned ? 1 : 0)
   const { tempRoot, repo, head: seedHead } = seedRepo(prefix)
-  const checkoutRoot = path.join(tempRoot, 'checkouts')
-  fs.mkdirSync(checkoutRoot)
+  let checkoutRoot = options.defaultRoot === true ? null : path.join(tempRoot, 'checkouts')
+  if (checkoutRoot !== null) fs.mkdirSync(checkoutRoot)
   writeRepoConfig(repo, {
     worktrees: {
-      root: checkoutRoot,
+      ...(checkoutRoot !== null ? { root: checkoutRoot } : {}),
       ...(options.autoCleanup ? { autoCleanup: options.autoCleanup } : {}),
     },
   })
   const tower = await Tower.open(repo)
+  if (checkoutRoot === null) {
+    checkoutRoot = path.resolve(worktreeRoot({ repoRoot: tower.root, commonDirHash: tower.deps.ids.shortHash(tower.commonDir) }))
+    fs.mkdirSync(checkoutRoot, { recursive: true })
+  }
   await tower.init({})
   const planned = await tower.plan({ missions: Array.from({ length: plannedCount }, (_, index) => ({ title: `Auto simple ${index + 1}`, kind: 'build', scope: ['src/**'] })) })
   const missions = planned.missions
@@ -678,7 +683,7 @@ async function buildSimpleFixture(prefix, options = {}) {
   }
   const now = T0
   editState(tower, (state) => {
-    state.towerAgentId = 'tower-agent'
+    state.towerAgentId = options.ownerId ?? 'tower-agent'
     for (const record of records) {
       const mission = state.missions.find((entry) => entry.id === record.mission.id)
       Object.assign(mission, {
@@ -689,15 +694,27 @@ async function buildSimpleFixture(prefix, options = {}) {
         worktree: { path: record.target, branch: record.branch, baseCommit: record.start, createdAt: now },
       })
     }
+    if (options.pendingWiden && missions.length > count) {
+      const target = state.missions.find((entry) => entry.id === missions[count].id)
+      recordWidenRequest({
+        mission: target,
+        state,
+        input: { scope: ['README.md'], reason: 'preview the widen before approval' },
+        actor: { name: 'worker-auto', role: 'worker' },
+        now,
+      })
+    }
     if (options.withWorker && records.length > 0) {
+      const workerMissionId = options.workerMission === 'planned' && missions.length > count ? missions[count].id : records[0].mission.id
       state.roster = [
         ...(Array.isArray(state.roster) ? state.roster : []),
         {
           name: 'worker-auto',
           role: 'worker',
           agentId: 'agent-worker-auto',
-          missionId: records[0].mission.id,
+          missionId: workerMissionId,
           parentSessionId: 'tower-agent',
+          expectedCommonDir: tower.commonDir,
           state: 'inactive',
         },
       ]
@@ -1493,6 +1510,258 @@ test('explicit runtime.attach(tower) API still arms the initial round for explic
     assert.equal(runtime.armInitial(tower), false, 'a repo that already scheduled its initial round does not get another initial arm')
   } finally {
     runtime.dispose()
+  }
+})
+
+test('R451/F340-1 tower_mission resolveWiden dryRun preview is read-only: arms zero cleanup timers, leaves state/Git/activity untouched, then a real approved resolve converges cleanup', async () => {
+  const fixture = await buildSimpleFixture('dsh-tower-r451-dryrun-', { extraPlanned: true, pendingWiden: true })
+  const { tower, repo, records, missions, tempRoot } = fixture
+  const [record] = records
+  const planned = missions.find((entry) => entry.id !== record.mission.id)
+  const initial = readState(tower)
+  const targetMission = initial.missions.find((entry) => entry.id === planned.id)
+  const requestId = pendingWidenRequestId(targetMission)
+  assert.equal(typeof requestId, 'string', 'fixture carries one pending widen request')
+  const clock = fakeTimers()
+  const { tools, disposers } = makeCtxWithClock(clock)
+  try {
+    configureRuntime({ scheduler: { enabled: false } })
+    const runtime = runtimeState.cleanupRuntime
+    const stateBytes = fs.readFileSync(tower.paths.state, 'utf8')
+    const activityBytes = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity, 'utf8') : null
+    const worktreeList = git(repo, ['worktree', 'list', '--porcelain'])
+    const preview = await runFacade(tools, repo, `return JSON.stringify(await tower.mission.resolveWiden({ missionId: ${JSON.stringify(planned.id)}, requestId: ${JSON.stringify(requestId)}, approve: true, dryRun: true }))`)
+    assert.equal(preview.ok, true, JSON.stringify(preview.error ?? preview.output))
+    const previewOutcome = JSON.parse(preview.output)
+    assert.equal(previewOutcome.ok, true, 'resolveWiden dryRun is an authorized successful pure preview')
+    // The facade computes readsOnly from the legacy tower_mission definition's
+    // readOnly predicate (resolveWiden.dryRun === true). Nothing arms or writes.
+    assert.equal(runtime.status().pending, false, 'resolveWiden dryRun arms no cleanup timer')
+    assert.equal(runtime.status().scheduled, false)
+    assert.equal(runtime.status().running, false)
+    assert.equal(runtime.status(tower).rounds, 0)
+    assert.equal(clock.pendingCount(), 0)
+    assert.equal(fs.existsSync(record.target), true, 'preview never deletes the merged worktree')
+    assert.equal(branchExists(repo, record.branch), true)
+    assert.equal(git(repo, ['worktree', 'list', '--porcelain']), worktreeList)
+    assert.equal(fs.readFileSync(tower.paths.state, 'utf8'), stateBytes, 'dryRun preview does not write state or bump revision')
+    const activityNow = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity, 'utf8') : null
+    assert.equal(activityNow, activityBytes, 'dryRun preview appends no activity')
+    const previewState = readState(tower)
+    const previewMission = previewState.missions.find((entry) => entry.id === planned.id)
+    assert.equal(previewMission.scope.includes('README.md'), false, 'preview does not apply the requested scope')
+    assert.equal(pendingWidenRequestId(previewMission), requestId, 'pending request still pending after preview')
+    await clock.advance(5000)
+    await runtime.drain()
+    await runtime.tick()
+    assert.equal(runtime.status().pending, false)
+    assert.equal(runtime.status(tower).rounds, 0, 'clock advance/tick after dryRun preview execute no cleanup round')
+    assert.equal(fs.existsSync(record.target), true)
+    assert.equal(fs.readFileSync(tower.paths.state, 'utf8'), stateBytes)
+    assert.equal(clock.pendingCount(), 0)
+
+    // A later real approved resolve is an authorized non-dryRun mutation: its
+    // state commit/handler success arms the one initial round and converges.
+    const armedAt = clock.now()
+    const approved = await runFacade(tools, repo, `return JSON.stringify(await tower.mission.resolveWiden({ missionId: ${JSON.stringify(planned.id)}, requestId: ${JSON.stringify(requestId)}, approve: true }))`)
+    assert.equal(approved.ok, true, JSON.stringify(approved.error ?? approved.output))
+    assert.equal(JSON.parse(approved.output).ok, true)
+    const afterApprove = readState(tower)
+    const widened = afterApprove.missions.find((entry) => entry.id === planned.id)
+    assert.equal(widened.scope.includes('README.md'), true, 'real approve applies the widen in committed state')
+    assert.equal(pendingWidenRequestId(widened), null)
+    assert.equal(afterApprove.revision > previewState.revision, true)
+    assert.equal(afterApprove.missions.find((entry) => entry.id === record.mission.id).worktreeRemovedAt, undefined, 'no cleanup happens synchronously in the mutating call')
+    assert.equal(runtime.status().pending, true, 'the real approved mutation armed the cleanup window')
+    assert.equal(runtime.status().scheduled, true)
+    assert.equal(runtime.status(tower).rounds, 0)
+    assert.equal(clock.pendingCount(), 1)
+    await clock.advance(249)
+    assert.equal(fs.existsSync(record.target), true, 'nothing removed inside the fixed 250 ms window')
+    await clock.advance(1)
+    await runtime.drain()
+    assert.equal(fs.existsSync(record.target), false)
+    assert.equal(branchExists(repo, record.branch), false)
+    const cleaned = readState(tower)
+    const stamped = cleaned.missions.find((entry) => entry.id === record.mission.id)
+    assert.equal(stamped.worktreeRemovedAt, armedAt + 250)
+    assert.equal(cleaned.missions.find((entry) => entry.id === planned.id).scope.includes('README.md'), true)
+    const cleanupRows = readActivity(tower).filter((row) => row.type === 'cleanup')
+    assert.equal(cleanupRows.length, 1)
+    assert.equal(cleanupRows[0].outcome, 'removed')
+    assert.equal(cleanupRows[0].missionId, record.mission.id)
+    assert.equal(cleanupRows[0].at, armedAt + 250)
+    assert.equal(clock.pendingCount(), 0)
+    assert.equal(runtime.status(tower).rounds, 2)
+  } finally {
+    configureRuntime({})
+    for (const dispose of disposers.reverse()) {
+      try { dispose() } catch { /* best effort */ }
+    }
+    removeTemp(tempRoot)
+  }
+})
+
+test('R451/F340-2 linked-worktree worker raw-cwd open never displaces the main-rooted cleanup Tower; the worker mutation arms and default-root main cleanup really deletes/stamps/logs', async () => {
+  const fixture = await buildSimpleFixture('dsh-tower-r451-linked-', {
+    extraPlanned: true,
+    withWorker: true,
+    workerMission: 'planned',
+    defaultRoot: true,
+  })
+  const { tower, repo, records, missions, checkoutRoot, tempRoot } = fixture
+  const [record] = records
+  const planned = missions.find((entry) => entry.id !== record.mission.id)
+  // The worker's session cwd is a real linked worktree under the main default
+  // root. Its raw-cwd Tower has the same common dir but a linked-worktree root;
+  // the main repo config has NO configured worktrees.root (default root only).
+  const linkedCwd = path.join(checkoutRoot, 'worker-linked')
+  git(repo, ['worktree', 'add', '-b', 'tower/worker-linked', linkedCwd, 'HEAD'])
+  const clock = fakeTimers()
+  const { tools, disposers } = makeCtxWithClock(clock)
+  try {
+    configureRuntime({ scheduler: { enabled: false } })
+    const runtime = runtimeState.cleanupRuntime
+    const armedAt = clock.now()
+    const updated = await runFacade(
+      tools,
+      linkedCwd,
+      `return JSON.stringify(await tower.mission.update({ missionId: ${JSON.stringify(planned.id)}, note: 'worker linked-cwd mutation' }))`,
+      'agent-worker-auto',
+    )
+    assert.equal(updated.ok, true, JSON.stringify(updated.error ?? updated.output))
+    assert.equal(JSON.parse(updated.output).ok, true)
+    const afterMutation = readState(tower)
+    assert.equal(afterMutation.missions.find((entry) => entry.id === planned.id).notes.includes('worker linked-cwd mutation'), true, 'worker mission mutation committed from the linked-worktree cwd')
+    assert.equal(fs.existsSync(record.target), true, 'the merged main-root worktree is still present synchronously after the worker call')
+    assert.equal(runtime.status().pending, true, 'worker mutation/commit armed the repo-level cleanup window')
+    assert.equal(runtime.status().scheduled, true)
+    assert.equal(runtime.status(tower).rounds, 0)
+    assert.equal(clock.pendingCount(), 1)
+    await clock.advance(249)
+    assert.equal(fs.existsSync(record.target), true)
+    await clock.advance(1)
+    await runtime.drain()
+    assert.equal(fs.existsSync(record.target), false, 'cleanup ran against the main-checkout-rooted Tower and removed the eligible default-root worktree')
+    assert.equal(branchExists(repo, record.branch), false)
+    assert.equal(fs.existsSync(linkedCwd), true, 'the worker linked checkout itself is unrelated and untouched')
+    const after = readState(tower)
+    const stamped = after.missions.find((entry) => entry.id === record.mission.id)
+    assert.equal(stamped.worktreeRemovedAt, armedAt + 250)
+    const cleanupRows = readActivity(tower).filter((row) => row.type === 'cleanup')
+    assert.equal(cleanupRows.length, 1, 'one real cleanup activity row was appended')
+    assert.equal(cleanupRows[0].outcome, 'removed')
+    assert.equal(cleanupRows[0].missionId, record.mission.id)
+    assert.equal(cleanupRows[0].path, path.resolve(record.target))
+    assert.equal(cleanupRows[0].at, armedAt + 250)
+    assert.equal(clock.pendingCount(), 0)
+    assert.equal(runtime.status(tower).rounds, 2)
+  } finally {
+    configureRuntime({})
+    for (const dispose of disposers.reverse()) {
+      try { dispose() } catch { /* best effort */ }
+    }
+    removeTemp(tempRoot)
+  }
+})
+
+test('R451/F340-3 approved tower_mode takeover on openTowerFor: declined/read path arms nothing; an approved transfer persists owner/revision, arms pending, nothing before 250, then removes/stamps/logs cleanup activity', async () => {
+  const fixture = await buildSimpleFixture('dsh-tower-r451-takeover-', { ownerId: 'owner-a' })
+  const { tower, repo, records, tempRoot } = fixture
+  const [record] = records
+  const modeDir = path.join(tempRoot, 'modes')
+  const clock = fakeTimers()
+  const { tools, disposers } = makeCtxWithClock(clock)
+  const { modeState, persistModes, openTowerFor } = await import('../host/mode-state.js')
+  const { runTowerControl } = await import('../host/session-tools.js')
+  const { runtimeConfig } = await import('../host/config.js')
+  const nextKey = 'owner-b'
+  const nextAgent = { id: nextKey, session: { header: { cwd: repo } } }
+  try {
+    configureRuntime({ scheduler: { enabled: false }, mode: { storePath: modeDir } })
+    const runtime = runtimeState.cleanupRuntime
+    // Cold openTowerFor used by reads/exposure/ralph release arms no cleanup.
+    const cold = await openTowerFor(nextAgent)
+    assert.equal(cold.cleanupRuntime, undefined, 'plain openTowerFor read does not attach/arm')
+    assert.equal(runtime.status().pending, false)
+    assert.equal(runtime.status().scheduled, false)
+    assert.equal(clock.pendingCount(), 0)
+    // Persist an active Tower-mode entry for the incoming owner; previous
+    // owner-a is absent from the persisted mode store (inactive owner).
+    modeState.set(nextKey, { on: true, at: T0, lastDisclosure: 'entry' })
+    persistModes()
+    const stateBytes = fs.readFileSync(tower.paths.state, 'utf8')
+    const activityBytes = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity, 'utf8') : null
+    const worktreeList = git(repo, ['worktree', 'list', '--porcelain'])
+    let selected = 'Keep current owner'
+    const questions = { async ask() { return { answers: [{ id: 'tower-ownership', selected: [selected] }] } } }
+    const ctx = { get(name) { return name === 'userQuestions' ? questions : undefined } }
+    const args = { active: 'takeover', authorization: 'ticket R451 cleanup test', reason: 'previous session is gone' }
+    const changedClock = { now: clock.now }
+    // Declined authorization: readOwnership + userQuestions on the passively
+    // attached takeover Tower must arm nothing and write nothing.
+    const declined = await runTowerControl(ctx, args, { agent: nextAgent, signal: new AbortController().signal }, { config: runtimeConfig() })
+    assert.equal(declined.approved, false)
+    assert.equal(declined.transferred, false)
+    assert.equal(runtime.status().pending, false, 'declined takeover arms no cleanup timer')
+    assert.equal(runtime.status().scheduled, false)
+    assert.equal(runtime.status(tower).rounds, 0)
+    assert.equal(clock.pendingCount(), 0)
+    assert.equal(fs.existsSync(record.target), true)
+    assert.equal(fs.readFileSync(tower.paths.state, 'utf8'), stateBytes, 'declined takeover changes no state/owner/revision')
+    const activityNow = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity, 'utf8') : null
+    assert.equal(activityNow, activityBytes)
+    assert.equal(git(repo, ['worktree', 'list', '--porcelain']), worktreeList)
+    await clock.advance(1000)
+    await runtime.drain()
+    await runtime.tick()
+    assert.equal(runtime.status().pending, false)
+    assert.equal(runtime.status(tower).rounds, 0, 'clock advance/tick after declined takeover execute no cleanup')
+    assert.equal(fs.existsSync(record.target), true)
+
+    // Approved transfer: performTakeover commits durable owner/revision through
+    // the passively attached Tower; the commit hook reaches the runtime.
+    selected = 'Transfer ownership'
+    const beforeApprove = JSON.parse(stateBytes)
+    const armedAt = changedClock.now()
+    const approved = await runTowerControl(ctx, args, { agent: nextAgent, signal: new AbortController().signal }, { config: runtimeConfig() })
+    assert.equal(approved.ok, true, JSON.stringify(approved))
+    assert.equal(approved.approved, true)
+    assert.equal(approved.transferred, true)
+    assert.equal(approved.owner, nextKey)
+    const afterTransfer = readState(tower)
+    assert.equal(afterTransfer.towerAgentId, nextKey, 'persisted owner transferred')
+    assert.equal(afterTransfer.revision > beforeApprove.revision, true, 'persisted revision advanced by the durable transfer write')
+    assert.equal(fs.existsSync(record.target), true, 'takeover never deletes cleanup synchronously')
+    assert.equal(runtime.status().pending, true, 'approved takeover commit armed the cleanup window through the passive hook')
+    assert.equal(runtime.status().scheduled, true)
+    assert.equal(runtime.status(tower).rounds, 0)
+    assert.equal(clock.pendingCount(), 1)
+    await clock.advance(249)
+    assert.equal(fs.existsSync(record.target), true, 'nothing removed before the fixed 250 ms window')
+    assert.equal(runtime.status(tower).rounds, 0)
+    await clock.advance(1)
+    await runtime.drain()
+    assert.equal(fs.existsSync(record.target), false, 'cleanup after takeover removes the eligible merged main worktree')
+    assert.equal(branchExists(repo, record.branch), false)
+    const after = readState(tower)
+    assert.equal(after.towerAgentId, nextKey, 'ownership persists through cleanup')
+    const stamped = after.missions.find((entry) => entry.id === record.mission.id)
+    assert.equal(stamped.worktreeRemovedAt, armedAt + 250)
+    const cleanupRows = readActivity(tower).filter((row) => row.type === 'cleanup')
+    assert.equal(cleanupRows.length, 1)
+    assert.equal(cleanupRows[0].outcome, 'removed')
+    assert.equal(cleanupRows[0].missionId, record.mission.id)
+    assert.equal(cleanupRows[0].at, armedAt + 250)
+    assert.equal(clock.pendingCount(), 0)
+    assert.equal(runtime.status(tower).rounds, 2)
+  } finally {
+    modeState.delete(nextKey)
+    configureRuntime({})
+    for (const dispose of disposers.reverse()) {
+      try { dispose() } catch { /* best effort */ }
+    }
+    removeTemp(tempRoot)
   }
 })
 

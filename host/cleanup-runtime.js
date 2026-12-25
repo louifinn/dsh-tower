@@ -21,8 +21,15 @@
 //  - the initial round is armed at most once per repository/runtime after the
 //    first successful authorized non-read/non-dryRun operation (`armInitial`),
 //    or by an actual durable state commit through the hook below; a pure read
-//    alone never reaches either. Explicit public `attach(tower)` keeps its
-//    documented arm-on-attach semantics for explicit callers/tests only;
+//    or dryRun preview alone never reaches either. Explicit public
+//    `attach(tower)` keeps its documented arm-on-attach semantics for explicit
+//    callers/tests only;
+//  - the same passive mode is used for background job Towers, takeover Towers
+//    opened via openTowerFor, and linked-worktree raw-cwd opens. A repository's
+//    execution Tower is always pinned to the main checkout root: a linked
+//    worktree Tower sharing the common dir never replaces it (and if only a
+//    linked Tower is seen, a main-rooted Tower is derived from `<main>/.git`),
+//    so cleanup derives the main worktree root rather than a nested one;
 //  - a state commit hook only schedules (try/catch in app/merge-write.js), so
 //    timer or attach failure can never fail the merge/state write;
 //  - dispose cancels every future timer, aborts the in-flight signal and drops
@@ -52,6 +59,21 @@ function repoKey(value) {
 /** @param {unknown} error @returns {string} */
 function errorText(error) {
   return String(/** @type {{ message?: unknown } | null} */ (error)?.message ?? error).slice(0, 400)
+}
+
+/**
+ * Whether a Tower is rooted at the repository's main checkout. A standard
+ * common dir is `<mainRoot>/.git`; a linked worktree Tower shares that common
+ * dir but has `root` at the worktree path. Non-standard git-dir layouts are
+ * treated as main-rooted to preserve their existing behaviour.
+ * @param {any} tower
+ */
+function isMainCheckoutTower(tower) {
+  const root = typeof tower?.root === 'string' && tower.root.length > 0 ? path.resolve(tower.root) : ''
+  const common = typeof tower?.commonDir === 'string' && tower.commonDir.length > 0 ? path.resolve(tower.commonDir) : ''
+  if (!root || !common) return true
+  if (path.basename(common).toLowerCase() !== '.git') return true
+  return repoKey(path.dirname(common)) === repoKey(root)
 }
 
 /**
@@ -150,6 +172,42 @@ export function createCleanupRuntime(ctx, options = {}) {
     return repoKey(String(common ?? ''))
   }
 
+  /**
+   * Select the Tower cleanup execution uses for a repo. A main-checkout-rooted
+   * Tower always wins and is never overwritten by a linked-worktree Tower
+   * (worker/reviewer raw-cwd facade opens share the same Git common dir but
+   * their default worktree root would be nested/nonexistent). If only a linked
+   * worktree Tower is observed, derive a main-rooted Tower from its standard
+   * `.git` common dir with the same resolved config/deps so cleanup still
+   * targets the main checkout's worktree root.
+   * @param {CleanupRepoState} repo
+   * @param {any} tower
+   */
+  function adoptExecutionTower(repo, tower) {
+    if (!tower) return repo.tower
+    if (isMainCheckoutTower(tower)) {
+      repo.tower = tower
+      return tower
+    }
+    if (repo.tower && isMainCheckoutTower(repo.tower)) return repo.tower
+    const common = typeof tower.commonDir === 'string' && tower.commonDir.length > 0 ? path.resolve(tower.commonDir) : ''
+    if (common && path.basename(common).toLowerCase() === '.git' && typeof tower.constructor === 'function' && tower.paths && typeof tower.git === 'function' && tower.deps && tower.config) {
+      try {
+        const mainRoot = path.dirname(common)
+        const derived = new tower.constructor(
+          { root: mainRoot, commonDir: common, branch: typeof tower.branch === 'string' ? tower.branch : null },
+          tower.config,
+          tower.deps,
+        )
+        repo.tower = derived
+        return derived
+      } catch (error) {
+        warn(log, 'cleanup runtime could not derive a main-checkout Tower', error)
+      }
+    }
+    return repo.tower
+  }
+
   /** @param {any} tower @returns {CleanupRepoState} */
   function entryFor(tower) {
     const key = keyOf(tower)
@@ -157,7 +215,7 @@ export function createCleanupRuntime(ctx, options = {}) {
     if (!repo) {
       repo = {
         key,
-        tower,
+        tower: null,
         attachedTower: null,
         timer: null,
         running: false,
@@ -193,7 +251,8 @@ export function createCleanupRuntime(ctx, options = {}) {
    */
   function arm(repo, tower) {
     if (disposed || !tower) return false
-    repo.tower = tower
+    const executionTower = adoptExecutionTower(repo, tower)
+    if (!executionTower) return false
     if (repo.running) {
       repo.again = true
       repo.initialScheduled = true
@@ -407,7 +466,9 @@ export function createCleanupRuntime(ctx, options = {}) {
       try {
         const repo = entryFor(tower)
         tower.cleanupRuntime = adapter
-        repo.tower = tower
+        // R451/F340-2: never let a linked-worktree raw-cwd Tower replace the
+        // main-checkout-rooted execution Tower; derive/pin main root instead.
+        adoptExecutionTower(repo, tower)
       } catch (error) {
         warn(log, 'cleanup runtime passive attach failed', error)
       }
