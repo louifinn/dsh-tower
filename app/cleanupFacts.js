@@ -16,6 +16,7 @@ import { CLEANUP_PLAN_REASONS, buildCleanupPlan } from '../domain/integration/cl
 import { livenessKeepEvidence } from '../domain/integration/liveness.js'
 import { LIVENESS_CATALOG, LIVENESS_VERDICT } from '../domain/vocabulary.js'
 import { observeMissionLanding } from './landing.js'
+import { observeLeftoverRoot } from './leftoverFacts.js'
 import { pathKey, reservedCheckoutPaths } from './reviewCheckout.js'
 
 /**
@@ -515,6 +516,7 @@ export async function gatherCleanupPlan(facts) {
     observations: {},
     sandboxes: {},
     reviewCheckouts: {},
+    leftovers: { available: false, reason: CLEANUP_PLAN_REASONS.cancelled, entries: [], registeredTargets: [] },
     cancelled: true,
   })
   if (aborted(signal)) return cancelledPlan()
@@ -642,13 +644,18 @@ export async function gatherCleanupPlan(facts) {
     observedReviewCheckouts[key] = observed
   }
   if (aborted(signal)) return cancelledPlan()
+  // #411 category F: read-only scan of direct child directories of the
+  // effective root. Only lstat-real directories become candidates; links are
+  // never followed for removal and no filesystem entry is changed here.
+  const observedLeftovers = await observeLeftoverRoot({ tower, state, root, canonicalRoot, signal })
+  if (aborted(signal) || observedLeftovers.reason === CLEANUP_PLAN_REASONS.cancelled) return cancelledPlan()
   const plan = buildCleanupPlan({
     state,
     settings,
     root,
     canonicalRoot,
     reservedKeys,
-    observations: { registered, missions: observedMissions, sandboxes: observedSandboxes, reviewCheckouts: observedReviewCheckouts },
+    observations: { registered, missions: observedMissions, sandboxes: observedSandboxes, reviewCheckouts: observedReviewCheckouts, leftovers: observedLeftovers },
   })
   return {
     plan,
@@ -659,6 +666,7 @@ export async function gatherCleanupPlan(facts) {
     observations: observedMissions,
     sandboxes: observedSandboxes,
     reviewCheckouts: observedReviewCheckouts,
+    leftovers: observedLeftovers,
     cancelled: false,
   }
 }

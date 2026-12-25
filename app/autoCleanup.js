@@ -57,6 +57,7 @@ import {
   buildCleanupActivity,
 } from '../domain/integration/cleanup-activity.js'
 import { removeDisposableWorktree } from './disposableCleanup.js'
+import { executeLeftoverCandidate } from './leftoverCleanup.js'
 import { executeReviewCheckoutCandidate } from './reviewCleanup.js'
 import {
   canonicalStateClaimKey,
@@ -499,6 +500,14 @@ async function executeCandidate(tower, candidate, context) {
       context,
     )
   }
+  if (candidate.category === 'leftover') {
+    return executeLeftoverCandidate(
+      { loadFreshState, readFreshPlan, appendCleanupActivityBestEffort, errorText, logWarn, logDebug, autoPhase: AUTO_CLEANUP_PHASE, autoTool: AUTO_CLEANUP_TOOL },
+      tower,
+      candidate,
+      context,
+    )
+  }
   const { settings, now, disposed, signal, probeOptions, removalOptions, log, observeLiveness } = context
   /** @type {any} */
   let phaseResult
@@ -691,14 +700,18 @@ export async function runCleanupRound(tower, context = {}) {
     return { ...summary, error: errorText(error) }
   }
   if (disposed() || signal?.aborted === true) return { ...summary, skipped: 'disposed' }
-  const shortlist = initial.plan.decisions.filter(
-    (decision) =>
-      (decision.action === 'remove' || decision.action === 'reconcile') &&
-      decision.reason === CLEANUP_PLAN_REASONS.eligible &&
-      typeof decision.missionId === 'string' &&
-      decision.missionId.length > 0 &&
-      typeof decision.path === 'string',
-  )
+  const shortlist = initial.plan.decisions.filter((decision) => {
+    if (
+      (decision.action !== 'remove' && decision.action !== 'reconcile') ||
+      decision.reason !== CLEANUP_PLAN_REASONS.eligible ||
+      typeof decision.path !== 'string' ||
+      decision.path.length === 0
+    ) return false
+    // #411 F is a repository-root leftover with no mission dependency; A-E keep
+    // their recorded mission identity requirement.
+    if (decision.category === 'leftover') return decision.missionId === null || decision.missionId === undefined
+    return typeof decision.missionId === 'string' && decision.missionId.length > 0
+  })
   if (shortlist.length === 0) return { ...summary, skipped: 'no-candidates' }
   const roundContext = { settings, now, disposed, signal, probeOptions, removalOptions, log, observeLiveness }
   for (const candidate of shortlist) {

@@ -61,6 +61,8 @@ app/host-contract.js
 app/init.js
 app/jobs.js
 app/landing.js
+app/leftoverCleanup.js
+app/leftoverFacts.js
 app/merge-record.js
 app/merge-support.js
 app/merge-write.js
@@ -251,6 +253,7 @@ domain/forge/state.js
 domain/gate.js
 domain/generated/deny-surface.js
 domain/integration/cleanup-activity.js
+domain/integration/cleanup-leftovers.js
 domain/integration/cleanup-plan.js
 domain/integration/cleanup-review-checkout.js
 domain/integration/gate.js

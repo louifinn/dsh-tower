@@ -53,7 +53,7 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `repo.status` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the repository dashboard or one mission detail. |
 | `repo.gate` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read a page of missions with merge-gate digests. |
 | `repo.doctor` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the read-only health contract, including the Host PTC runtime floor. |
-| `repo.cleanup` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the read-only cleanup report (#406/#407/#408): effective cleanup settings, state-only residual inventory, the category-E unrecorded-worktree advisory, the pure worktree A/B plan with per-item decisions and aggregates, and the bounded recent actual cleanup activity window with explicit truncation. Never deletes or writes. |
+| `repo.cleanup` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the read-only cleanup report (#406/#407/#408/#409/#410/#411): effective cleanup settings, state-only residual inventory, the category-E unrecorded-worktree advisory, the pure worktree A/B, survey sandbox C, review checkout D and direct-root leftover shell F preview plan with per-item decisions and aggregates, and the bounded recent actual cleanup activity window with explicit truncation. Never deletes or writes. |
 | `repo.teardown` | admin | tower | no | no | core | tower only | Remove eligible merged/abandoned worktrees and branches. |
 | `mission.plan` | admin | tower | no | no | core | tower only | Create a plan of missions in one state transaction. |
 | `mission.list` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | List missions, newest page first. |
@@ -204,7 +204,7 @@ Read the read-only health contract, including the Host PTC runtime floor. Access
 
 ### `repo.cleanup`
 
-Read the read-only cleanup report (#406/#407/#408): effective cleanup settings, state-only residual inventory, the category-E unrecorded-worktree advisory, the pure worktree A/B plan with per-item decisions and aggregates, and the bounded recent actual cleanup activity window with explicit truncation. Never deletes or writes. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles.
+Read the read-only cleanup report (#406/#407/#408/#409/#410/#411): effective cleanup settings, state-only residual inventory, the category-E unrecorded-worktree advisory, the pure worktree A/B, survey sandbox C, review checkout D and direct-root leftover shell F preview plan with per-item decisions and aggregates, and the bounded recent actual cleanup activity window with explicit truncation. Never deletes or writes. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
