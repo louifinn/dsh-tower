@@ -10,7 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { assessHostVersion, compareVersions, parseCompatibility, parseVersion } from '../host/compatibility.js'
-import { REQUIRED_FILES, requiredMissing } from '../scripts/check-pack.mjs'
+import { REQUIRED_FILES, requiredMissing, packEntry } from '../scripts/check-pack.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
@@ -66,6 +66,19 @@ test('packaging: reviewed pack manifest covers required runtime files', () => {
   for (const file of ['host/preset-worker.js', 'host/preset-reviewer.js']) {
     assert.ok(manifest.includes(file), `${file} must be in the published snapshot`)
   }
+})
+
+test('packaging: the pack entry normalizer handles legacy and npm 12 keyed JSON (#414)', () => {
+  const files = [{ path: 'index.js' }, { path: 'cordis.patch.yml' }]
+  const legacy = [{ name: 'dsh-tower', files }]
+  const flat = { name: 'dsh-tower', files }
+  const keyed = { 'dsh-tower': { name: 'dsh-tower', files } }
+  assert.equal(packEntry(legacy), legacy[0])
+  assert.equal(packEntry(flat), flat)
+  assert.equal(packEntry(keyed, 'dsh-tower'), keyed['dsh-tower'])
+  assert.equal(packEntry({ 'some-package': { files } }).files, files)
+  assert.throws(() => packEntry({}), /no package entry with a file list/)
+  assert.throws(() => packEntry({ a: { files: [] }, b: { files: [] } }, 'z'), /no package entry with a file list/)
 })
 
 test('packaging: removing a required internal client chunk fails pack:check (fixture)', () => {

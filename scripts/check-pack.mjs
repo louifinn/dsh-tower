@@ -51,6 +51,24 @@ function requiredMissing(paths, required = REQUIRED_FILES) {
   return required.filter((file) => !paths.includes(file))
 }
 
+/**
+ * Locate the package entry in `npm pack --dry-run --json` output. Older npm
+ * prints an array or one flat entry object; npm 12 prints one object keyed by
+ * package name. A missing or ambiguous entry is an error, never an empty pack.
+ */
+function packEntry(parsed, packageName = '') {
+  if (Array.isArray(parsed)) return parsed[0]
+  if (parsed && typeof parsed === 'object') {
+    if (Array.isArray(parsed.files)) return parsed
+    if (packageName && parsed[packageName] && typeof parsed[packageName] === 'object' && Array.isArray(parsed[packageName].files)) {
+      return parsed[packageName]
+    }
+    const entries = Object.values(parsed).filter((entry) => entry && typeof entry === 'object' && Array.isArray(entry.files))
+    if (entries.length === 1) return entries[0]
+  }
+  throw new Error('npm pack --dry-run --json returned no package entry with a file list')
+}
+
 function main() {
   const rootArg = process.argv.indexOf('--root')
   const root = rootArg > 0 ? path.resolve(process.argv[rootArg + 1]) : ROOT
@@ -59,6 +77,7 @@ function main() {
 
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
   let parsed
+  let entry
   try {
     const output = execFileSync(npm, ['pack', '--dry-run', '--json'], {
       cwd: root,
@@ -67,13 +86,14 @@ function main() {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     parsed = JSON.parse(output)
+    const packageName = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).name
+    entry = packEntry(parsed, packageName)
   } catch (error) {
     console.error(`pack check: npm pack failed: ${String(error?.message ?? error)}`)
     process.exit(1)
   }
 
-  const entry = Array.isArray(parsed) ? parsed[0] : parsed
-  const paths = (entry?.files ?? []).map((file) => file.path).filter(Boolean).sort()
+  const paths = (entry.files ?? []).map((file) => file.path).filter(Boolean).sort()
   if (write) {
     fs.writeFileSync(manifestFile, `${paths.join('\n')}\n`)
     console.log(`pack check: wrote ${paths.length} paths to ${path.relative(root, manifestFile)}`)
@@ -99,4 +119,4 @@ function main() {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (isMain) main()
 
-export { REQUIRED_FILES, requiredMissing }
+export { REQUIRED_FILES, requiredMissing, packEntry }
