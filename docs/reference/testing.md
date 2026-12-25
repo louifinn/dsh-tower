@@ -314,7 +314,7 @@ Measured call-SLO rows (all tool cells are the real `tower_script` registration)
 | `tower.mission.preflight({ missionId })` | `preflight` / default | merge-gate read (a complete gate verdict with blockers) |
 | `tower.mission.findings({ missionId })` | `findings` / mission | structured review findings of the fixture's findings mission |
 | `tower.repo.doctor({})` | `doctor` / default | bounded health contract |
-| `tower.repo.cleanup({})` | `cleanup` / default | read-only cleanup preview: effective cleanup settings, state-only residual inventory, category-E unrecorded-worktree advisory and the pure worktree A/B plan with decisions and aggregates (#406/#407) |
+| `tower.repo.cleanup({})` | `cleanup` / default | read-only cleanup report: effective cleanup settings, state-only residual inventory, category-E unrecorded-worktree advisory, the pure A/B/C/D/F preview plan with decisions and aggregates, and the bounded recent actual cleanup activity window with truncation (#406–#412) |
 | `tower.finding.list({})` | none / `list` | read-only reported-finding list projection |
 | `tower.lock.status({})` | none / `status` | read-only state/commit/workspace lock status |
 | `tower.job.list({})` | none / `tower-jobs` | read-only durable-job ledger |
@@ -325,7 +325,7 @@ Measured call-SLO rows (all tool cells are the real `tower_script` registration)
 That is **14 real `tower_script` rows per fixture**, 84 across the six fixtures. The seven report concern labels
 (`status`, `roster`, `diff`, `preflight`, `findings`, `doctor`, `cleanup`) name read concerns for
 compare-by-concern reporting; they are no longer direct Host tools. The first six keep their historical labels, and
-`cleanup` is the seventh registered read concern added by #406 through the read-only `repo.cleanup` facade method; #407 extends that same method's read-only reply with the worktree plan without adding a tool or a measured row.
+`cleanup` is the seventh registered read concern added by #406 through the read-only `repo.cleanup` facade method; #407–#412 extend that same method's read-only reply with the worktree plan, sandbox C, review-checkout D, leftover-shell F, opted-in abandoned A/B/D decisions and the bounded actual cleanup activity window without adding a tool or a measured row.
 `plan` remains an explicit N/A concern with the reason that the historical inspect vocabulary never registered it.
 No live tool is intentionally blocking since 3.0.0; the report keeps a separate always-empty `blocking` section for
 schema/history compatibility.

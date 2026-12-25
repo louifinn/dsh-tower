@@ -8,6 +8,7 @@ Choose a path:
 |---|---|
 | New user | [When to use Tower](guide/scenarios-and-philosophy.md) → [Quick start](guide/quickstart.md) → [Tools](reference/tools.md) → [Example](examples/first-mission.md) |
 | Choosing a workflow | [When to use Tower, and how it differs from Agent Teams, Ralph, Workflow and parallel subagents](guide/scenarios-and-philosophy.md) |
+| Repository administrator / upgrading | [Automatic cleanup: defaults, categories, safety boundaries and 3.0 upgrade preservation](guide/automatic-cleanup.md) → [Install, upgrade and migration](guide/install-upgrade-migration.md) |
 | Operator | [Runbook](operations/runbook.md) → [Blockers](reference/blockers.md) → [Error codes](reference/errors.md) → [Events](reference/events.md) → [Doctor](reference/doctor.md) → [Testing](reference/testing.md) → [Batches/leases/legacy](reference/operations.md) → [Security](operations/security.md) → [Incidents and regressions](operations/incident.md) |
 | Maintainer | [Engineering principles](../PRINCIPLES.md) → [ADRs](adr/README.md) → [Architecture](architecture/overview.md) → [Surface budget](reference/surface-budget.md) → [Component surface](reference/component-surface.md) → [Config](reference/config.md) → [Hot reload](guide/hot-reload.md) → [Release checklist](guide/release.md) → [Tracker board](board.md) → [Contributing](../CONTRIBUTING.md) |
 
@@ -24,6 +25,7 @@ Other useful pages: [When to use Tower](guide/scenarios-and-philosophy.md), [Ins
 - [When to use Tower, and how it differs from Agent Teams, Ralph, Workflow and parallel subagents](guide/scenarios-and-philosophy.md)
 - [Quick start](guide/quickstart.md)
 - [Install, upgrade and migration](guide/install-upgrade-migration.md)
+- [Automatic cleanup: default-on behavior, categories, configuration and upgrade preservation](guide/automatic-cleanup.md)
 - [Hot reload (development)](guide/hot-reload.md)
 
 **Reference**

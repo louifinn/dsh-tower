@@ -159,21 +159,198 @@ These keys are tuning/settings, not component rows: `scheduler.enabled`, `schedu
 editability matrix, admission policy and human loop are documented in
 [scheduler.md](scheduler.md).
 
-## Automatic cleanup policy and runtime (`worktrees.autoCleanup`, #406/#407/#408/#409/#410/#411)
+## Automatic cleanup (`worktrees.autoCleanup`, #406–#412)
 
-`worktrees.autoCleanup` is a nested `optional-config` object under the existing `worktrees` section (not a new section or component row; see [Component surface](component-surface.md)). It carries five independent booleans, all counted config keys:
+Automatic cleanup is **on by default** in the next supporting 3.0 pre-release candidate, `3.0.0-rc.4`
+(#408–#412, parent spec #403). This section is the configuration contract. The task-oriented
+explanation of triggers, categories, evidence, opt-in consequences, failures, recovery and upgrade
+preservation is in the [Automatic cleanup guide](../guide/automatic-cleanup.md); every report field,
+stable reason and per-class precedence is in the [Tools reference](tools.md).
 
-- `enabled` defaults `true`: the automatic-cleanup master switch. `false` disables automatic cleanup only; explicit teardown, state commits, merges and the scheduler are unchanged.
-- `includeAbandoned` defaults `false`: explicit opt-in extension for abandoned build/artifact missions (#412). Only with effective `enabled:true` and this key `true` may an abandoned mission enter cleanup, and only after the existing liveness rules prove every non-terminal roster row is `gone` (terminal rows are irrelevant; no such rows is no obstacle): a clean, proven-owned, root-contained, Git-registered main worktree A is removed (no HEAD-equals-merged-tip or merge evidence required; dirty is never forced), a truly `lstat`-missing main worktree B is reconciled without reconstructing any directory, and a roster-recorded review checkout D is discarded only when its entry is non-active/non-reserved, the mission is uniquely abandoned and `includeReviewCheckouts` is also `true` (dirty/detached are disposable). A/B only attempt safe `git branch -d`; success stamps `worktreeRemovedAt` or clears only the owning roster `reviewCheckout`. Normalized `live`/`quiet`/`unknown` with an authoritative catalog keeps `live-owner`; missing/unreadable/non-authoritative/unknown catalog keeps `liveness-unavailable`, never gone. With this key `false` (the default), an otherwise-eligible abandoned row keeps `status-not-merged` (master `enabled:false` keeps `auto-cleanup-disabled`); disabled/opt-out reasons never mask safety or liveness reasons, and pure keeps write no state/activity. It is never required for survey sandboxes or leftovers: category C survey sandboxes (completed or abandoned) are governed by `includeSandboxes` alone and F by `includeLeftovers` alone.
-- `includeSandboxes`, `includeReviewCheckouts` and `includeLeftovers` each default `true`: independent category switches for finished surveys' disposable sandboxes (C), roster-recorded disposable review checkouts of merged missions (D), and direct-root leftover shells (F). `includeReviewCheckouts` gates only D and `includeLeftovers` gates only F; neither affects A/B/C/D or the other category. F (#411), with `enabled` and `includeLeftovers` true, considers only direct real child directories of the effective worktree root that are truly empty or hold only Tower-registered `node_modules` directory links whose resolved canonical target identity matches the baseline target recorded by Tower on a mission worktree `nodeModulesLink`. Directories claimed by live state, reserved for an in-flight provision or Git-registered, root regular files/symlinks, outside paths and any real/mixed/unknown content are kept with stable reasons. Unrecorded registered worktrees stay advisory only, appear as kept F rows with reason `registered-worktree`, and are never removed as leftovers. F never reads `includeAbandoned`; categories C and F stay independent of the abandoned opt-in.
+### Keys and defaults
 
-A missing `autoCleanup` section, a missing `worktrees` section or `{}` yields all five defaults. A partial object inherits only the keys it omits, and an explicit `false` is preserved: code defaults are overlaid by profile config, then repository config, with no implicit coupling between the five keys. Each raw layer is validated strictly before resolution: a non-plain-object `autoCleanup` (including `null`, array, string, number or boolean) or any non-boolean value for a known key (`null`, `"true"`, `0`, `1`, arrays or objects) fails with `config-invalid`; an unknown nested key fails with `config-unknown-key`. There is no type coercion or silent drop, and this release adds no environment or CLI override and no numeric threshold. Existing validation and profile-only restrictions are unchanged.
+`worktrees.autoCleanup` is a nested `optional-config` object under the existing `worktrees` section,
+not a new section, component row or model-facing tool (see [Component surface](component-surface.md)).
+It is allowed in both profile config and repository config. All five leaves are counted config keys
+and independent strict booleans:
 
-The #406 slice added configuration plus a read-only baseline; #407 extended the same read-only facade method with a pure merged main-worktree A/B preview plan; #408 added the default-on Host automatic cleanup runtime for that merged A/B slice; #409 extends the same pure plan, read-only report and single runtime to finished surveys' disposable detached sandboxes (category C); #410 extends them to still-recorded disposable review checkouts of merged missions (category D); #411 extends them to direct-root empty or Tower-registered-link-only leftover shells (category F; parent spec #403). Inside `tower_script`, all five roles can call `tower.repo.cleanup({})` (the internal `cleanup` inspect view) to read the five effective values, state-derived residual inventory (including remaining sandboxes and review checkouts by mission status), the category-E advisory, per-item read-only worktree A/B, survey-sandbox C, review-checkout D and leftover-shell F decisions with by-category/action/reason aggregates, and the bounded recent actual cleanup activity window with explicit truncation plus per-category outcome counts (see [Tools reference](tools.md)); the view itself performs no automatic cleanup, deletion, scheduling, lock or write.
+| Key | Default | What it controls |
+|---|---|---|
+| `worktrees.autoCleanup.enabled` | `true` | Master switch for all automatic cleanup. `false` stops only automatic work: no automatic locks, state/activity writes or deletions. Explicit manual teardown, merges, state commits and the scheduler keep their existing behavior. |
+| `worktrees.autoCleanup.includeAbandoned` | `false` | Explicit opt-in for abandoned-mission A/B main worktrees and D review checkouts. It requires effective `enabled: true` plus the existing liveness proof described below; D also requires `includeReviewCheckouts: true`. It is never required for C survey sandboxes or F leftover shells and is ignored for merged D. |
+| `worktrees.autoCleanup.includeSandboxes` | `true` | Gates only category C: finished (`completed` or `abandoned`) surveys' disposable detached sandboxes. C never reads `includeAbandoned`. |
+| `worktrees.autoCleanup.includeReviewCheckouts` | `true` | Gates only category D: roster-recorded review checkouts. Merged D ignores `includeAbandoned`; opted-in abandoned D requires both this key and `includeAbandoned: true`. |
+| `worktrees.autoCleanup.includeLeftovers` | `true` | Gates only category F: direct real child directories of the effective worktree root that are truly empty or hold only Tower-registered target-identity-matching `node_modules` links. It never enables or disables A/B/C/D. |
 
-The #408 runtime is owned per plugin instance and disposed with HMR/effect teardown. Any committed Tower state write only arms a fixed 250 ms per-repository debounce (keyed by resolved Git common dir). Production `openTower` attaches the runtime in passive mode only (installing the commit hook, never arming a timer), so pure reads such as `repo.cleanup`/`repo.status`/`tower_inspect cleanup`, dryRun calls and refused or unauthorized calls never arm or trigger cleanup. The one initial round per repository/runtime is armed after the first successful authorized genuinely non-read/non-dryRun operation, or by a durable state commit; this is independent of the mission scheduler and of any live owner agent. The explicit `runtime.attach(tower)` API retains arm-on-attach semantics for explicit embedders/tests only. Effective `worktrees.autoCleanup` settings are snapshotted once at round start; a config change during the debounce window or an in-flight round takes effect on the next normal round. Coalesced notifications run at most one round per repo at a time, with one bounded queued rerun after commits that arrive during a round. The runtime handles merged recorded main worktrees (A/B), since #409 finished-survey disposable detached sandboxes (category C), since #410 roster-recorded disposable review checkouts of merged missions (category D) and since #411 direct-root empty or Tower-registered-link-only leftover shells (category F). A proven live clean A worktree at its recorded merge tip is removed and stamped `worktreeRemovedAt`, with only safe `git branch -d` attempted for its branch; a proven missing merged B record is stamped `worktreeRemovedAt` as `reconciled` and the same safe branch deletion is attempted. Category C applies only when `includeSandboxes` is true (and `enabled` true), the mission is a survey with terminal status `completed` or `abandoned`, still records `sandbox` with no `sandboxRemovedAt`, its absolute recorded path is owned and inside the canonical worktree root, it is the actual Git-registered checkout (for live directories; a proven missing directory needs no per-record registration), and existing liveness rules prove no live owner (`live` or `quiet` keeps `live-owner`; a missing/unreadable/unknown catalog keeps `liveness-unavailable`). It never requires `merged`, a clean checkout, HEAD/merge-tip evidence or `includeAbandoned`. A live sandbox is removed under the repository Git right through the #405 lock-free caller-held-lock helper (bounded retry/force, no lock reacquisition, no state/activity write); after releasing Git authority the runtime takes the short state-write lock, rechecks record ownership/reservations against fresh persisted state (`cleanupSandboxRecordOwnership`), stamps `sandboxRemovedAt`, clears `sandbox` and stale `sandboxCleanupError`, updates `updatedAt`/revision and commits, then appends one best-effort `category:"sandbox"` activity row (`removed`). A proven-missing directory is reconciled without physical deletion and appends `reconciled`. A physical refusal/failure or already-gone race writes no state field at all (no `sandboxCleanupError`), appends only one truthful `failed` sandbox activity row with stable reason and bounded error, never starts a self-retry timer and never blocks other candidates; a later normal attach/state commit may retry it. A crash after deletion before accounting converges on the next normal trigger from the missing directory as `reconciled` without double deletion. Dirty, moved-HEAD, missing-evidence, outside-root, unregistered, non-terminal-survey, live/unreadable-liveness or ownership-ambiguous records are kept without state or activity writes; a failed physical attempt appends only a `failed` cleanup activity row and never writes state or starts a self-retry. Revalidation under the repository Git operation right and a fresh ownership check under the state lock protect concurrent provision/teardown/new owners. Merged category D applies only when `enabled` and `includeReviewCheckouts` are true and the roster entry still records `reviewCheckout` on a row belonging to a `merged` mission whose state is a known inactive state (never `active`, which keeps `review-checkout-active`; never a `reserved` in-flight row or provision reservation claiming the path, which keeps `active-reservation`), with canonical path ownership/root valid and no other state claim or canonical target collision (`ownership-unclear`/existing unavailable reasons). Merged D ignores `includeAbandoned`, never requires a clean tree, attached HEAD/branch or liveness, and allows dirty/detached disposable review checkouts; abandoned D follows the #412 opt-in rules described below. Live deletion uses the #405 lock-free `removeDisposableReviewCheckout` helper under the caller-held Git right with only the validated canonical real checkout target from fresh evidence; dirty files never block and no branch is deleted. After releasing Git authority the short state lock reopens fresh state and clears only that owning roster entry's `reviewCheckout` once when `cleanupReviewCheckoutRecordOwnership` still proves the same merged mission, unique roster name/mission id/path, inactive unreserved state and no new claim/reservation; claim and reservation path spellings are expanded across the configured lexical root and canonical real root (F342-1), and the runtime normalizes fresh claim paths through their nearest existing canonical ancestor so alias-spelled worktree/sandbox/review claimants (including unsupported third aliases) cannot evade the recheck. `reviewCommit` and every other field stay intact and state revision/updatedAt bump once. One best-effort `category:"review-checkout"` activity row is appended only after the commit: `removed` for real deletion (or an actually removed empty residual shell), `reconciled` for a proven-missing directory compensated without double deletion; no branch note is emitted. A physical refusal/failure, injected low-level failure or `already-gone` race writes no state field and appends only one truthful `failed` review-checkout row with stable reason/bounded error, never self-triggers and never blocks sibling A/B/C/D candidates; a later ordinary trigger may retry or reconcile. A new owner/reservation before deletion keeps the checkout; one appearing after deletion before the state lock is never cleared or overwritten. Category F (#411) applies only when `enabled` and `includeLeftovers` are true. It considers only direct real child directories of the effective worktree root, never the root itself, regular root files, symlinks at root, outside paths or nested content. Under the repository Git right the runtime re-reads fresh persisted state and filesystem facts, re-asks the same pure plan for the exact configured direct-child path, then revalidates again immediately before any destructive call: root canonical identity and direct-child membership, every current entry's Tower link registration and target identity against the recorded baseline target, each link with lstat plus canonical target identity just before its own `unlink`, and zero remaining directory entries before non-recursive `rmdir`. A truly empty shell is removed with non-recursive rmdir only; a link-only shell unlinking removes validated links, never follows them, and removes only the now-empty directory without touching the target. State-referenced, reserved or Git-registered directories (including advisory-only E orphans) and mixed/real/unregistered/dangling/retargeted/unverifiable/unknown content are kept with stable F reasons. A successful F removal writes no mission/roster state and appends exactly one best-effort `category:"leftover"`, `outcome:"removed"` activity row with no mission id or branch note; a real failed/partial attempt writes no state and appends exactly one truthful `failed` row (`reason:"removal-failed"` plus bounded error) and never self-triggers a timer or retry. A partially unlinked shell that is now empty is reclassified by a later ordinary trigger and removed once; pure keeps and already-gone races append nothing. `enabled:false` returns before any lock/write/activity/liveness observation; `includeSandboxes:false` only turns otherwise eligible C decisions into `category-disabled` keeps, `includeReviewCheckouts:false` only does so for otherwise eligible D decisions, and `includeLeftovers:false` only does so for otherwise eligible F decisions (no deletion/write/activity for the disabled category) while the other categories keep their own switches. Abandoned opt-in for A/B/D (#412) uses this same single debounced runtime, state-write lock discipline, #405 lock-free physical helpers and accounting; it adds no second cleaner/timer and no config key beyond the five. When `enabled` is true and `includeAbandoned` is true, abandoned A/B/D rows that pass every safety check and the existing liveness gate can be shortlisted (`remove` for a clean proven-owned registered A or D directory, `reconcile` for truly-missing B or D). Under the repository Git right the runtime reloads fresh persisted state, re-gathers fresh location/cleanliness/registration facts and the shared read-only liveness observation (the same Host capability as C), and requires the same pure-plan `eligible` decision. Normalized `live`/`quiet`/`unknown` with an authoritative catalog keeps `live-owner`; a missing/unreadable/non-authoritative/unknown catalog keeps `liveness-unavailable`; dirty A keeps `dirty` and is never forced; no HEAD/merged-tip proof is required for abandoned A. After Git authority is released, the short state-write lock reopens fresh state: `cleanupWorktreeRecordOwnership` (A/B) and `cleanupReviewCheckoutRecordOwnership` (D) require the same still-abandoned mission and opt-in (`allowAbandoned`), compare fresh non-terminal roster-row keys with those proven gone under Git authority (a new row keeps `live-owner`), and recheck recorded/canonical ownership and reservations including configured/canonical alias expansion and runtime-canonicalized `extraClaimKeys`; a new owner, reservation or alias-spelled claim is never overwritten. A/B success stamps `worktreeRemovedAt`, updates `updatedAt`/revision and records only the safe `git branch -d` outcome as `branchDeleteError` when retained; `-D` is never used. D success clears only the owning roster entry's `reviewCheckout`, preserving `reviewCommit` and every other field, and never deletes a branch or writes a mission stamp. Exactly one truthful `type:"cleanup"` activity row is appended best-effort after the state commit (`category:"worktree"` `removed`/`reconciled` with branch note for A/B; `category:"review-checkout"` `removed`/`reconciled` for D; abandoned text names the abandoned worktree/mission). A physical refusal/failure writes no state success and appends only one `failed` activity row with stable reason and bounded error, never self-triggers a timer/retry and never blocks siblings; a later normal state commit or authorized trigger may retry. Crash after physical deletion before accounting leaves no stamp/success event; the next normal trigger reconciles vanished abandoned A as B or D as a missing directory without double deletion or duplicate success. With `includeAbandoned:false` these rows are pure keeps: otherwise-eligible abandoned A/B/D reports `status-not-merged`, dangerous or unavailable facts keep their honest reason, and the runtime takes no lock/deletes/writes nothing for them. D additionally requires `includeReviewCheckouts:true`; with it false an otherwise-eligible abandoned D row reports `category-disabled` and is untouched. Master `enabled:false` outranks both opt-in/opt-out and `category-disabled` for otherwise-eligible abandoned rows (`auto-cleanup-disabled`) and returns before any lock/state write/liveness observation/activity. Completed and abandoned survey sandboxes C remain governed solely by `includeSandboxes` and leftovers F solely by `includeLeftovers`; neither requires `includeAbandoned`. Explicit manual `tower_teardown` and manual review cleanup are unchanged.
+The generated per-key rows, types and defaults are in the
+[generated Config reference](config.generated.md). The effective combination decides the action:
 
-With the default `enabled: true`, `includeSandboxes: true`, `includeReviewCheckouts: true` and `includeLeftovers: true`, upgrading applies this predicate to existing merged records, existing finished-survey sandbox records, existing merged-mission roster review-checkout records and existing direct-root empty or registered-link-only leftover shells without a new merge: old clean merged worktrees, terminal surveys' disposable sandboxes, inactive merged-mission roster-recorded disposable review checkouts and eligible leftover shells can be reclaimed on the first actual trigger — a durable state commit or the first successful authorized non-read/non-dryRun operation — and never merely because a pure read, dryRun or refused/unauthorized call opened a Tower. Dirty/unprovable worktrees, non-terminal/live/unreadable-liveness surveys, active/reserved/unclear review checkouts, mixed/real/unregistered/changed/dangling/unknown leftover content and disabled categories stay untouched. To keep old trees, sandboxes, review checkouts or leftover shells, set `worktrees.autoCleanup.enabled: false`, or set `includeSandboxes: false` to stop only category C, `includeReviewCheckouts: false` to stop only category D or `includeLeftovers: false` to stop only category F while keeping default A/B cleanup (profile or repository config) before starting and attaching a version that supports automatic cleanup; there is no migration marker or grace period. `enabled: false` stops all automatic cleanup work (no locks, writes or activity) but never changes explicit manual `tower_teardown`, manual review cleanup or scheduler behaviour; `includeSandboxes: false` reports `category-disabled` for otherwise eligible C items, `includeReviewCheckouts: false` does the same only for otherwise eligible D items and `includeLeftovers: false` does the same only for otherwise eligible F items, performing no action/write/activity for that disabled category while A/B and the other category semantics are unchanged. All five keys are classified in [surface-budget.md](surface-budget.md) and [component-surface.json](../../scripts/component-surface.json).
+| Class | Item | Automatic action and its gates |
+|---|---|---|
+| **A** | Recorded merged live main worktree | With `enabled: true`, `remove` only a proven-owned, clean, root-contained, Git-registered checkout whose readable full HEAD equals the recorded merge tip; then attempt safe `git branch -d` only and stamp `worktreeRemovedAt` in the state commit after both (a branch refusal or failure is retained as `branchDeleteError`). A readable different HEAD is `head-moved`; absent, stale, inconsistent or unreadable merge-tip/HEAD evidence is `merge-evidence-missing`; dirty is never forced. |
+| **B** | Recorded merged main worktree whose directory is gone | With `enabled: true` and a readable Git catalog, `reconcile` a valid, owned, root-contained record proven absent by `lstat`; attempt safe `git branch -d` only, then stamp `worktreeRemovedAt` in the state commit (a branch refusal or failure is retained as `branchDeleteError`); never reconstruct the directory. No per-record registration, cleanliness or HEAD proof is required. |
+| **C** | Finished survey sandbox | With `enabled` and `includeSandboxes` true: for `completed` or `abandoned` surveys still recording an absolute `sandbox` and no `sandboxRemovedAt`, proven ownership/root placement and no live owner under the existing liveness rules, discard a live Git-registered sandbox (`remove`) or compensate a proven-missing directory (`reconcile`). Dirty/HEAD are irrelevant; `merged` and `includeAbandoned` are not required. Success sets `sandboxRemovedAt`, clears `sandbox` and stale `sandboxCleanupError`. |
+| **D** | Roster-recorded review checkout | With `enabled` and `includeReviewCheckouts` true: for a unique `merged` mission's known inactive, unreserved roster entry with proven canonical ownership/root and a readable Git catalog (for both live registration and missing-directory reconciliation), `remove` a live checkout (dirty/detached allowed) or `reconcile` a proven-missing one. Success clears only that entry's `reviewCheckout`; `reviewCommit` and other fields stay, no branch is deleted. Abandoned D additionally requires `includeAbandoned: true` and the liveness proof. |
+| **E** | Git-registered worktree inside the root that state neither records nor reserves | Advisory only as `unrecorded-worktree`; never an executable candidate and has no opt-in key. F keeps registered worktrees as `registered-worktree`, including E orphans. |
+| **F** | Direct-root leftover shell | With `enabled` and `includeLeftovers` true: `remove` a real direct child directory of the canonical root that is truly empty, or whose only immediate entries are Tower-registered `node_modules` symbolic links/junctions belonging to that shell and resolving to the recorded baseline directory target. No state claim, provision reservation or Git registration may match. Success unlinks validated links without following targets, then uses non-recursive `rmdir`; it writes no mission/roster state and appends one `leftover` `removed` activity. |
+| **G / H / I** | Root regular files/symlinks or non-worktree content; worktrees outside the root; branches without an eligible recorded worktree | Never automatically deleted. F only considers direct real child directories of the effective root; H outside-root worktrees and I standalone branches have no cleanup path. |
+
+There is no per-repository worktree count cap, no target count, no quantity-based blocking of
+provisioning or scheduling, and no numeric cleanup threshold. Inventory counts are diagnostic only.
+
+### Layering, partial objects and strict validation
+
+A missing `worktrees` section, a missing `autoCleanup` section or `{}` resolves all five defaults. A
+partial object inherits only the keys it omits, and an explicit `false` is preserved. Each key is
+resolved independently in this order: **code defaults < profile config < repository config**.
+Both layers may tune these keys; a repository's explicit value wins over the profile's value for
+that key. In particular, a profile `enabled: false` does not prevent a repository from explicitly
+setting `enabled: true`. The authoritative result is the effective `settings` in the read-only
+report. To keep old checkouts, make the effective master switch `false` before starting and
+attaching the upgraded build: set it in repository config for that repository, in profile config for
+every repository that does not override it, or in both.
+
+Every raw layer is validated strictly before resolution and defaults are not used to repair invalid
+input:
+
+- a non-plain-object `autoCleanup` — `null`, an array, a string, a number or a boolean — fails with
+  `config-invalid`;
+- any of the five known keys given a non-boolean value — including explicit `null`, `"true"`, `0`,
+  `1`, an array or an object — fails with `config-invalid`; there is no coercion or silent fallback;
+- any unknown nested key fails with `config-unknown-key`; a typo is never silently ignored.
+
+There is **no environment-variable, CLI or per-call override** for any cleanup setting. The report
+input is strict empty `{}` (or no argument): passing `enabled`, `view` or any other key is refused
+with `invalid-argument` before the handler. Existing profile-only restrictions on unrelated keys
+(for example `ui.enabled`) are unchanged.
+
+### Runtime, timing and upgrade behavior
+
+One cleanup runtime is owned per Host plugin instance and disposed with HMR/effect teardown. It is
+independent of the mission scheduler and of any live mission owner; it never starts the scheduler.
+Work is per repository, keyed by resolved Git common dir and executed from the repository's
+main-checkout-rooted Tower, so different repositories have independent windows and in-flight state
+while one repository is strictly serial. The attached Host process must be running; there is no
+daemon, fallback scanner or cross-process worker.
+
+Production attachment is **passive**: `openTower` installs the state-commit hook without arming a
+timer. Pure reads such as `repo.cleanup`, `repo.status`, `tower_inspect cleanup`, gate/doctor/roster
+views, dryRun previews and refused or unauthorized calls never arm or run cleanup. A repository's
+initial automatic round is armed by the first durable Tower state commit through that hook, or at
+most once per repository/runtime by the first successful, authorized, genuinely non-read and
+non-dry-run `tower_script` facade operation. The explicit public `runtime.attach(tower)` API keeps arm-on-attach
+semantics for explicit embedders/tests only and is idempotent for the same Tower; production
+`openTower` never calls it. Background job Towers and approved-takeover Towers also attach only
+passively; their durable commits reach the same hook.
+
+The round uses a fixed **250 ms** debounce window from the first real notification for that repo.
+Later notifications during the window coalesce into that same round and never reset or extend it.
+At most one round runs per repository at a time; notifications while it is running only set one
+queued-rerun flag (a boolean, never a growing queue). After a round that observed the flag, one
+bounded rerun drains against fresh persisted state; a notification arriving during that rerun can
+request another convergence round, and the drain stops when a round finishes with no new request. Effective settings are snapshotted once at round start; a config change during the window or
+an in-flight round takes effect on the next normal round. A state-changing cleanup success (A/B/C/D) writes ordinary state
+through the normal commit hook and may therefore schedule one final convergence round, which finds
+the already stamped/cleared record and writes nothing. F writes no state and triggers no rerun. No candidates or kept-only candidates write
+no state, append no cleanup activity, do not bump revision and never self-perpetuate. Disposal
+cancels future timers, drops future notifications and cooperatively aborts in-flight work; after a
+restart or HMR reload a new runtime attaches passively and recomputes from persisted state on the
+next normal trigger.
+
+**Upgrade note.** With the defaults, the first real trigger after the upgraded build attaches can
+immediately reclaim pre-existing eligible records: clean merged recorded main worktrees at their
+recorded merge tip, provably missing merged records, finished surveys' disposable sandboxes, merged
+missions' inactive disposable roster review checkouts, and direct-root empty or registered-link-only
+leftover shells. No new merge is required. There is no migration marker, grace period, new state
+field or requirement for an existing stamp. To preserve old trees, sandboxes, review checkouts or
+leftover shells, set effective `worktrees.autoCleanup.enabled: false` before starting and attaching
+`3.0.0-rc.4`; category alternatives are `includeSandboxes: false` (C only),
+`includeReviewCheckouts: false` (D only) and `includeLeftovers: false` (F only), while abandoned
+A/B/D are already excluded by default `includeAbandoned: false`. For A/B main worktrees, dirtiness or a
+moved HEAD keeps the worktree, and missing or inconsistent merge evidence blocks removal; other
+safety keeps such as ownership-unclear, unregistered, outside-root, unknown and disabled apply where
+relevant with their honest stable reasons. Finished survey sandboxes remain in scope under
+`includeSandboxes: true`, dirty or detached D review checkouts remain disposable, and
+`includeAbandoned: false` excludes only abandoned A/B/D. Deleted clean checkouts cannot be recovered by the cleaner.
+
+### Failures, recovery, state and manual/archive separation
+
+Only real outcomes are recorded. A real deletion appends a `cleanup` activity row with outcome
+`removed`; compensation for a proven-missing directory appends `reconciled`; an actual failed
+physical attempt appends `failed` with a stable `reason` (`removal-refused`, `removal-failed` or
+`removal-already-gone`) and bounded raw `error`. A physical failure writes no state success stamp,
+field clearing, revision bump or legacy error field (C/D do not write `sandboxCleanupError` or a new
+error field); F may have partially unlinked validated links before an unlink/rmdir failure and still
+writes no state, logging one truthful `failed` `leftover` row with reason `removal-failed`. Failures
+before any destructive attempt (lock/Git-authority error, disposal, unavailable observation) are
+kept or logged and create no state/activity outcome. Pure keeps, disabled rounds and already-gone F
+races append no cleanup event; a failure for one candidate does not stop other candidates.
+
+There is **no active retry queue, backoff timer, maximum-attempt policy or low-frequency fallback
+scan**. The existing low-level disposable-removal helper keeps its bounded transient retry budget
+inside one physical attempt; that is not a retry strategy for failed cleanup candidates. A later
+normal trigger — a durable state commit or a successful authorized non-read/non-dry-run operation —
+re-evaluates fresh evidence and may retry. A failure writes no state and cannot self-trigger. If
+physical deletion succeeds but the state commit fails or the process stops before accounting, no
+stamp or success event exists; the next normal trigger observes the absent directory and reconciles
+it as B / a missing C sandbox or D checkout, or reclassifies the F shell, without deleting twice
+and without an outbox or pending journal. For A/B/C/D success, the state commit lands first and the
+activity row is appended best-effort afterward; a crash between them may omit the history event while
+the committed state remains authoritative. F has no state commit and appends its `removed` event
+best-effort after physical removal, so a crash before that append can omit the event while the shell
+is already gone.
+
+`state.json` is authoritative for what remains; cleanup adds no new state field, counter,
+`lastCleanup`, outbox or migration marker, and the state schema stays v5. `activity.jsonl` is
+best-effort bounded history subject to the existing `activity.maxBytes`/`activity.retention`
+rotation, never an inventory or lifetime counter. Cleanup never invokes archive and archive policy
+is unchanged; existing stamps written by cleanup (for example `worktreeRemovedAt` or cleared
+sandbox/review fields) may satisfy archive's existing eligibility, after which archive decides on
+its normal path under its own policy. Turning automatic cleanup off does not disable manual
+`tower.repo.teardown({})`, manual review cleanup, merges, state commits or the scheduler; automatic
+cleanup never replaces or proxies those operations. No backup, snapshot or restore is created.
+
+### Read-only report: `tower.repo.cleanup({})`
+
+Inside `tower_script`, all five roles can call `await tower.repo.cleanup({})` (the internal
+`tower_inspect` view `cleanup`). It is read-only with strict empty input, no default async and no
+human gate. It returns `{ view: "cleanup", settings, inventory, advisory, plan, activity }`:
+
+- `settings` — the five effective booleans after layering, including explicit profile/repository
+  `false` values;
+- `inventory` — state-only residual counts of still-recorded main worktrees, sandboxes and roster
+  review checkouts, grouped by mission status (with `unlinked` for a roster checkout whose mission
+  is absent). Inventory stays visible for every switch value;
+- `advisory` — category E: Git-registered, state-unrecorded/unreserved worktrees strictly inside
+  the effective root, or `available: false` with a stable reason and no inferred items;
+- `plan` — the pure read-only preview `{ category: "cleanup", readOnly: true, decisions, aggregates }`
+  from fresh facts under current settings: A/B `worktree`, C `sandbox`, D `review-checkout` and
+  F `leftover` rows, each with `category`, `missionId`, `path`, `action` (`remove`, `reconcile` or
+  `keep`), stable machine `reason` and separate `advisories`, plus counts by category/action/reason
+  and advisory. `eligible` accompanies a presently allowed `remove`/`reconcile`. A safety keep
+  (`dirty`, `head-moved`, `merge-evidence-missing`, `survey-not-finished`, `live-owner`,
+  `liveness-unavailable`, `review-checkout-active`, `active-reservation`, `state-referenced`,
+  `registered-worktree`, the `leftover-*` reasons, `not-registered`, `path-outside-root`,
+  `ownership-unclear` or explicit unavailable reasons) always stays honest. Disabled reasons replace
+  only otherwise-eligible actions: master off gives `auto-cleanup-disabled` (even over category or
+  abandoned opt-out), category off gives `category-disabled` for C/D/F, and default
+  `includeAbandoned: false` gives `status-not-merged` for otherwise-eligible abandoned A/B/D while
+  C and F still ignore that key. The report never executes a `remove`/`reconcile` decision;
+- `activity` — bounded recent actual cleanup window from the newest activity rows (fixed
+  `tailLimit: 200`, any activity type), projected to real `type: "cleanup"` `events` with
+  `removed`, `reconciled` or `failed` outcome, category, mission/path when applicable, failed
+  `reason`/`error`, and A/B `branch: { name, outcome: "deleted" | "retained", error? }`. It carries
+  `truncated` (`true` older rows exist before the window, `false` whole readable tail visible,
+  `null` unavailable), `inspected`, window-only `totals`, `branches`, and zero-initialized
+  per-category `byCategory` counts. Unreadable tail returns `available: false`,
+  `reason: "activity-tail-unavailable"` and infers no events. It is never a lifetime ledger.
+
+The call never cleans, deletes, modifies Git/files, appends activity, bumps revision, acquires a
+lock, arms a timer, invokes the runtime or schedules work; it is diagnostic only. Full output
+shapes, stable reason vocabulary, aggregates and per-class predicates are in the
+[Tools reference](tools.md#read-only-cleanup-report-towerrepocleanup-406407408409410411412);
+the generated method/ACL entry is in the
+[generated tower_script reference](tower-script.generated.md).
 
 ## Forge and PR landing (`forge`, `landing`, #266, ADR 0020)
 
