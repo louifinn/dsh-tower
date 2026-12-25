@@ -44,6 +44,7 @@
 // @ts-check
 import path from 'node:path'
 import { runCleanupRound } from '../app/autoCleanup.js'
+import { observeActivity } from './tool-observers.js'
 
 /** Fixed debounce window in milliseconds. Not configurable by design. */
 export const CLEANUP_DEBOUNCE_MS = 250
@@ -97,6 +98,7 @@ function isMainCheckoutTower(tower) {
  * @property {CleanupRuntimeLog} [log]
  * @property {(tower: any, context: any) => Promise<any>} [runRound] internal test seam; defaults to runCleanupRound
  * @property {{ attempts?: number, delayMs?: number }} [removal] internal test seam forwarded to the #405 physical helper
+ * @property {(tower: any, request: { missions: string[], signal?: any }) => Promise<any>} [observeLiveness] read-only catalog observation capability for #409 category C; defaults to the Host `observeActivity` reader when a Cordis context is available
  */
 
 /**
@@ -147,6 +149,14 @@ export function createCleanupRuntime(ctx, options = {}) {
   }
   const runRound = typeof options?.runRound === 'function' ? options.runRound : runCleanupRound
   const removal = options?.removal && typeof options.removal === 'object' ? { ...options.removal } : undefined
+  // #409: category C revalidates liveness through a read-only catalog
+  // observation capability. Tests/embedders may inject `observeLiveness`;
+  // production uses the bounded Host reader when a Cordis context exists.
+  const observeLiveness = typeof options?.observeLiveness === 'function'
+    ? options.observeLiveness
+    : ctx && typeof ctx.get === 'function'
+      ? (tower, request) => observeActivity(ctx, tower, { missions: request.missions, signal: request.signal, tool: 'auto-cleanup' })
+      : null
   const controller = new AbortController()
   /** @type {Map<string, CleanupRepoState>} */
   const repos = new Map()
@@ -307,6 +317,7 @@ export function createCleanupRuntime(ctx, options = {}) {
               repoKey: repo.key,
               debounceMs: CLEANUP_DEBOUNCE_MS,
               ...(removal ? { removal } : {}),
+              ...(observeLiveness ? { observeLiveness } : {}),
             })
             repo.last = last
           } catch (error) {

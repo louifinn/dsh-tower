@@ -1,4 +1,4 @@
-// Shared read-only cleanup facts (#407/#408).
+// Shared read-only cleanup facts (#407/#408/#409).
 //
 // The read-only `cleanup` inspect view (#407) and the automatic cleanup runtime
 // (#408) must feed the SAME pure plan (`domain/integration/cleanup-plan.js`) the
@@ -11,7 +11,10 @@
 import path from 'node:path'
 import { DEFAULT_AUTO_CLEANUP } from '../domain/config/schema.js'
 import { isFullSha } from '../domain/forge/model.js'
-import { CLEANUP_PLAN_REASONS, buildWorktreeCleanupPlan } from '../domain/integration/cleanup-plan.js'
+import { shapeFor } from '../domain/shapes/index.js'
+import { CLEANUP_PLAN_REASONS, buildCleanupPlan } from '../domain/integration/cleanup-plan.js'
+import { livenessKeepEvidence } from '../domain/integration/liveness.js'
+import { LIVENESS_CATALOG, LIVENESS_VERDICT } from '../domain/vocabulary.js'
 import { observeMissionLanding } from './landing.js'
 import { pathKey, reservedCheckoutPaths } from './reviewCheckout.js'
 
@@ -381,22 +384,89 @@ function landingProbeFor(tower, vcs, options) {
 }
 
 /**
- * Gather fresh read-only facts for the pure #407 plan and delegate every
- * decision to `buildWorktreeCleanupPlan`. No lock, timer, state/activity/Git/
- * filesystem write, or teardown helper is called. Partial probe failures only
- * affect their own candidate; they never blank inventory or other decisions.
+ * Run the caller's read-only liveness capability for the survey sandbox
+ * missions in play. A missing capability, throw or explicit unavailable result
+ * is normalized to `available:false`, never a confirmed absence.
+ * @param {((tower: any, request: { missions: string[], signal?: any }) => Promise<any>) | null} observeLiveness
+ * @param {any} tower
+ * @param {string[]} missions
+ * @param {any} signal
+ */
+async function readSandboxLivenessObservation(observeLiveness, tower, missions, signal) {
+  if (missions.length === 0 || typeof observeLiveness !== 'function') return { available: false, observation: null }
+  try {
+    const observed = await observeLiveness(tower, { missions, signal: signal ?? undefined })
+    if (!isPlainRecord(observed) || observed.available === false) return { available: false, observation: null }
+    return {
+      available: true,
+      observation: {
+        activity: isPlainRecord(observed.activity) ? observed.activity : {},
+        parentStatus: isPlainRecord(observed.parentStatus) ? observed.parentStatus : {},
+        parentAuthoritative: isPlainRecord(observed.parentAuthoritative) ? observed.parentAuthoritative : {},
+      },
+    }
+  } catch {
+    return { available: false, observation: null }
+  }
+}
+
+/**
+ * #409: apply the existing liveness rules to one mission and normalize the
+ * verdict to the pure C fact. `gone` authorizes the next safety checks; `live`
+ * and `quiet` (including a still-usable/disposable attempt) keep as a live
+ * owner; `unknown` or an unavailable catalog keep as liveness-unavailable.
+ * @param {any} state
+ * @param {string} missionId
+ * @param {{ available: boolean, observation: any }} observed
+ * @param {{ now?: () => number, quietAfterMs?: number }} [options]
+ * @returns {{ state: 'gone' | 'live' | 'unavailable', verdict?: string, reason?: string }}
+ */
+export function normalizeSandboxLiveness(state, missionId, observed, options = {}) {
+  const quietAfterMs = Number(options?.quietAfterMs) || 0
+  const now = typeof options?.now === 'function' ? Number(options.now()) : Date.now()
+  const observation = observed?.available === true && isPlainRecord(observed.observation)
+    ? observed.observation
+    : { activity: {}, parentStatus: {}, parentAuthoritative: {} }
+  try {
+    const live = livenessKeepEvidence(state, missionId, observation, { now, quietAfterMs })
+    if (!live) return { state: 'gone' }
+    if (observed?.available !== true) return { state: 'unavailable', verdict: 'unknown', reason: 'liveness-catalog-unavailable' }
+    const verdict = live.liveness?.verdict
+    if (verdict === LIVENESS_VERDICT.gone) return { state: 'gone', verdict, reason: live.liveness?.reason }
+    // A live or quiet reading is authorized by an authoritative catalog
+    // reading; an unreadable/legacy catalog never degrades into "live" or
+    // "gone" even when the row itself was written recently or has an attempt.
+    if (
+      (verdict === LIVENESS_VERDICT.live || verdict === LIVENESS_VERDICT.quiet) &&
+      live.liveness?.catalog === LIVENESS_CATALOG.present
+    ) {
+      return { state: 'live', verdict, reason: live.liveness?.reason }
+    }
+    return { state: 'unavailable', verdict: verdict ?? 'unknown', reason: live.liveness?.reason }
+  } catch {
+    return { state: 'unavailable', verdict: 'unknown', reason: 'liveness-unavailable' }
+  }
+}
+
+/**
+ * Gather fresh read-only facts for the pure #407/#409 plan and delegate every
+ * decision to `buildCleanupPlan`. No lock, timer, state/activity/Git/filesystem
+ * write, or teardown helper is called. Partial probe failures only affect their
+ * own candidate; they never blank inventory or other decisions.
  *
- * #408 returns the evidence alongside the plan: `canonicalRoot`, `root`,
- * `reservedKeys`, `registered` and the per-mission `observations`, so an
- * authorized executor can later verify record ownership without re-deriving
- * any planning heuristic from scratch. Inspect callers keep using
- * `collectCleanupPlan`, which returns only the pure plan.
- * @param {{ tower: any, state: any, settings: any, root: string, signal: any, options: any, vcs: any, registeredInput: any }} facts
+ * The evidence is returned alongside the plan: `canonicalRoot`, `root`,
+ * `reservedKeys`, `registered`, the per-mission worktree `observations` and
+ * `sandboxes`, so an authorized executor can later verify record ownership
+ * without re-deriving any planning heuristic from scratch. Inspect callers keep
+ * using `collectCleanupPlan`, which returns only the pure plan.
+ * @param {{ tower: any, state: any, settings: any, root: string, signal: any, options: any, vcs: any, registeredInput: any, observeLiveness?: any, now?: () => number }} facts
  */
 export async function gatherCleanupPlan(facts) {
   const { tower, state, settings, root, signal, options, vcs, registeredInput } = facts
+  const observeLiveness = typeof facts.observeLiveness === 'function' ? facts.observeLiveness : null
+  const now = typeof facts.now === 'function' ? facts.now : () => Date.now()
   const cancelledPlan = () => ({
-    plan: buildWorktreeCleanupPlan({
+    plan: buildCleanupPlan({
       state,
       settings,
       root,
@@ -409,6 +479,7 @@ export async function gatherCleanupPlan(facts) {
     reservedKeys: [],
     registered: { available: false, reason: CLEANUP_PLAN_REASONS.cancelled, entries: [] },
     observations: {},
+    sandboxes: {},
     cancelled: true,
   })
   if (aborted(signal)) return cancelledPlan()
@@ -478,13 +549,50 @@ export async function gatherCleanupPlan(facts) {
     observedMissions[missionId] = observed
   }
   if (aborted(signal)) return cancelledPlan()
-  const plan = buildWorktreeCleanupPlan({
+  // #409 category C: terminal survey missions still recording an absolute
+  // sandbox. Liveness is observed once for the missions in play; a location
+  // probe per candidate then feeds the shared pure builder.
+  const isSurvey = (mission) => {
+    if (!isPlainRecord(mission)) return false
+    try {
+      return shapeFor(mission.kind).fields.sandbox === true
+    } catch {
+      return false
+    }
+  }
+  const sandboxMissions = missions.filter(
+    (mission) =>
+      isSurvey(mission) &&
+      !mission.sandboxRemovedAt &&
+      typeof mission.sandbox === 'string' &&
+      mission.sandbox.length > 0 &&
+      path.isAbsolute(mission.sandbox) &&
+      (mission.status === 'completed' || mission.status === 'abandoned'),
+  )
+  const sandboxIds = sandboxMissions.map((mission) => (typeof mission.id === 'string' ? mission.id : ''))
+  const livenessObservation = await readSandboxLivenessObservation(observeLiveness, tower, sandboxIds, signal)
+  if (aborted(signal)) return cancelledPlan()
+  const quietAfterMs = Number(tower.config?.spawn?.staleMs) || 0
+  /** @type {Record<string, any>} */
+  const observedSandboxes = {}
+  for (const mission of sandboxMissions) {
+    if (aborted(signal)) return cancelledPlan()
+    const missionId = typeof mission.id === 'string' ? mission.id : ''
+    /** @type {Record<string, any>} */
+    const observed = {}
+    observed.location = await readWorktreeLocation(tower, /** @type {string} */ (mission.sandbox))
+    if (aborted(signal)) return cancelledPlan()
+    observed.liveness = normalizeSandboxLiveness(state, missionId, livenessObservation, { now, quietAfterMs })
+    observedSandboxes[missionId] = observed
+  }
+  if (aborted(signal)) return cancelledPlan()
+  const plan = buildCleanupPlan({
     state,
     settings,
     root,
     canonicalRoot,
     reservedKeys,
-    observations: { registered, missions: observedMissions },
+    observations: { registered, missions: observedMissions, sandboxes: observedSandboxes },
   })
   return {
     plan,
@@ -493,13 +601,14 @@ export async function gatherCleanupPlan(facts) {
     reservedKeys,
     registered,
     observations: observedMissions,
+    sandboxes: observedSandboxes,
     cancelled: false,
   }
 }
 
 /**
- * Gather fresh read-only facts and return only the pure #407 plan.
- * @param {{ tower: any, state: any, settings: any, root: string, signal: any, options: any, vcs: any, registeredInput: any }} facts
+ * Gather fresh read-only facts and return only the pure #407/#409 plan.
+ * @param {{ tower: any, state: any, settings: any, root: string, signal: any, options: any, vcs: any, registeredInput: any, observeLiveness?: any, now?: () => number }} facts
  */
 export async function collectCleanupPlan(facts) {
   return (await gatherCleanupPlan(facts)).plan

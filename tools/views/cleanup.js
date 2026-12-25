@@ -1,26 +1,28 @@
 // tower_inspect view: cleanup — read-only configuration, residual inventory
-// baseline (#406) and the pure merged main-worktree A/B preview plan (#407,
-// parent spec #403).
+// baseline (#406), the pure merged main-worktree A/B plus finished-survey
+// sandbox C preview plan (#407/#409, parent spec #403), and the bounded actual
+// cleanup activity window (#408/#409).
 //
-// This slice is deliberately observation-only. It reports the five effective
-// `worktrees.autoCleanup` booleans, state-derived counts of still-recorded
-// main worktrees, sandboxes and roster review checkouts grouped by mission
-// status, category-E advisory rows for Git-registered worktrees inside the
-// effective worktree root that current state neither records nor reserves, and
-// a per-item read-only worktree plan with aggregates produced by the pure
-// `domain/integration/cleanup-plan.js` rules from fresh normalized facts.
+// This view is deliberately observation-only. It reports the five effective
+// `worktrees.autoCleanup` booleans, state-derived counts of still-recorded main
+// worktrees, sandboxes and roster review checkouts grouped by mission status,
+// category-E advisory rows for unrecorded Git-registered worktrees inside the
+// effective worktree root, and a per-item read-only plan with aggregates
+// produced by the pure `domain/integration/cleanup-plan.js` rules from fresh
+// normalized facts (including a read-only liveness observation capability for
+// C finished surveys).
 //
 // It never runs a cleaner, arm a timer, acquire a lock, write state/activity,
 // delete or modify files/Git, or append cleanup activity. Inventory, the E
-// advisory and the plan's non-merged/status inventory stay independent of the
-// enabled/category switches; effective `enabled:false` only replaces an
-// otherwise safe worktree action with reason `auto-cleanup-disabled`.
+// advisory and safety reasons stay independent of the switches; effective
+// `enabled:false` or `includeSandboxes:false` only replaces an otherwise safe
+// action with `auto-cleanup-disabled` or `category-disabled`.
 //
-// #408 keeps the view read-only while the Host now runs the automatic runtime
+// #408 keeps the view read-only while the Host runs the automatic runtime
 // elsewhere: this view reports the bounded tail of actual `cleanup` activity
-// rows appended by that runtime, with explicit window truncation and aggregates.
-// Reading the tail is the only addition; it never arms a timer, acquires a lock
-// or invokes the cleaner.
+// rows appended by that runtime, with explicit window truncation and per-outcome
+// / per-category aggregates. Reading the tail is observation only; it never
+// arms a timer, acquires a lock or invokes the cleaner.
 import path from 'node:path'
 import { MISSION_STATUSES } from '../../domain/vocabulary.js'
 import { CLEANUP_PLAN_REASONS } from '../../domain/integration/cleanup-plan.js'
@@ -251,9 +253,10 @@ async function readCleanupActivity(tower) {
  * explicit unavailable reasons. Nothing is deleted or written.
  * @param {any} args normalized tool arguments
  * @param {{ signal?: { aborted?: boolean } } | undefined} exec tool execution context
- * @param {{ openTower: (root: string | undefined) => Promise<any> }} deps
+ * @param {{ openTower: (root: string | undefined) => Promise<any>, observeLiveness?: any, observeActivity?: any }} deps
+ * @param {any} [ctx] Cordis context used only for the read-only liveness catalog observation
  */
-export async function runCleanupView(args, exec, deps) {
+export async function runCleanupView(args, exec, deps, ctx = null) {
   const tower = await deps.openTower(resolvedRepoRoot(args))
   const state = await tower.load()
   const settings = cleanupSettings(tower.config)
@@ -267,9 +270,26 @@ export async function runCleanupView(args, exec, deps) {
   /** @type {{ signal?: any, timeoutMs?: number }} */
   const options = { signal: signal ?? undefined }
   if (Number.isFinite(tower.config?.git?.timeoutMs)) options.timeoutMs = tower.config.git.timeoutMs
+  /** @type {((tower: any, request: { missions: string[], signal?: any }) => Promise<any>) | null} */
+  const observeLiveness = typeof deps.observeLiveness === 'function'
+    ? deps.observeLiveness
+    : typeof deps.observeActivity === 'function' && ctx
+      ? (towerArg, request) => deps.observeActivity(ctx, towerArg, { missions: request.missions, signal: request.signal, tool: 'tower_inspect' })
+      : null
   /** @param {any} advisory @param {any} registeredInput */
   const finish = async (advisory, registeredInput) => {
-    const plan = await collectCleanupPlan({ tower, state, settings, root, signal, options, vcs, registeredInput })
+    const plan = await collectCleanupPlan({
+      tower,
+      state,
+      settings,
+      root,
+      signal,
+      options,
+      vcs,
+      registeredInput,
+      observeLiveness,
+      now: () => Date.now(),
+    })
     return { settings, inventory, advisory, plan, activity }
   }
   if (aborted(signal)) {

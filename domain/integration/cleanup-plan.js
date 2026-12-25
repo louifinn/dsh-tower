@@ -1,30 +1,36 @@
-// #407: pure read-only safety plan for recorded merged main worktrees
-// (parent spec #403, slice A/B). This module reads no filesystem, Git, state
-// file, lock, clock or environment: the cleanup view gathers fresh read-only
-// facts and normalizes them, then calls `buildWorktreeCleanupPlan`. The same
-// pure rules are intended for the future automatic executor (#408), which will
-// still re-read state and Git facts under the appropriate locks before any
-// mutation.
-//
-// Nothing here deletes, writes state/activity, creates timers, reserves
-// ownership, or flips a mission's status. Decisions are a preview today.
+// #407/#409: pure read-only safety plan for recorded merged main worktrees
+// (A/B) and finished surveys' disposable detached sandboxes (C, #409). It reads
+// no filesystem, Git, state file, lock, clock or environment: facts are gathered
+// and normalized by the read-only view and the automatic runtime, which still
+// re-reads them under the Git operation right before any mutation. Nothing here
+// deletes, writes state/activity, creates timers or reserves ownership.
 // @ts-check
 import path from 'node:path'
 import { LANDING_ORIGINS, isFullSha } from '../forge/model.js'
+import { shapeFor } from '../shapes/index.js'
 
-/** Machine category for every decision in this A/B worktree slice. */
+/** Machine category for an A/B merged worktree decision. */
 export const CLEANUP_PLAN_CATEGORY = 'worktree'
-/** Decision action domain: remove a proven live worktree, reconcile a proven vanished record, or keep. */
+/** Machine category for a C finished-survey sandbox decision (#409). */
+export const CLEANUP_PLAN_SANDBOX_CATEGORY = 'sandbox'
+/** Every decision category produced by the combined read-only plan. */
+export const CLEANUP_PLAN_CATEGORIES = Object.freeze([CLEANUP_PLAN_CATEGORY, CLEANUP_PLAN_SANDBOX_CATEGORY])
+/** Top-level scope marker for the combined read-only plan (#407/#409). */
+export const CLEANUP_PLAN_SCOPE = 'cleanup'
+/** Decision action domain: remove a proven live worktree/sandbox, reconcile a proven vanished record, or keep. */
 export const CLEANUP_PLAN_ACTIONS = Object.freeze(['remove', 'reconcile', 'keep'])
 /** Advisory vocabulary. Advisories never make an item executable. */
 export const CLEANUP_PLAN_ADVISORIES = Object.freeze({ landedUnrecorded: 'landed-unrecorded' })
 /** @type {readonly string[]} */
 export const CLEANUP_PLAN_ADVISORY_VALUES = Object.freeze(Object.values(CLEANUP_PLAN_ADVISORIES))
 /**
- * Stable machine reasons for #407 (A/B merged main worktrees only). `eligible`
- * accompanies the executable preview actions `remove` (live A) and `reconcile`
- * (missing B); `auto-cleanup-disabled` only replaces an otherwise eligible
- * action when effective `enabled` is false. Every other reason is a keep.
+ * Stable machine reasons for #407/#409 (A/B merged main worktrees and C
+ * finished-survey sandboxes). `eligible` accompanies the executable preview
+ * actions `remove`/`reconcile`; `auto-cleanup-disabled` only replaces an
+ * otherwise eligible action when effective `enabled` is false, and
+ * `category-disabled` only replaces an otherwise eligible C action when
+ * `includeSandboxes` is false. Every other reason is a keep and safety failures
+ * always keep their honest reason even when a switch is off.
  */
 export const CLEANUP_PLAN_REASONS = Object.freeze({
   eligible: 'eligible',
@@ -36,6 +42,10 @@ export const CLEANUP_PLAN_REASONS = Object.freeze({
   pathOutsideRoot: 'path-outside-root',
   ownershipUnclear: 'ownership-unclear',
   autoCleanupDisabled: 'auto-cleanup-disabled',
+  categoryDisabled: 'category-disabled',
+  surveyNotFinished: 'survey-not-finished',
+  liveOwner: 'live-owner',
+  livenessUnavailable: 'liveness-unavailable',
   rootUnavailable: 'root-unavailable',
   directoryUnavailable: 'directory-unavailable',
   cleanlinessUnavailable: 'cleanliness-unavailable',
@@ -153,6 +163,83 @@ function worktreePlacementReason(mission, index, claims, reservedKeys, root, can
   if (reservedKeys.has(recordedKey)) return CLEANUP_PLAN_REASONS.ownershipUnclear
   if (!canonicalRoot || root.length === 0) return CLEANUP_PLAN_REASONS.rootUnavailable
   return null
+}
+
+/**
+ * #409: state-derived ownership/placement check for one recorded survey sandbox
+ * (absolute non-empty path, no other claim or reservation, canonical root).
+ * @param {any} mission @param {number} index
+ * @param {Array<{ owner: string, kind: string, key: string }>} claims
+ * @param {Set<string>} reservedKeys @param {string} root @param {string | null} canonicalRoot
+ * @returns {string | null}
+ */
+function sandboxPlacementReason(mission, index, claims, reservedKeys, root, canonicalRoot) {
+  const sandbox = mission?.sandbox
+  if (typeof sandbox !== 'string' || sandbox.length === 0 || !path.isAbsolute(sandbox)) return CLEANUP_PLAN_REASONS.ownershipUnclear
+  const recordedKey = pathKey(sandbox)
+  const ownOwner = `sandbox:${index}`
+  if (claims.some((claim) => claim.key === recordedKey && claim.owner !== ownOwner)) {
+    return CLEANUP_PLAN_REASONS.ownershipUnclear
+  }
+  if (reservedKeys.has(recordedKey)) return CLEANUP_PLAN_REASONS.ownershipUnclear
+  if (!canonicalRoot || root.length === 0) return CLEANUP_PLAN_REASONS.rootUnavailable
+  return null
+}
+
+/** @param {any} mission @returns {boolean} */
+function isSurveyShape(mission) {
+  if (!isObject(mission)) return false
+  try {
+    return shapeFor(mission.kind).fields.sandbox === true
+  } catch {
+    return false
+  }
+}
+
+/** Still-recorded survey sandbox candidate (malformed non-string still yields a kept row). @param {any} mission @returns {boolean} */
+function isRecordedSandbox(mission) {
+  if (!isSurveyShape(mission) || mission.sandboxRemovedAt) return false
+  return mission.sandbox !== undefined && mission.sandbox !== null && mission.sandbox !== ''
+}
+
+/**
+ * #409: pure state-side ownership recheck inside the runtime's state-write lock
+ * after a survey sandbox was removed or found absent. The fresh mission must
+ * still be a terminal survey recording the same owned, unreserved sandbox path
+ * with no removal stamp. Reads no filesystem/Git and writes nothing.
+ * @param {{ state?: any, missionId?: string, expectedPath?: string | null, targetKey?: string | null, root?: string, canonicalRoot?: string | null, reservedKeys?: string[] }} input
+ * @returns {{ ok: true, index: number, mission: any } | { ok: false, reason: string }}
+ */
+export function cleanupSandboxRecordOwnership(input = {}) {
+  const state = isObject(input.state) ? input.state : {}
+  const root = typeof input.root === 'string' ? input.root : ''
+  const canonicalRoot = typeof input.canonicalRoot === 'string' && input.canonicalRoot.length > 0 ? input.canonicalRoot : null
+  const reservedKeys = new Set((Array.isArray(input.reservedKeys) ? input.reservedKeys : []).map((key) => String(key)))
+  const missionId = typeof input.missionId === 'string' ? input.missionId : ''
+  const missions = Array.isArray(state.missions) ? state.missions : []
+  const claims = stateClaims(state)
+  const index = missions.findIndex(
+    (mission) => isObject(mission) && mission.id === missionId && isSurveyShape(mission) && isRecordedSandbox(mission),
+  )
+  if (index < 0) return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
+  const mission = missions[index]
+  if (mission.status !== 'completed' && mission.status !== 'abandoned') {
+    return { ok: false, reason: CLEANUP_PLAN_REASONS.surveyNotFinished }
+  }
+  const placement = sandboxPlacementReason(mission, index, claims, reservedKeys, root, canonicalRoot)
+  if (placement) return { ok: false, reason: placement }
+  if (typeof input.expectedPath === 'string' && pathKey(input.expectedPath) !== pathKey(mission.sandbox)) {
+    return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
+  }
+  const targetKey = typeof input.targetKey === 'string' && input.targetKey.length > 0 ? input.targetKey : null
+  if (targetKey !== null) {
+    if (reservedKeys.has(targetKey)) return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
+    const ownOwner = `sandbox:${index}`
+    if (claims.some((claim) => claim.key === targetKey && claim.owner !== ownOwner)) {
+      return { ok: false, reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
+    }
+  }
+  return { ok: true, index, mission }
 }
 
 /**
@@ -303,38 +390,37 @@ export function expectedCleanupMergeTip(mission, observation) {
  *
  * Input:
  * - `state`: committed Tower state snapshot (read only).
- * - `settings`: effective `worktrees.autoCleanup` object (`enabled` authoritative).
+ * - `settings`: effective `worktrees.autoCleanup` object (`enabled`, `includeSandboxes` authoritative).
  * - `root`: resolved effective worktree root (lexical record domain).
  * - `canonicalRoot`: canonical realpath of the effective root, or null when it
- *   could not be proven; merged candidates are kept `root-unavailable` then.
- * - `reservedKeys`: normalized path keys reserved for in-flight provisions,
- *   computed by the existing `reservedCheckoutPaths` helper in the view.
+ *   could not be proven; candidates are kept `root-unavailable` then.
+ * - `reservedKeys`: normalized path keys reserved for in-flight provisions.
  * - `observations`:
  *   - `cancelled: true` means evidence collection was aborted; every row keeps
  *     `cancelled` and no advisory is attached.
  *   - `registered: { available, reason, entries: [{ path, canonicalPath?,
  *     branch?, head? }] }` is the single fresh `git worktree list` observation.
  *   - `missions: { [missionId]: { location, clean?, head?, mergeParents?,
- *     baselineAncestor?, landed? } }` holds fresh read-only facts per recorded
- *     live worktree. `location` is `{ state:'directory', canonicalPath }`,
- *     `{ state:'missing', expectedCanonicalPath }` (proven ENOENT with the
- *     nearest existing ancestor canonicalized), `{ state:'symlink' }`,
- *     `{ state:'other' }` or `{ state:'unavailable' }`. `clean` is `{ state:
- *     'clean'|'dirty'|'unavailable', reason? }`; `head` is a full 40-hex sha or
- *     null; `mergeParents` are the recorded merge commit's parents or null;
- *     `baselineAncestor` says the recorded baseline is an ancestor of (or equal
- *     to) the first parent; `landed` is the read-only landing advisory fact.
+ *     baselineAncestor?, landed? } }` holds fresh A/B worktree facts.
+ *   - `sandboxes: { [missionId]: { location, liveness? } }` holds fresh C facts.
+ *     `location` is `{ state:'directory', canonicalPath }`,
+ *     `{ state:'missing', expectedCanonicalPath }`, `{ state:'symlink' }`,
+ *     `{ state:'other' }` or `{ state:'unavailable' }`. `liveness` normalizes
+ *     existing liveness rules to `{ state:'gone'|'live'|'quiet'|'unavailable' }`.
+ *     A/B `clean` is `{ state:'clean'|'dirty'|'unavailable', reason? }`; `head`
+ *     is a full 40-hex sha or null; `mergeParents`/`baselineAncestor` prove a
+ *     local merge; `landed` is the read-only landing advisory fact.
  *
- * Returns `{ category:'worktree', readOnly:true, decisions, aggregates }`
- * where each decision is `{ category, missionId, path, action, reason,
- * advisories }`, ordered like state missions, one row per recorded live
- * worktree (`worktree` truthy and no `worktreeRemovedAt`). `aggregates` carries
- * `total`, `byCategory`, `byAction`, `byReason` (all stable reasons
- * zero-initialized) and `byAdvisory`; advisories never affect action/reason.
- * No input is mutated and nothing is deleted or written.
+ * Returns `{ category:'cleanup', readOnly:true, decisions, aggregates }` where
+ * each decision is `{ category, missionId, path, action, reason, advisories }`,
+ * ordered like state missions: one `worktree` row per live worktree record, and
+ * one `sandbox` row per recorded survey sandbox. `aggregates` carries `total`,
+ * `byCategory` (zero-initialized for both categories), `byAction`, `byReason`
+ * (all stable reasons zero-initialized) and `byAdvisory`; advisories never
+ * affect action/reason. No input is mutated and nothing is deleted or written.
  * @param {any} input
  */
-export function buildWorktreeCleanupPlan(input = {}) {
+export function buildCleanupPlan(input = {}) {
   const state = isObject(input?.state) ? input.state : {}
   const settings = isObject(input?.settings) ? input.settings : {}
   const root = typeof input?.root === 'string' ? input.root : ''
@@ -342,6 +428,7 @@ export function buildWorktreeCleanupPlan(input = {}) {
   const reservedKeys = new Set((Array.isArray(input?.reservedKeys) ? input.reservedKeys : []).map((key) => String(key)))
   const observations = isObject(input?.observations) ? input.observations : {}
   const byId = isObject(observations.missions) ? observations.missions : {}
+  const sandboxById = isObject(observations.sandboxes) ? observations.sandboxes : {}
   const registered = observations.registered
   const cancelled = observations.cancelled === true
   const missions = Array.isArray(state.missions) ? state.missions : []
@@ -364,11 +451,101 @@ export function buildWorktreeCleanupPlan(input = {}) {
       liveTargetKeys.set(index, pathKey(location.expectedCanonicalPath))
     }
   }
+  // #409: canonical target keys for recorded survey sandboxes whose fresh
+  // location is known. A duplicate real target marks both sandbox records and
+  // any colliding live worktree record ownership-unclear.
+  /** @type {Map<number, string>} */
+  const sandboxTargetKeys = new Map()
+  for (let index = 0; index < missions.length; index += 1) {
+    const mission = missions[index]
+    if (!isRecordedSandbox(mission)) continue
+    const id = typeof mission.id === 'string' ? mission.id : ''
+    const observation = isObject(sandboxById[id]) ? sandboxById[id] : null
+    const location = isObject(observation?.location) ? observation.location : null
+    if (!location) continue
+    if (location.state === 'directory' && typeof location.canonicalPath === 'string' && path.isAbsolute(location.canonicalPath)) {
+      sandboxTargetKeys.set(index, pathKey(location.canonicalPath))
+    } else if (location.state === 'missing' && typeof location.expectedCanonicalPath === 'string' && path.isAbsolute(location.expectedCanonicalPath)) {
+      sandboxTargetKeys.set(index, pathKey(location.expectedCanonicalPath))
+    }
+  }
 
   const decisions = []
   for (let index = 0; index < missions.length; index += 1) {
     const mission = missions[index]
     if (!isObject(mission)) continue
+    if (isRecordedSandbox(mission)) {
+      // #409 category C: only finished (completed/abandoned) surveys still
+      // recording a sandbox with no live owner enter remove/reconcile.
+      const sandboxId = typeof mission.id === 'string' ? mission.id : ''
+      const sandboxOutputPath = decisionPath({ path: mission.sandbox })
+      const sandboxObservation = isObject(sandboxById[sandboxId]) ? sandboxById[sandboxId] : null
+      /** @param {string} action @param {string} reason */
+      const decideSandbox = (action, reason) => ({ category: CLEANUP_PLAN_SANDBOX_CATEGORY, missionId: sandboxId, path: sandboxOutputPath, action, reason, advisories: [] })
+      /** @param {string} reason */
+      const keepSandbox = (reason) => decideSandbox(KEEP, reason)
+      if (cancelled) { decisions.push(keepSandbox(CLEANUP_PLAN_REASONS.cancelled)); continue }
+      if (mission.status !== 'completed' && mission.status !== 'abandoned') {
+        decisions.push(keepSandbox(CLEANUP_PLAN_REASONS.surveyNotFinished)); continue
+      }
+      const sandboxPlacement = sandboxPlacementReason(mission, index, claims, reservedKeys, root, canonicalRoot)
+      if (sandboxPlacement) { decisions.push(keepSandbox(sandboxPlacement)); continue }
+      const sandboxLocation = isObject(sandboxObservation?.location) ? sandboxObservation.location : null
+      if (!sandboxLocation || typeof sandboxLocation.state !== 'string' || sandboxLocation.state === 'unavailable') {
+        decisions.push(keepSandbox(CLEANUP_PLAN_REASONS.directoryUnavailable)); continue
+      }
+      if (sandboxLocation.state === 'symlink' || sandboxLocation.state === 'other') {
+        decisions.push(keepSandbox(CLEANUP_PLAN_REASONS.ownershipUnclear)); continue
+      }
+      if (sandboxLocation.state !== 'directory' && sandboxLocation.state !== 'missing') {
+        decisions.push(keepSandbox(CLEANUP_PLAN_REASONS.directoryUnavailable)); continue
+      }
+      let sandboxTargetKey = null
+      if (sandboxLocation.state === 'directory') {
+        const canonicalTarget = typeof sandboxLocation.canonicalPath === 'string' && path.isAbsolute(sandboxLocation.canonicalPath) ? sandboxLocation.canonicalPath : null
+        if (!canonicalTarget) { decisions.push(keepSandbox(CLEANUP_PLAN_REASONS.directoryUnavailable)); continue }
+        if (!isStrictlyInside(canonicalRoot, canonicalTarget)) { decisions.push(keepSandbox(CLEANUP_PLAN_REASONS.pathOutsideRoot)); continue }
+        sandboxTargetKey = pathKey(canonicalTarget)
+      } else {
+        const expectedCanonical = typeof sandboxLocation.expectedCanonicalPath === 'string' && path.isAbsolute(sandboxLocation.expectedCanonicalPath) ? sandboxLocation.expectedCanonicalPath : null
+        if (!expectedCanonical) { decisions.push(keepSandbox(CLEANUP_PLAN_REASONS.directoryUnavailable)); continue }
+        if (!isStrictlyInside(canonicalRoot, expectedCanonical)) { decisions.push(keepSandbox(CLEANUP_PLAN_REASONS.pathOutsideRoot)); continue }
+        sandboxTargetKey = pathKey(expectedCanonical)
+      }
+      const ownSandboxOwner = `sandbox:${index}`
+      let sandboxTargetConflict = reservedKeys.has(sandboxTargetKey) ||
+        claims.some((claim) => claim.key === sandboxTargetKey && claim.owner !== ownSandboxOwner)
+      for (const [, otherKey] of liveTargetKeys) if (otherKey === sandboxTargetKey) sandboxTargetConflict = true
+      for (const [otherIndex, otherKey] of sandboxTargetKeys) if (otherIndex !== index && otherKey === sandboxTargetKey) sandboxTargetConflict = true
+      if (sandboxTargetConflict) { decisions.push(keepSandbox(CLEANUP_PLAN_REASONS.ownershipUnclear)); continue }
+      const sandboxLiveness = isObject(sandboxObservation?.liveness) ? sandboxObservation.liveness : null
+      const sandboxLivenessState = typeof sandboxLiveness?.state === 'string' ? sandboxLiveness.state : null
+      if (sandboxLivenessState !== 'gone') {
+        const live = sandboxLivenessState === 'live' || sandboxLivenessState === 'quiet'
+        decisions.push(keepSandbox(live ? CLEANUP_PLAN_REASONS.liveOwner : CLEANUP_PLAN_REASONS.livenessUnavailable)); continue
+      }
+      /** @param {'remove' | 'reconcile'} action */
+      const sandboxEligible = (action) => {
+        if (settings.enabled === false) return keepSandbox(CLEANUP_PLAN_REASONS.autoCleanupDisabled)
+        if (settings.includeSandboxes === false) return keepSandbox(CLEANUP_PLAN_REASONS.categoryDisabled)
+        return decideSandbox(action, ELIGIBLE)
+      }
+      if (sandboxLocation.state === 'missing') {
+        // Proven absent directory: no per-record registration or physical
+        // removal is needed; an unavailable Git catalog still keeps it.
+        if (!isObject(registered) || registered.available !== true) { decisions.push(keepSandbox(registrationUnavailableReason(registered))); continue }
+        decisions.push(sandboxEligible(RECONCILE)); continue
+      }
+      if (!isObject(registered) || registered.available !== true) { decisions.push(keepSandbox(registrationUnavailableReason(registered))); continue }
+      const sandboxEntries = Array.isArray(registered.entries) ? registered.entries : []
+      const sandboxMatches = sandboxEntries.filter((entry) => { const key = entryLocationKey(entry); return key !== null && key === sandboxTargetKey })
+      if (sandboxMatches.length === 0) { decisions.push(keepSandbox(CLEANUP_PLAN_REASONS.notRegistered)); continue }
+      if (sandboxMatches.length > 1) { decisions.push(keepSandbox(CLEANUP_PLAN_REASONS.ownershipUnclear)); continue }
+      decisions.push(sandboxEligible(REMOVE)); continue
+    }
+    // A survey shape mission never enters merged A/B authorization, even with
+    // malformed state or an already-stamped/missing sandbox record.
+    if (isSurveyShape(mission)) continue
     const worktree = mission.worktree
     if (!worktree || mission.worktreeRemovedAt) continue
     const missionId = typeof mission.id === 'string' ? mission.id : ''
@@ -570,11 +747,13 @@ export function buildWorktreeCleanupPlan(input = {}) {
   /** @type {Record<string, number>} */
   const byAdvisory = {}
   for (const advisory of CLEANUP_PLAN_ADVISORY_VALUES) byAdvisory[advisory] = 0
-  const byCategory = { [CLEANUP_PLAN_CATEGORY]: 0 }
+  /** @type {Record<string, number>} */
+  const byCategory = {}
+  for (const category of CLEANUP_PLAN_CATEGORIES) byCategory[category] = 0
   for (const decision of decisions) {
     byAction[decision.action] += 1
     byReason[decision.reason] += 1
-    byCategory[CLEANUP_PLAN_CATEGORY] += 1
+    byCategory[decision.category] += 1
     for (const advisory of decision.advisories) byAdvisory[advisory] += 1
   }
   const aggregates = {
@@ -585,9 +764,15 @@ export function buildWorktreeCleanupPlan(input = {}) {
     byAdvisory,
   }
   return {
-    category: CLEANUP_PLAN_CATEGORY,
+    category: CLEANUP_PLAN_SCOPE,
     readOnly: true,
     decisions,
     aggregates,
   }
 }
+
+/**
+ * Historical export name retained for callers of #407's worktree slice. It is
+ * the same combined pure builder now also producing #409 category C rows.
+ */
+export const buildWorktreeCleanupPlan = buildCleanupPlan
