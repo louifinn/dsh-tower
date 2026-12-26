@@ -632,8 +632,9 @@ test('committed baseline is in the #347 baseline format and matches the document
   assert.equal(parsed.measurement.repetitions, 15)
   assert.equal(parsed.measurement.warmup, 2)
   assert.deepEqual(parsed.measurement.fixtures, ['small', 'medium', 'large', 'many-worktree', 'large-diff', 'injected-slow-disk'])
-  // M323 facade baseline: 13 real tower_script rows per fixture x 6 fixtures = 78 committed rows.
-  assert.equal(parsed.rows.length, 78)
+  // #406/R446 facade baseline: 14 real tower_script rows per fixture (including repo.cleanup) x 6 fixtures = 84 committed rows.
+  assert.equal(parsed.rows.length, 84)
+  assert.equal(parsed.rows.filter((row) => row.view === 'cleanup').length, 6, 'one measured cleanup read row per fixture')
   assert.ok(parsed.rows.every((row) => row.tool === 'tower_script'), 'committed rows measure the live facade, not removed tools')
   const worst = Math.max(...parsed.rows.map((row) => row.stats.p99))
   assert.ok(worst > 0)
@@ -661,12 +662,12 @@ test('CLI: committed baseline round-trip passes; a breach fails with numbers; wa
   fs.writeFileSync(passPath, JSON.stringify(report))
   const pass = runGate(['--report', passPath, '--baseline', baselinePath])
   assert.equal(pass.status, 0, pass.stderr)
-  assert.match(pass.stdout, /^perf gate: PASS — 78 rows checked/m)
+  assert.match(pass.stdout, /^perf gate: PASS — 84 rows checked/m)
   const jsonPass = runGate(['--report', passPath, '--baseline', baselinePath, '--json'])
   assert.equal(jsonPass.status, 0, jsonPass.stderr)
   const parsedPass = JSON.parse(jsonPass.stdout)
   assert.equal(parsedPass.ok, true)
-  assert.equal(parsedPass.rowsChecked, 78)
+  assert.equal(parsedPass.rowsChecked, 84)
 
   // Breach the first row in both classes: measured 60000 ms against the
   // committed baseline p99, ceiling default 30000 and tolerance default 200%.
@@ -822,7 +823,7 @@ test('recording the latest report writes the standard per-state-directory file',
   assert.equal(target, path.join(stateDir, 'perf-latest.json'))
   const written = JSON.parse(fs.readFileSync(target, 'utf8'))
   assert.equal(written.schema, REPORT_SCHEMA)
-  assert.equal(written.rows.length, 78)
+  assert.equal(written.rows.length, 84)
   fs.writeFileSync(reportPath, '{"schema":"other","version":1}')
   assert.throws(() => recordLatestReport(reportPath, { stateDir }), /refusing to record/)
 })

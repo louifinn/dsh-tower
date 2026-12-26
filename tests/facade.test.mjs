@@ -112,10 +112,10 @@ test('surface: only tower_script + direct tower_mode/optional tower_reload regis
 test('ACL matrix: one source for enforcement, role bindings and generated docs', async () => {
   assert.deepEqual([...FACADE_DEFAULT_ASYNC_METHODS].sort(), ['mission.complete', 'mission.merge', 'test.run', 'verify.run'])
   assert.deepEqual([...FACADE_HUMAN_GATE_METHODS].sort(), ['mission.accept', 'mission.revisePlan', 'repo.init', 'rule.set'])
-  assert.equal(FACADE_METHOD_NAMES.length, 64)
-  assert.equal(new Set(FACADE_METHOD_NAMES).size, 64)
+  assert.equal(FACADE_METHOD_NAMES.length, 65)
+  assert.equal(new Set(FACADE_METHOD_NAMES).size, 65)
   // Operational reads are available to all five roles.
-  for (const method of ['repo.status', 'repo.gate', 'repo.doctor', 'mission.list', 'mission.get', 'mission.diff', 'mission.preflight', 'mission.findings', 'agent.roster', 'agent.get', 'agent.transcript', 'inbox.list', 'finding.list']) {
+  for (const method of ['repo.status', 'repo.gate', 'repo.doctor', 'repo.cleanup', 'mission.list', 'mission.get', 'mission.diff', 'mission.preflight', 'mission.findings', 'agent.roster', 'agent.get', 'agent.transcript', 'inbox.list', 'finding.list']) {
     assert.deepEqual([...FACADE_ACL[method].roles].sort(), [...FACADE_ROLES].sort(), method)
   }
   // Tower-only status/admins per ADR lines 127-144.
@@ -575,6 +575,8 @@ test('roles and ownership: worker/reviewer/survey resolve to their ACL proxies; 
     // Worker keys: own-mission methods present, tower-only plan/spawn/merge/rule absent.
     const workerKeys = await script(tools, `const out = {}; for (const ns of Object.keys(tower)) out[ns] = Object.keys(tower[ns]); return JSON.stringify(out)`, execFor(worker1))
     assert.equal(workerKeys.ok, true)
+    // #406: the read-only cleanup baseline is reachable by workers as repo.cleanup.
+    assert.match(workerKeys.output, /"repo":\["status","gate","doctor","cleanup"\]/)
     assert.match(workerKeys.output, /"mission":\["list","get","update","complete","diff","preflight","findings","requestWiden","planDag","schedulerStatus"\]/)
     assert.match(workerKeys.output, /"rule":\[\]/)
     // Worker cannot call a tower-only method: whole-script not-authorized, handler never runs.
@@ -598,6 +600,7 @@ test('roles and ownership: worker/reviewer/survey resolve to their ACL proxies; 
     assert.equal(towerRecord.ok, true)
     // Reviewer keys: review.submit + verify + finding writes + send + inbox.ack, no mission.update/complete/plan.
     const reviewerKeys = await script(tools, `const out = {}; for (const ns of Object.keys(tower)) out[ns] = Object.keys(tower[ns]); return JSON.stringify(out)`, execFor(reviewer1))
+    assert.match(reviewerKeys.output, /"repo":\["status","gate","doctor","cleanup"\]/)
     assert.match(reviewerKeys.output, /"review":\["submit"\]/)
     assert.match(reviewerKeys.output, /"verify":\["run","record"\]/)
     assert.match(reviewerKeys.output, /"mission":\["list","get","diff","preflight","findings","planDag","schedulerStatus"\]/)

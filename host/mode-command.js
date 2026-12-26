@@ -6,6 +6,7 @@
 // mode state is loaded.
 import { currentHmrBridge } from './capability-registry.js'
 import { performTakeover } from './ownership.js'
+import { runtimeState } from './tool-runtime.js'
 import { assertRuntimePreconditions } from './presets.js'
 import { runTasksCommand } from './tasks-command.js'
 import {
@@ -90,7 +91,13 @@ export function registerTowerCommand(ctx, { config, allowAgentControl }) {
             // #274: takeover obeys the same cwd-only repository identity rule.
             await assertModeEntryIdentity(agent, { boundCommonDir: modeState.get(key)?.lock?.commonDir ?? null })
             const tower = await openTowerFor(agent)
+            // R451/F340-3 (#408): passive attach installs the cleanup commit
+            // hook for the durable takeover write without arming reads/refusals.
+            try { runtimeState.cleanupRuntime?.attachPassive?.(tower) } catch { /* scheduling is advisory */ }
             const result = await performTakeover(tower, { caller: key, reason: parsed.reason })
+            if (result.transferred === true) {
+              try { runtimeState.cleanupRuntime?.armInitial?.(tower) } catch { /* scheduling is advisory */ }
+            }
             if (result.alreadyOwner) {
               return { kind: 'success', text: 'This session already owns this repository; no transfer was needed.' }
             }

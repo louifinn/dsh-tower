@@ -103,7 +103,7 @@ function gateRoot(transforms = {}) {
   return dir
 }
 
-test('the shipped component surface passes every rule and classifies all 70 keys', async () => {
+test('the shipped component surface passes every rule and classifies all 83 keys', async () => {
   const report = await checkComponents(root)
   assert.deepEqual(report.findings.filter((entry) => entry.level === 'error'), [])
   assert.equal(report.surface.keys.length, configSurface().count)
@@ -112,8 +112,18 @@ test('the shipped component surface passes every rule and classifies all 70 keys
   // M325 (#276) adds ui.enabled as key 70 and retires the tower-ui visible row.
   // M326 (#263/#267) adds scheduler.{enabled,autoMerge,fallbackIntervalMs} and plan.autoReview: 74 keys.
   // M327 (#266, ADR 0020) adds forge.{provider,remote} and landing.{default,mergeMethod}: 78 keys.
-  assert.equal(report.surface.keys.length, 78)
-  assert.equal(new Set(report.surface.keys.map((key) => key.name)).size, 78)
+  // #406 (M338) adds the five nested worktrees.autoCleanup booleans as keys 79-83: 83 keys, still 24 sections and 12 visible components.
+  assert.equal(report.surface.keys.length, 83)
+  assert.equal(new Set(report.surface.keys.map((key) => key.name)).size, 83)
+  for (const leaf of ['enabled', 'includeAbandoned', 'includeSandboxes', 'includeReviewCheckouts', 'includeLeftovers']) {
+    const entry = report.surface.keys.find((key) => key.name === `worktrees.autoCleanup.${leaf}`)
+    assert.ok(entry, `worktrees.autoCleanup.${leaf} is classified`)
+    assert.equal(entry.class, 'optional-config')
+    assert.equal(report.live.keyTypes[entry.name], 'boolean')
+    assert.equal(entry.exemption.issue, '#406')
+    assert.match(entry.exemption.reason, /Tuning-only/i)
+  }
+  assert.equal(report.surface.keys.some((key) => key.name === 'worktrees.autoCleanup'), false, 'the nested object is not one opaque key')
   assert.ok(report.surface.keys.some((key) => key.name === 'ui.enabled' && key.class === 'optional-config'))
   const uiKey = report.surface.keys.find((key) => key.name === 'ui.enabled')
   assert.match(uiKey.exemption.reason, /Tuning-only presentation preference/)
@@ -183,8 +193,8 @@ test('the review-policy decision is dated and count-consistent (#M42)', () => {
   // baseline: the historical reclassification moved no key and no component,
   // later tuned additions (#348 perf keys, #276 ui.enabled) are counted in both,
   // and the #276 retirement removes the tower-ui row (13 -> 12 visible).
-  assert.equal(surface.keys.length, 78)
-  assert.equal(baseline.surfaces.configKeys.value, 78)
+  assert.equal(surface.keys.length, 83)
+  assert.equal(baseline.surfaces.configKeys.value, 83)
   assert.equal(realMergedPatch().visible.length, 12)
   assert.equal(baseline.surfaces.components.value, 12)
 })

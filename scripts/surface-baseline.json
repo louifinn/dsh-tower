@@ -10,7 +10,7 @@
   "surfaces": {
     "configKeys": {
       "seed": 64,
-      "value": 78,
+      "value": 83,
       "decisions": [
         {
           "from": 64,
@@ -150,6 +150,13 @@
           "date": "2026-12-21",
           "adr": "docs/adr/0020-tower-owned-forge-and-pr-landing.md",
           "note": "#266 (M327, ADR 0020): Tower-owned forge + first-class PR landing adds exactly four counted config keys in two sections: forge.provider (none|github, default none = branch-only/forge-off-by-default) and forge.remote (default origin) in the new forge section; landing.default (branch|pr, default branch; repo default fills omitted mission landing at plan time) and landing.mergeMethod (merge|squash|rebase, default merge) in the new landing section. Config holds no token or credential key: adapters resolve tokens per call through the Host credential seam or gh CLI auth. Config keys 74 -> 78, sections 22 -> 24; tools stay 3 (landing.status/open/sync/land are tower_script resource methods only), profiles/bytes unchanged, components unchanged. Additive optional mission landings/pr/landingOrigin and root forgeIntent/forgeSeq stay on state schema v5; explicit automatic events tower.mission.pr-opened/pr-merged/pr-stale/pr-closed join the finite catalog; one stable error code forge-unavailable and eight merge blocker classes are catalogued."
+        },
+        {
+          "from": 78,
+          "to": 83,
+          "date": "2026-12-25",
+          "adr": "docs/adr/0005-component-surface.md",
+          "note": "#406 (M338, parent spec #403): cleanup configuration and read-only cleanup baseline adds exactly five counted optional-config boolean keys nested under the existing worktrees section as worktrees.autoCleanup.{enabled,includeAbandoned,includeSandboxes,includeReviewCheckouts,includeLeftovers}. enabled and the three category switches default true, includeAbandoned defaults false; every key is independently layered code < profile < repository with strict per-layer validation. Config keys 78 -> 83, sections stay 24 (the nested object is not a new section), tools stay 3, profiles/profileBytes/build stay unchanged, components stay 12: no new component row, tool, state field or activity type. tower_inspect gains the read-only cleanup view (seventh view on the existing tool) for effective settings, state-derived residual inventory and category-E unrecorded-worktree advisory only; no automatic cleanup runtime, deletion, timer or candidate plan is added in this slice."
         }
       ]
     },

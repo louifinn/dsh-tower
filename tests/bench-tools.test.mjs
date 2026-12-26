@@ -435,8 +435,17 @@ test('coverage: every live facade tool and every tower_script read concern is ac
   assert.ok(BENCH_CASES.some((benchCase) => benchCase.method === 'inbox.list'), 'the pure inbox read is measured through the facade in the ordinary call SLO')
   assert.deepEqual(coverage.inspectViews.registered, [...INSPECT_VIEWS].sort())
   assert.deepEqual(coverage.inspectViews.measured, [...INSPECT_VIEWS].sort())
-  assert.equal(coverage.inspectViews.registered.length, 6)
+  assert.equal(coverage.inspectViews.registered.length, 7)
   assert.deepEqual(coverage.inspectViews.na.map((entry) => entry.view), ['plan'])
+  // #406 adds the seventh registered read concern, cleanup, through the real
+  // repo.cleanup facade method; it is measured like every other registered view.
+  assert.ok(INSPECT_VIEWS.includes('cleanup'))
+  assert.deepEqual([...INSPECT_VIEWS].sort(), ['cleanup', 'diff', 'doctor', 'findings', 'preflight', 'roster', 'status'])
+  assert.ok(
+    BENCH_CASES.some((benchCase) => benchCase.method === 'repo.cleanup' && benchCase.view === 'cleanup' && benchCase.variant === 'default'),
+    'repo.cleanup is a measured facade call-SLO row under the cleanup read concern',
+  )
+  assert.equal(BENCH_CASES.length, 14, '14 measured tower_script rows per fixture: 13 prior rows plus repo.cleanup')
   assert.equal(coverage.na.length, 2)
   assert.ok(coverage.na.every((entry) => entry.reason.trim().length > 0))
   assert.ok(BENCH_CASES.every((benchCase) => benchCase.tool !== 'tower_wait'))

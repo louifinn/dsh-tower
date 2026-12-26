@@ -145,7 +145,7 @@ The automatic-event layer also provides an internal bounded cursor read service
 `event.list({ after?, limit?, type?, missionId? })` (default 20, maximum 100 rows; tower sees all
 retained rows, other roles only rows addressed to them), with service-layer descriptors in
 `domain/facade-contract.js`. It is **not** one of the
-64 model-facing `tower_script` methods in 3.0.0-rc.3 (the facade ACL in `domain/facade/acl.js` is
+65 model-facing `tower_script` methods in this build (the facade ACL in `domain/facade/acl.js` is
 authoritative): automatic events reach the model as durable inbox notices carrying `eventId` and
 `eventType`, read with `inbox.list({ ... })` (pure read) and acknowledged with `inbox.ack({ ... })`.
 Job reads are `job.list({ status?, kind?, missionId?, limit?, offset? })` (default 20, maximum 100;

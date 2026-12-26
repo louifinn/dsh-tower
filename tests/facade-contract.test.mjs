@@ -15,7 +15,7 @@ import { runVmProgram } from '../adapters/ptc-vm.js'
 
 test('ACL metadata: every ADR method exists once with closed access/roles/ownership and every declared input is validated', () => {
   assert.deepEqual(Object.keys(FACADE_ACL), FACADE_METHOD_NAMES)
-  assert.equal(new Set(FACADE_METHOD_NAMES).size, 64)
+  assert.equal(new Set(FACADE_METHOD_NAMES).size, 65)
   assert.deepEqual(FACADE_ACCESS_CLASSES, ['read', 'write', 'action', 'admin'])
   const namespaceSet = new Set(FACADE_NAMESPACES)
   for (const method of FACADE_METHOD_NAMES) {
@@ -51,7 +51,7 @@ test('ACL metadata: every ADR method exists once with closed access/roles/owners
 
 test('ACL enforcement: role visibility, component gating and stable pre-handler errors', () => {
   const allOn = () => true
-  assert.equal(methodsForRole('tower', allOn).length, 64)
+  assert.equal(methodsForRole('tower', allOn).length, 65)
   assert.equal(methodsForRole('unknown', allOn).length, 0)
   assert.equal(methodsForRole(null, allOn).length, 0)
   assert.deepEqual(methodsForRole('survey', allOn), methodsForRole('survey-sandbox', allOn))
@@ -91,7 +91,19 @@ test('ACL enforcement: role visibility, component gating and stable pre-handler 
   const noTests = (id) => id !== 'tower-tests'
   assert.equal(methodsForRole('tower', noTests).includes('test.run'), false)
   assert.equal(methodsForRole('worker', noTests).includes('test.run'), false)
-  assert.equal(methodsForRole('tower', noTests).length, 63)
+  assert.equal(methodsForRole('tower', noTests).length, 64)
+  // #406: repo.cleanup is a pure read for every role through the single ACL matrix.
+  const cleanupRow = FACADE_ACL['repo.cleanup']
+  assert.equal(cleanupRow.access, 'read')
+  assert.equal(cleanupRow.asyncDefault, false)
+  assert.equal(cleanupRow.humanGate, false)
+  assert.equal(cleanupRow.handler, 'repo.cleanup')
+  assert.equal(cleanupRow.resolveAs, 'tower_inspect')
+  assert.deepEqual(cleanupRow.fields, {})
+  assert.deepEqual(FACADE_INPUTS['repo.cleanup'], {})
+  assert.deepEqual(Object.keys(cleanupRow.fields), [])
+  for (const role of FACADE_ROLES) assert.equal(facadeMethodAllowed('repo.cleanup', role, allOn), true, `repo.cleanup is visible to ${role}`)
+  assert.equal(checkFacadeAccess('repo.cleanup', 'worker').ok, true)
 })
 
 test('strict schemas: enums, patterns, array bounds and camelCase translation for high-risk methods', () => {
@@ -122,6 +134,11 @@ test('strict schemas: enums, patterns, array bounds and camelCase translation fo
   assert.throws(() => validateFacadeInput('tower.mission.list', {}), (e) => e.code === 'invalid-argument')
   assert.throws(() => validateFacadeInput('mission.list', []), (e) => e.code === 'invalid-argument')
   // camelCase -> internal handler fields, including nested updateMany items.
+  assert.deepEqual(toLegacyArgs('repo.cleanup', {}), { view: 'cleanup' })
+  assert.deepEqual(validateFacadeInput('repo.cleanup', undefined), {})
+  assert.deepEqual(validateFacadeInput('repo.cleanup', {}), {})
+  assert.throws(() => validateFacadeInput('repo.cleanup', { view: 'cleanup' }), (e) => e.code === 'invalid-argument' && /does not declare input key "view"/.test(e.message))
+  assert.throws(() => validateFacadeInput('repo.cleanup', { repoRoot: '/x' }), (e) => e.code === 'invalid-argument' && /removed the explicit repository selector/.test(e.message))
   assert.deepEqual(toLegacyArgs('mission.update', { missionId: 'M1', taskDone: 'a', taskAdd: ['b'], taskDrop: 'c', taskDropReason: 'no', pauseCause: 'resource', clearBlockers: true }), { id: 'M1', task_done: 'a', task_add: ['b'], task_drop: 'c', task_drop_reason: 'no', pause_cause: 'resource', clear_blockers: true })
   assert.deepEqual(toLegacyArgs('mission.updateMany', { missions: [{ missionId: 'M1', taskDone: 'a' }, { missionId: 'M2', note: 'n' }], atomic: false }), { atomic: false, missions: [{ task_done: 'a', id: 'M1' }, { note: 'n', id: 'M2' }] })
   assert.deepEqual(toLegacyArgs('agent.send', { to: 'worker', subject: 's', body: 'b', preempt: true, wake: true }), { to: 'worker', subject: 's', body: 'b', wake: true, interrupt: true })

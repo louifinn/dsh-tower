@@ -48,7 +48,7 @@ const NODE_KEYS = Object.freeze({
 })
 const LIST_ITEM_KEYS = new Set(['title', 'subtitle', 'trailing', 'icon', 'tone'])
 const KEY_VALUE_KEYS = new Set(['label', 'value', 'tone'])
-export const INSPECT_VIEWS = new Set(['status', 'roster', 'diff', 'preflight', 'findings', 'doctor'])
+export const INSPECT_VIEWS = new Set(['status', 'roster', 'diff', 'preflight', 'findings', 'doctor', 'cleanup'])
 export const JOB_STATUSES = new Set(['running', 'completed', 'failed', 'cancelled', 'unknown'])
 export const MODE_VALUES = new Set(['on', 'off', 'unknown'])
 export const MODE_ACTIONS = new Set(['enter', 'exit', 'takeover'])

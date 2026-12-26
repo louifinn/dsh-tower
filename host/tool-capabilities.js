@@ -24,6 +24,7 @@ import { runDoctor } from './doctor.js'
 import { createHmrBridge } from './hmr.js'
 import { createJobRuntime } from './job-runtime.js'
 import { createSchedulerRuntime } from './scheduler-runtime.js'
+import { createCleanupRuntime } from './cleanup-runtime.js'
 import { flushAutomaticEventWakes } from './auto-event-wake.js'
 import { requestHumanAcceptance } from './acceptance.js'
 import { assertRuntimePreconditions } from './presets.js'
@@ -443,10 +444,22 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // durable state machine lives in domain/plan + app/scheduler.js.
   const schedulerRuntime = createSchedulerRuntime(ctx, { getHandlers: () => runtimeState.facadeHandlers })
   runtimeState.schedulerRuntime = schedulerRuntime
+  // #408: one Host-owned debounced automatic cleanup runtime per plugin
+  // instance, independent of the scheduler and its owner-live gate. Tests and
+  // embedders may inject clock/timers/log/round seams through
+  // `options.cleanupRuntime`; production uses the real clock and unref'ed timers.
+  const cleanupRuntime = createCleanupRuntime(ctx, options.cleanupRuntime ?? {})
+  runtimeState.cleanupRuntime = cleanupRuntime
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {
       schedulerRuntime.dispose()
       if (runtimeState.schedulerRuntime === schedulerRuntime) runtimeState.schedulerRuntime = null
+    })
+    // HMR/plugin teardown cancels every future cleanup timer and aborts safe
+    // in-flight work; the runtime is idempotent under repeated disposal.
+    ctx.effect(() => () => {
+      cleanupRuntime.dispose()
+      if (runtimeState.cleanupRuntime === cleanupRuntime) runtimeState.cleanupRuntime = null
     })
   }
   // #121/#122: capability tools are part of this build even while their
@@ -528,9 +541,11 @@ export function registerCoreTowerTools(ctx, options = {}) {
 
   registerMissionTool(ctx, { openTower, define, actorFor, requireKnownActor, requestHumanAcceptance })
 
-  // #163 Phase 3: the six read-only views (status, roster, diff, preflight,
+  // #163 Phase 3: the read-only views (status, roster, diff, preflight,
   // findings, doctor) share one state and three arguments; one tool with a view
-  // enum replaces their separate descriptions and schemas.
+  // enum replaces their separate descriptions and schemas. #406 adds the
+  // seventh read-only view cleanup (autoCleanup settings + state inventory +
+  // advisory), routed by the same tool without any write capability.
   registerInspectTool(ctx, {
     define,
     openTower,

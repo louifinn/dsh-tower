@@ -34,17 +34,23 @@ test('perf defaults are materialized by resolveTowerConfig and are a fixed point
   assert.deepEqual(resolveTowerConfig({ perf: {} }).perf, DEFAULT_PERF)
   assert.equal(resolved.perf.syncP99TargetMs, 1000, 'sync SLO target default is 1000 ms')
   assert.equal(resolved.perf.asyncAcceptanceP99TargetMs, 200, 'async acceptance SLO target default is 200 ms')
-  // Current committed baseline: real M323 facade recapture at c3ef7d5 on this
-  // Windows host, --reps 15 --warmup 2, 13 tower_script rows x 6 fixtures = 78,
-  // worst p99 389 ms. The 30,000 ms coarse ceiling is about 77x that worst row.
+  // Current committed baseline: #406/R446 facade recapture at 15a23d2 on this
+  // Windows host, --reps 15 --warmup 2, 14 tower_script rows x 6 fixtures = 84,
+  // worst p99 276 ms (many-worktree cleanup; six cleanup rows are Linux CI
+  // observations). The 30,000 ms coarse ceiling is about 108x that worst row. The earlier M323 78-row c3ef7d5 recapture
+  // (worst 389 ms) is history only.
   const baseline = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'perf-baseline.json'), 'utf8'))
-  assert.equal(baseline.rows.length, 78)
-  assert.match(baseline.provenance.sourceCommit, /^c3ef7d5/)
+  assert.equal(baseline.rows.length, 84)
+  assert.match(baseline.provenance.sourceCommit, /^15a23d2/)
   assert.equal(baseline.provenance.sourceDirty, false)
+  assert.equal(baseline.measurement.repetitions, 15)
+  assert.equal(baseline.measurement.warmup, 2)
   assert.ok(baseline.rows.every((row) => row.tool === 'tower_script'))
+  assert.ok(baseline.rows.some((row) => row.view === 'cleanup' && row.variant === 'default'), 'committed baseline includes the measured cleanup read concern')
+  assert.equal(baseline.rows.filter((row) => row.view === 'cleanup').length, 6, 'one measured repo.cleanup row per fixture')
   const worst = Math.max(...baseline.rows.map((row) => row.stats.p99))
-  assert.equal(worst, 389, 'committed baseline worst p99 is the measured 389 ms')
-  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 50, 'default CI coarse ceiling sits about 77x above the committed baseline worst p99 389 ms')
+  assert.equal(worst, 276, 'committed baseline worst p99 is the measured 276 ms')
+  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 100, 'default CI coarse ceiling sits about 108x above the committed baseline worst p99 276 ms')
   assert.ok(resolved.perf.ciCoarseCeilingMs <= 600000)
   assert.ok(resolved.perf.baselineRegressionTolerancePct >= 100, 'default regression tolerance leaves shared-runner noise headroom')
 })
@@ -156,11 +162,11 @@ test('perf keys are classified optional-config in the component surface and coun
   }
   assert.ok(surface.keys.every((entry) => !/^perf\.(nope|all)/.test(entry.name)))
   assert.ok(configSurface().sections.includes('perf'))
-  // #276 adds ui.enabled after the perf decisions; M326 adds the two scheduler/plan tuning sections; M327 adds the forge/landing sections: live 78 keys / 24 sections.
-  assert.equal(configSurface().count, 78)
+  // #276 adds ui.enabled after the perf decisions; M326 adds the two scheduler/plan tuning sections; M327 adds the forge/landing sections; #406 adds the five nested worktrees.autoCleanup booleans: live 83 keys / 24 sections.
+  assert.equal(configSurface().count, 83)
   assert.equal(configSurface().sections.length, 24)
   const baseline = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'surface-baseline.json'), 'utf8'))
-  assert.equal(baseline.surfaces.configKeys.value, 78)
+  assert.equal(baseline.surfaces.configKeys.value, 83)
   assert.equal(baseline.surfaces.sections.value, 24)
   assert.equal(baseline.surfaces.tools.value, 3)
   const perfKeyDecision = baseline.surfaces.configKeys.decisions.find((decision) => decision.adr === 'docs/adr/0017-latency-slos-and-perf-gate.md')
@@ -172,10 +178,18 @@ test('perf keys are classified optional-config in the component surface and coun
   const m326Keys = baseline.surfaces.configKeys.decisions.find((decision) => decision.adr === 'docs/adr/0018-autonomous-mission-dag-scheduler.md')
   assert.deepEqual({ from: m326Keys.from, to: m326Keys.to }, { from: 70, to: 74 })
   assert.equal(m326Keys.date, '2026-12-21')
+  const m327Keys = baseline.surfaces.configKeys.decisions.find((decision) => decision.adr === 'docs/adr/0020-tower-owned-forge-and-pr-landing.md')
+  assert.deepEqual({ from: m327Keys.from, to: m327Keys.to }, { from: 74, to: 78 })
+  assert.equal(m327Keys.date, '2026-12-21')
+  // #406 (M338) appends the five worktrees.autoCleanup boolean keys after M327: 78 -> 83 keys, sections unchanged at 24.
   const lastKeys = baseline.surfaces.configKeys.decisions.at(-1)
-  assert.deepEqual({ from: lastKeys.from, to: lastKeys.to }, { from: 74, to: 78 })
-  assert.equal(lastKeys.adr, 'docs/adr/0020-tower-owned-forge-and-pr-landing.md')
-  assert.equal(lastKeys.date, '2026-12-21')
+  assert.deepEqual({ from: lastKeys.from, to: lastKeys.to }, { from: 78, to: 83 })
+  assert.equal(lastKeys.adr, 'docs/adr/0005-component-surface.md')
+  assert.equal(lastKeys.date, '2026-12-25')
+  assert.match(lastKeys.note, /#406/)
+  assert.match(lastKeys.note, /worktrees\.autoCleanup/)
+  assert.equal(baseline.surfaces.sections.value, 24)
+  assert.equal(baseline.surfaces.sections.decisions.at(-1).to, 24)
   const m326Sections = baseline.surfaces.sections.decisions.find((decision) => decision.adr === 'docs/adr/0018-autonomous-mission-dag-scheduler.md')
   assert.deepEqual({ from: m326Sections.from, to: m326Sections.to }, { from: 20, to: 22 })
   const lastSections = baseline.surfaces.sections.decisions.at(-1)

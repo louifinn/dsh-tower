@@ -39,12 +39,15 @@ app/archive.js
 app/attempt-tokens.js
 app/attempts.js
 app/auto-events.js
+app/autoCleanup.js
 app/batch.js
 app/board.js
 app/briefing.js
 app/checkCompletion.js
 app/checkpoints.js
+app/cleanupFacts.js
 app/dependency-links.js
+app/disposableCleanup.js
 app/enrichedMissions.js
 app/findings.js
 app/forge-merge.js
@@ -58,6 +61,8 @@ app/host-contract.js
 app/init.js
 app/jobs.js
 app/landing.js
+app/leftoverCleanup.js
+app/leftoverFacts.js
 app/merge-record.js
 app/merge-support.js
 app/merge-write.js
@@ -78,6 +83,7 @@ app/recording.js
 app/refFacts.js
 app/review.js
 app/reviewCheckout.js
+app/reviewCleanup.js
 app/roster.js
 app/sandbox.js
 app/scheduler.js
@@ -149,6 +155,7 @@ docs/architecture/overview.md
 docs/board.md
 docs/examples/first-mission.md
 docs/faq.md
+docs/guide/automatic-cleanup.md
 docs/guide/hot-reload.md
 docs/guide/install-upgrade-migration.md
 docs/guide/quickstart.md
@@ -181,6 +188,7 @@ docs/reference/tower-script.generated.md
 docs/roadmap-2.x.md
 docs/zh/README.md
 docs/zh/faq.md
+docs/zh/guide/automatic-cleanup.md
 docs/zh/guide/hot-reload.md
 docs/zh/guide/install-upgrade-migration.md
 docs/zh/guide/quickstart.md
@@ -210,6 +218,7 @@ domain/component-locale.js
 domain/component-rules.js
 domain/component-surface.js
 domain/components.js
+domain/config/auto-cleanup.js
 domain/config/command-owners.js
 domain/config/forge.js
 domain/config/schema.js
@@ -245,6 +254,11 @@ domain/forge/model.js
 domain/forge/state.js
 domain/gate.js
 domain/generated/deny-surface.js
+domain/integration/cleanup-abandoned.js
+domain/integration/cleanup-activity.js
+domain/integration/cleanup-leftovers.js
+domain/integration/cleanup-plan.js
+domain/integration/cleanup-review-checkout.js
 domain/integration/gate.js
 domain/integration/init.js
 domain/integration/liveness.js
@@ -313,6 +327,7 @@ host/capability-import.js
 host/capability-leases.js
 host/capability-registry.js
 host/capability-tests.js
+host/cleanup-runtime.js
 host/compatibility.js
 host/config.js
 host/doctor-acceptance.js
@@ -491,6 +506,7 @@ tools/teardown.js
 tools/test.js
 tools/verify.js
 tools/views/adopt.js
+tools/views/cleanup.js
 tools/views/diff.js
 tools/views/doctor.js
 tools/views/findings.js

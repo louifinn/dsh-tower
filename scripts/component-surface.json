@@ -329,6 +329,61 @@
       "note": "Default worktree placement."
     },
     {
+      "name": "worktrees.autoCleanup.enabled",
+      "class": "optional-config",
+      "note": "Nested worktrees.autoCleanup master switch for automatic cleanup policy (boolean, default true; #406/#403). False disables automatic cleanup only; explicit teardown, state commits, merges and the scheduler keep working. Not a component row.",
+      "exemption": {
+        "date": "2026-12-25",
+        "ref": "docs/adr/0005-component-surface.md",
+        "issue": "#406",
+        "reason": "Tuning-only policy switch nested in the optional-config worktrees.autoCleanup object: it only tunes whether the host may automatically reclaim disposable leftovers in later cleanup slices. It removes no host, tool, gate, manual teardown or other capability, and every component remains available when it is false."
+      }
+    },
+    {
+      "name": "worktrees.autoCleanup.includeAbandoned",
+      "class": "optional-config",
+      "note": "Nested worktrees.autoCleanup opt-in extension for abandoned missions (boolean, default false; #406/#403). Independent of the other four booleans; never required for survey sandboxes. Not a component row.",
+      "exemption": {
+        "date": "2026-12-25",
+        "ref": "docs/adr/0005-component-surface.md",
+        "issue": "#406",
+        "reason": "Tuning-only safety preference for the host's automatic cleanup policy: default false keeps abandoned missions out of automatic reclamation and true only widens that same policy when existing liveness rules prove no live owner. It removes no capability row and changes no manual teardown semantics."
+      }
+    },
+    {
+      "name": "worktrees.autoCleanup.includeSandboxes",
+      "class": "optional-config",
+      "note": "Nested worktrees.autoCleanup category tuning for disposable survey sandboxes (boolean, default true; #406/#403). Independent of the other four booleans. Not a component row.",
+      "exemption": {
+        "date": "2026-12-25",
+        "ref": "docs/adr/0005-component-surface.md",
+        "issue": "#406",
+        "reason": "Tuning-only category preference inside automatic cleanup policy: it only includes or excludes survey sandboxes from that policy. Manual teardown, survey placement and every capability row keep their existing behaviour."
+      }
+    },
+    {
+      "name": "worktrees.autoCleanup.includeReviewCheckouts",
+      "class": "optional-config",
+      "note": "Nested worktrees.autoCleanup category tuning for recorded review checkouts (boolean, default true; #406/#403). Independent of the other four booleans. Not a component row.",
+      "exemption": {
+        "date": "2026-12-25",
+        "ref": "docs/adr/0005-component-surface.md",
+        "issue": "#406",
+        "reason": "Tuning-only category preference inside automatic cleanup policy: it only includes or excludes disposable review checkouts from that policy. Manual review-checkout cleanup, spawn and every capability row keep working either way."
+      }
+    },
+    {
+      "name": "worktrees.autoCleanup.includeLeftovers",
+      "class": "optional-config",
+      "note": "Nested worktrees.autoCleanup category tuning for empty or Tower-link-only leftover directories under the worktree root (boolean, default true; #406/#403). Independent of the other four booleans; unrecorded registered worktrees stay advisory only. Not a component row.",
+      "exemption": {
+        "date": "2026-12-25",
+        "ref": "docs/adr/0005-component-surface.md",
+        "issue": "#406",
+        "reason": "Tuning-only category preference inside automatic cleanup policy: it only includes or excludes empty or registered-link-only leftover shells from that policy. It never authorizes deleting unrecorded registered worktrees and removes no capability row."
+      }
+    },
+    {
       "name": "spawn.workerPreset",
       "class": "core",
       "note": "Chooses the worker tool surface; a dependency, never a switch."
@@ -561,7 +616,7 @@
     {
       "name": "perf.ciCoarseCeilingMs",
       "class": "optional-config",
-      "note": "Tuning knob (natural, 1..600000, default 30000): coarse absolute p99 ceiling the dual CI perf gate enforces for catastrophic regressions; about 77x the 389 ms worst row of the current M323 78-row tower_script baseline (clean c3ef7d5, --reps 15 --warmup 2, shared Windows host); the #349 90-row dad096a 252 ms baseline is history only. Not the 300 ms Phase-1 hot-tool target and the gate does not enforce that target. A breach fails unless an explicit dated waiver covers that exact row and breach class."
+      "note": "Tuning knob (natural, 1..600000, default 30000): coarse absolute p99 ceiling the dual CI perf gate enforces for catastrophic regressions; about 108x the 276 ms worst row (many-worktree tower_script[cleanup]) of the current #406/R446 84-row tower_script baseline (clean 15a23d2, --reps 15 --warmup 2; the six measured read-only repo.cleanup rows were recaptured from the Linux CI perf report, while the other rows were measured on a shared Windows host); the earlier M323 c3ef7d5 78-row 389 ms recapture and #349 90-row dad096a 252 ms baseline are history only. Not the 300 ms Phase-1 hot-tool target and the gate does not enforce that target. A breach fails unless an explicit dated waiver covers that exact row and breach class."
     },
     {
       "name": "perf.baselineRegressionTolerancePct",

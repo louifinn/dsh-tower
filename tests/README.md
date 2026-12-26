@@ -17,6 +17,13 @@ The offline suites are grouped by concern; each file runs as its own process wit
 
 - `cleanup.test.mjs` — the shared teardown helper: bounded retry/backoff for `EPERM`/`EBUSY`/`EACCES`/`ENOTEMPTY`, the quarantine rename after the first transient failure, the `os.tmpdir()` isolation guard, and a seeded real Windows `FileShare.None` handle that must be released before the tree can be removed (declared with `skip:` off Windows, so Linux reports it as `# SKIP`). It also covers `tower_teardown`'s mission-worktree removal with the same bounded retry (the decision reports `attempts`; a permanent failure keeps the mission record and the final error), its `exclude` reporting (matched ids stay protected, unmatched ids appear in `unmatchedExclude` with a `keep` decision whose reason is `exclude did not match any mission`), and its explicit `orphans: true` sweep (#185): git worktrees under the root that no mission, sandbox or review row references get one decision each, only clean checkouts are removed (a dirty one is kept, a registration whose directory is gone is pruned), and the main checkout, every state-referenced path and every path outside the root are always kept. A normal teardown never looks at them, and a `dry_run` previews the decisions without removing or pruning anything. It also pins the #261 removal batch: the decision list is identical to a serial run over the same fixture, a failing candidate keeps only itself and never aborts its siblings, four removals are recorded in one `writeState` call and one revision bump, and a revision that landed mid-batch fails closed with `stale-base` without clobbering it.
 - `cleanup-helper.test.mjs` — #341 deterministic seeded-error cases for the shared teardown helper: `ENOTEMPTY` is in `TRANSIENT_CLEANUP_ERRORS` beside `EPERM`/`EBUSY`/`EACCES` with the bounded attempt budget; `removeTemp` retries a transient `ENOTEMPTY` with linear backoff and then removes the tree; the first transient failure moves the tree to a fresh sibling quarantine name and deletes the sibling, not the original path; a refused quarantine rename keeps retrying in place; persistent `ENOTEMPTY` exhausts the bounded attempts and reports the original path, attempt count and errno while keeping the errno as `cause`; and a non-transient code (`EIO`) still fails on the first attempt without renaming or sleeping. The real Windows `FileShare.None` handle remains in `cleanup.test.mjs`.
+- `disposable-cleanup.test.mjs` — #405 low-level disposable checkout cleanup: with the caller already holding the real repository Git lock, sandbox and review-checkout removal succeeds (including an idempotent `already-gone` second call, #214 empty-shell removal, and keeping a non-empty shell) without re-entering `withGitLock`, taking the state lock, writing state/activity, setting `sandboxCleanupError`, or firing the `onStateCommitted` hook; real locked-worktree refusals and seeded non-Git failures exhaust the original three bounded attempts, keep the checkout, and are returned as distinct `refused`/`failed` outcomes with zero writes; the manual `removeSandbox`/`removeReviewCheckout` wrappers still acquire the original `sandbox-cleanup` Git lock once per bounded attempt; and manual `cleanupSandbox` still records its original success fields and activity text.
+- `cleanup-config.test.mjs` — #406 `worktrees.autoCleanup` contract: five independent boolean keys with code defaults (`enabled`/three categories true, `includeAbandoned` false), missing/empty/partial inheritance and explicit `false`, code < profile < repository layering, strict per-layer `config-invalid` for non-plain sections and non-boolean values, `config-unknown-key` for unknown nested keys, and a live-schema mutation proof that the default is load-bearing.
+- `cleanup-abandoned.test.mjs` — #412 explicit `includeAbandoned` opt-in cleanup for abandoned A/B/D: pure decision/liveness/switch tables (default-off `status-not-merged`, enabled false `auto-cleanup-disabled`, clean proven-owned A without any HEAD/merge-tip requirement, dirty never forced, truly-missing B reconcile, D `includeReviewCheckouts` dependency and dirty/detached disposable, active/reserved/no-live-owner keeps, C symmetry for completed/abandoned surveys, F independence, exact aggregates and bounded activity projection, pure state-lock ownership with proven-gone roster snapshots and alias/extra canonical claims), liveness normalization for live/quiet/unknown/gone/unavailable/no-row, data-URL mutation proofs for the opt-in, liveness and dirty/clean guards, and real temporary Git + fake-clock runtime tests for clean abandoned A removal/stamping/activity, safe `git branch -d` retained unmerged branch, dirty/live/quiet/unreadable keeps, missing B reconciliation, dirty detached D clearing only its owning roster field, default-off no abandoned writes with independent C cleanup, includeReviewCheckouts:false category-disabled, master-disabled no-op, physical failure with truthful failed activity/no state/no self-trigger and later normal retry, crash-after-delete B reconciliation without double removal, and state-lock fresh owner/alias-claim protection.
+- `cleanup-sandbox.test.mjs` — #409 category C automatic cleanup of finished survey sandboxes: pure eligibility/liveness/ownership/activity-report tables (completed/abandoned vs unfinished statuses, switch and master precedence, `category-disabled`, live/quiet/unavailable liveness, path/root/reservation/duplicate claims, registration/probe failures, bounded per-category events), a data-URL mutation proof that removing the `includeSandboxes` or liveness guard turns a kept sandbox executable, and real temporary Git + fake-clock runtime tests for completed/abandoned/observed-gone removal with exact state stamping/field clearing and one sandbox `removed` row, honest keeps, master/category-disabled no-op plus manual teardown independence, physical refusal with no state/self-trigger and later retry, injected low-level failure and sibling independence, stale preview/new reservation/post-removal ownership recheck, crash-after-delete reconciliation without double deletion, F341-1 junction/symlink aliased-root real-Git removal of the canonical C sandbox and A/B worktree targets with one removed row rather than already-gone, F341-2 real-Git junction redirect at the raw target never authorizing force-removal of a foreign registered worktree via direct helper, manual wrapper or post-swap target (entries-only real-location registration comparison against the raw validated target), and N453.2 cross-category canonical target collision keeping both records ownership-unclear.
+- `cleanup-review-checkout.test.mjs` — #410 category D automatic cleanup of still-recorded disposable review checkouts for merged missions: pure merged-only eligibility/safety tables (known inactive roster states, active/reserved/unknown rows, unlinked/duplicate missions, merged rows ignoring includeAbandoned (the #412 abandoned opt-in lives in cleanup-abandoned.test.mjs), dirty/detached disposable allowed, recorded/canonical reservations, other claims/target collisions, root/outside/unavailable, Git registration unavailable/duplicate/missing, master/category-disabled precedence without masking safety keeps, per-category/action/reason aggregates, activity rows), pure state-lock ownership recheck, a data-URL mutation proof that removing the canonical-target reservation guard or the `includeReviewCheckouts` guard turns a protected review checkout executable, and real temporary Git + fake-clock runtime tests for merged inactive dirty/retired removal with only the owning roster `reviewCheckout` cleared once, `reviewCommit` preserved, one revision and one `removed` activity per success, active/reserved/unregistered/outside/claimed keeps and post-run report, aliased-root canonical target removal logged once (never already-gone), category/master-disabled no-op with inventory/plan report and manual review cleanup independence, physical refusal with no state/self-trigger and later normal-trigger retry, injected `already-gone` race, injected low-level `store.exists` failure and later missing-directory reconciliation without double deletion, sibling independence, stale-preview new reservation and commit-time new reserved claimant protection, crash-after-delete reconciliation with a fresh runtime, read-only snapshot immutability, and R456 F342-1 canonical-recorded/alias-claimant state-lock protection (pure configured-root <-> canonical-root expansion for review/worktree/sandbox claims and reservations, plus real aliased-root commit-time claimant tests with configured alias and third alias spellings proving original roster field stays and no removed success row).
+- `cleanup-leftovers.test.mjs` — #411 category F automatic cleanup of direct-root leftover shells: pure eligibility/aggregate/activity tables for truly empty directories, registered `node_modules` directory links with matching canonical baseline target identity, real/mixed files, nested directories, unregistered/file/dangling/retargeted/unverifiable links, root/nested/outside placement, state-referenced/sandbox/review claims, provision reservations, Git registration including advisory-only E orphans, master/category disabled precedence without masking danger reasons, alias-spelled claims/links, plus a data-URL mutation proof that removing the link target identity guard or state-reference guard turns a protected shell executable; real temporary Git + fake-clock runtime tests for empty and link-only removal with one `category:"leftover"` `removed` activity per success and zero mission/roster state change, kept mixed/unregistered/retargeted/dangling/state-referenced/reserved/E-orphan/root-file content with baseline target sentinels intact, read-only preview/post-run report and aggregates, includeLeftovers:false/master-disabled no-op with honest reasons, injected rmdir failure after link unlink logging only one truthful `failed` row with no state write/self-trigger while a sibling still succeeds and a later ordinary commit reclassifies the now-empty shell and removes it once, newly registered/reserved paths kept by fresh under-lock revalidation, and aliased-root removal through the validated canonical target.
+- `cleanup-view.test.mjs` — #406 read-only `tower_inspect({ view: "cleanup" })` baseline: effective resolved settings, state-only worktree/sandbox/review-checkout inventory grouped by mission status (removed stamps excluded, explicit `unlinked` bucket, totals equal group sums, empty zeros), category-E advisory only for Git-registered in-root worktrees neither recorded nor reserved (main/outside/referenced/reserved/unregistered/leftovers excluded), enabled/category false still shows inventory and advisory with no future plan fields, missing Git/list failure/timeout/cancellation/malformed catalog emit `available:false,count:null` with stable reasons and no leaked raw errors while inventory stays exact, no state/activity/Git/files/timer/write-path mutations across repeated calls, and pure projection/unavailable-reason units.
 - `unit.test.mjs` — pure helpers: scope overlap, scope validation, printable-Unicode titles (NFC, 120-character bound), glob matching.
 - `unicode-titles.test.mjs` — a non-ASCII title round-trips `tower_plan` → state → `tower_inspect` with `view: "status"` → `MISSIONS.md` → briefing, the board table stays aligned, and invisible/over-long titles are rejected.
 - `platform.test.mjs` — the platform branches, asserted on every OS: win32 path case folding (`isInside`), the `pwsh`/`bash` discovery shell (`shellSpec`), the transient rename/unlink retry loops via injected syscalls, and worktree path identity (`compareKey`). The one real-Windows case (renaming over an open destination) is declared with `skip:` so Linux reports it as `# SKIP` rather than dropping it.
@@ -187,7 +194,7 @@ node scripts/bench-tools.mjs --fixtures injected-slow-disk --reps 3 --warmup 1 -
 
 On Windows PowerShell the `npm run bench:tools -- --json ...` shape is not portable: after `--`, PowerShell drops the separator; npm then consumes `--json` (and every other `--flag`) as its own config, so the script receives bare positional values or nothing and prints usage. Call `node scripts/bench-tools.mjs --json ...` directly instead; it works in PowerShell, cmd and bash. Keep the npm form only in an explicitly bash/CI-only note carrying this PowerShell caveat and the direct-node alternative. With no output flag the Markdown report prints to stdout, and `-` as a path sends that one document to stdout while progress lines go to stderr. Useful flags: `--fixtures <ids>` (comma-separated subset of `small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`), `--reps <n>` (default 15 measured calls per row), `--warmup <n>` (default 2 discarded calls), `--slow-disk-ms <n>` (default 10), `--json <path>`, `--md <path>`, `--baseline <path>`, `--help`. The command exits 0 on success and 1 for a failed self-check, incomplete coverage, a throwing call or a cleanup failure (2 for usage errors).
 
-How to read it: the harness registers the real Tower tools through `registerTowerTools(ctx, { deps })` with `deps` from `createDefaultDeps()` and `configureTiming({ diagnostics: { timing: true } })`, then executes each measured registered handler as the tower caller. Every sample is the returned #271 timing envelope's measured `durationMs` (the envelope has `requestedAt`/`completedAt`/`durationMs` at this commit); nothing is estimated or post-processed. Each call-SLO row carries fixture, tool, `tower_inspect` view, variant, measured call count, `stats` (nearest-rank `p50`/`p95`/`p99` plus `min`/`max`), raw `samplesMs`, and `flags`/`flagCounts` for `truncated`, `degraded` and `budgetExceeded`. Every registered `tower_inspect` view (`status` dashboard and mission detail, `roster`, `diff`, `preflight`, `findings`, `doctor`) has measured rows; the unregistered `plan` view and every unmeasured tool carry an N/A reason. ADR 0025 removed the former blocking wait tool; there is no blocking section or wait row in the SLO. The six deterministic fixtures (`small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`) are temporary local Git repositories built from exact declared sizes recorded in the report; `large-diff` exceeds the 64 KiB patch cap and reports `truncated:true`. `injected-slow-disk` wraps the real StorePort adapter seam with an explicit async delay and self-checks that the measured in-shim wait is real and contained in the returned timing envelope; a no-op injection fails the run. `--baseline` emits the stable `dsh-tower.bench-tools.baseline` format #348 can consume later; volatile timestamps and machine environment stay in the full report's `meta` only. The complete fixture construction, flag definitions, quantile rule and baseline schema are documented in [docs/reference/testing.md](../docs/reference/testing.md#tool-latency-benchmark-harness-347).
+How to read it: the harness registers the real Tower tools through `registerTowerTools(ctx, { deps })` with `deps` from `createDefaultDeps()` and `configureTiming({ diagnostics: { timing: true } })`, then executes each measured registered handler as the tower caller. Every sample is the returned #271 timing envelope's measured `durationMs` (the envelope has `requestedAt`/`completedAt`/`durationMs` at this commit); nothing is estimated or post-processed. Each call-SLO row carries fixture, tool, `tower_inspect` view, variant, measured call count, `stats` (nearest-rank `p50`/`p95`/`p99` plus `min`/`max`), raw `samplesMs`, and `flags`/`flagCounts` for `truncated`, `degraded` and `budgetExceeded`. Every registered read concern (`status` dashboard and mission detail, `roster`, `diff`, `preflight`, `findings`, `doctor`, and `cleanup` through the real `tower.repo.cleanup({})` facade method added by #406) has measured rows; the unregistered `plan` view and every unmeasured tool carry an N/A reason. The report matrix therefore carries 14 real `tower_script` rows per fixture across the six fixtures. ADR 0025 removed the former blocking wait tool; there is no blocking section or wait row in the SLO. The six deterministic fixtures (`small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`) are temporary local Git repositories built from exact declared sizes recorded in the report; `large-diff` exceeds the 64 KiB patch cap and reports `truncated:true`. `injected-slow-disk` wraps the real StorePort adapter seam with an explicit async delay and self-checks that the measured in-shim wait is real and contained in the returned timing envelope; a no-op injection fails the run. `--baseline` emits the stable `dsh-tower.bench-tools.baseline` format #348 can consume later; volatile timestamps and machine environment stay in the full report's `meta` only. The complete fixture construction, flag definitions, quantile rule and baseline schema are documented in [docs/reference/testing.md](../docs/reference/testing.md#tool-latency-benchmark-harness-347).
 
 ### CI: the canonical gate, the four required contexts and the workflow contract (#M72/W5-D)
 
@@ -221,6 +228,265 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 3.0.0-rc.4 release evidence (2026-12-26)
+
+3.0.0-rc.4 is a **pre-release candidate** of 3.0.0 (release channel `next` only, never `latest`; not
+stable 3.0.0), prepared on the `release/3.0.0-rc.4` line after rc.3. It adds default-on automatic
+cleanup (#405–#412, documented by #413; parent spec #403) and the npm 12 `pack:check` keyed-JSON fix
+(#414). Every rc.1 breaking change, migration step and default still applies, as do the rc.2
+platform-shell behavior and the rc.3 completion/briefing/stress fixes. Per ADR 0024, cutting rc.4
+resets the 72-hour soak, which restarts from rc.4 publication. Publication to npm `next`, the
+annotated tag, tag CI and the GitHub Release are lead-owned steps after this preparation commit;
+this block makes no CI and no rc.4 publication claim. State stays schema **v5**: no state field or
+schema version changes and there is no data migration. The Host floor is unchanged (`0.3.0-rc.2+`
+with `ctx.ptcRuntime`), the installed verified pin remains DSH `0.3.0-rc.4` (Node.js `>=24.9`), and
+`scripts/support.json`, `scripts/mount-smoke/host.json`, the live CI matrix and the newest
+`COMPATIBILITY.md` row agree on that pin and Node floor.
+
+**rc.4 contract surface.** Registered tools stay **3** in the build surface and **2** mounted by
+default: `tower_script` for all five roles, direct tower-only `tower_mode`, and optional direct
+tower-only `tower_reload` only while `tower-hmr` is on. `tower_script` now exposes **65** strict
+camelCase methods in **15** namespaces (tower 65, worker 28, reviewer 26, survey 25, survey-sandbox
+25) — #406 adds the read-only `repo.cleanup` — with the same four default-async methods and four
+synchronous human gates. Config now counts **83 keys in 24 sections** (the five nested
+`worktrees.autoCleanup` booleans added by #406; 78 before that, and the legacy top-level aliases
+remain included); visible components stay **12**; process-local events stay **28**; durable
+automatic events stay **16 typed names from 9 sources**; stable tool error codes stay **60** and
+blocker/failure codes stay **48** (32 gate, 14 merge, 3 rebase). `ui.enabled` (still a strict
+profile-only boolean defaulting to true), scheduler/plan-review, forge/PR landing, model routing,
+cwd-only identity and human-authorized `autoGitInit` keep their existing behavior and requirements.
+
+**M337 (#405): lock-free disposable checkout cleanup capability.** `app/disposableCleanup.js`
+extracts `removeDisposableWorktree` and `removeDisposableReviewCheckout`, which run under a
+caller-held repository Git operation right with the original bounded retry budget and never
+re-acquire the Git lock, take the state lock, write state/activity or fire the state-commit hook.
+`app/sandbox.js`, `app/reviewCheckout.js`, the manual `removeSandbox`/`removeReviewCheckout` wrappers
+and the new automatic runtime share this physical capability; manual success accounting stays in
+the manual wrappers. Evidence: the new `tests/disposable-cleanup.test.mjs`.
+
+**M338 (#406): `worktrees.autoCleanup` configuration and read-only cleanup baseline.**
+`domain/config/auto-cleanup.js` adds a nested `optional-config` group under the existing `worktrees`
+section with five independent strict booleans and code defaults: `enabled: true`,
+`includeAbandoned: false`, `includeSandboxes: true`, `includeReviewCheckouts: true`,
+`includeLeftovers: true`. It is allowed in profile and repository config; resolution is code
+defaults < profile < repository per key, partial objects inherit omitted keys, explicit `false` is
+preserved and a repository layer wins for keys it sets. A non-plain `autoCleanup` or any non-boolean
+value (including `null`, `"true"`, `0`, `1`, arrays and objects) fails `config-invalid`; any unknown
+nested key fails `config-unknown-key`; values are never coerced, and there is no environment, CLI or
+per-call override. `enabled: false` stops only automatic work (no automatic locks, state/activity
+writes or deletions) while explicit manual teardown, manual review cleanup, merges, state commits
+and the scheduler keep working. `tower.repo.cleanup({})` is exposed to all five roles with strict
+empty input `{}` (or no argument; any key such as `enabled` or `view` is refused with
+`invalid-argument`), ACL access `read`, no default async and no human gate; it returns effective
+`settings`, state-only residual `inventory` grouped by mission status (including `unlinked`) even
+when switches are off, category-E `advisory` for Git-registered in-root worktrees neither recorded
+nor reserved, and never deletes, writes, locks, arms or invokes the runtime. Evidence:
+`tests/cleanup-config.test.mjs`, the extended `tests/cleanup-view.test.mjs`, `tests/config-schema.test.mjs`,
+`tests/facade.test.mjs`, `tests/facade-contract.test.mjs`, `tests/properties/config-resolution.prop.mjs`
+(extended resolution surfaces) and the regenerated config/tool/facade references and surface/perf
+baselines.
+
+**M339 (#407): read-only merged-worktree cleanup plan.** The pure decision model in
+`domain/integration/cleanup-plan.js` computes a read-only preview `plan` for recorded live main
+worktrees (categories A/B: merged, or explicitly opted-in abandoned under the liveness gate) with
+per-item `action` (`remove`, `reconcile` or `keep`), stable machine `reason`, separate `advisories`
+and aggregate counts. The plan is the same pure rule the runtime later asks before mutation and
+never executes a removal; unavailable evidence is kept with an honest stable reason, never reported
+as eligible. Evidence: the new `tests/cleanup-plan.test.mjs` and extended `tests/cleanup-view.test.mjs`.
+
+**M340 (#408): debounced automatic cleanup runtime for merged worktrees.** `host/cleanup-runtime.js`
+creates one runtime per plugin instance, keyed by each repository's resolved Git common directory so
+repositories have independent timers/in-flight state while one repository is strictly serial.
+Production `openTower` attaches passively and installs only the state-commit hook; pure reads
+(including `tower.repo.cleanup({})`), dry-run previews, and refused or unauthorized calls never arm
+or run cleanup. The first round per repository is armed by the first durable Tower state commit or
+by the first successful, authorized, genuinely non-read and non-dry-run Tower facade operation (at
+most once per repository/runtime), independent of the mission scheduler and of any live mission
+owner; background job and approved-takeover Towers reach the same hook. The explicit embedder/test
+API `runtime.attach(tower)` keeps arm-on-attach semantics for explicit callers only. The first round
+is debounced by a fixed 250 ms window from the first real notification; later notifications in the
+window coalesce and never reset or extend it. A repository runs at most one round at a time; commits
+arriving during a round set one boolean queued-rerun flag (never a growing queue) and after a round
+that observed it one bounded rerun drains against fresh persisted state, with a success allowed to
+schedule one harmless final convergence round that sees the stamped/cleared record and writes
+nothing. Effective settings are snapshotted at round start. Stop, HMR reload or restart cancels
+future timers and cooperatively aborts in-flight work before its late checkpoints; the next normal
+trigger recomputes from persisted state and fresh Git/filesystem facts, with no in-memory pending
+journal across a restart. Actual A removal requires a proven-clean, owned, root-contained
+Git-registered checkout at the recorded merge tip (a local merge commit with exactly two parents and
+the recorded baseline proven on the first parent's lineage, or a consistent Tower PR `merged`
+observation with full-SHA `pr.headSha` and `mergedCommit`; otherwise `merge-evidence-missing`), and
+actual HEAD equal to the expected tip (`head-moved` otherwise); `dirty` never force-removes. Success
+stamps `worktreeRemovedAt`/`updatedAt`/`revision` and attempts only safe `git branch -d` (never
+`-D`); a retained branch after a real removal stays top-level `removed` with a `branch` note and
+`branchDeleteError`, and later successful deletion clears that stale error. B reconciles only a
+proven-absent (`lstat` ENOENT) recorded merged worktree when ownership/root placement is valid and
+the Git catalog is readable, stamps `worktreeRemovedAt` as `reconciled` without recreating anything
+and attempts only safe `git branch -d`. Only real outcomes append `type: "cleanup"` rows to the
+existing bounded `activity.jsonl`; a physical refusal/failure writes no state success and appends
+one truthful `failed` row with a stable reason, never self-triggers a retry timer, and does not stop
+independent siblings. State stays authoritative; activity is best-effort bounded history. Evidence:
+the new `tests/cleanup-runtime.test.mjs` and extended cleanup/state/activity suites.
+
+**M341 (#409): finished survey disposable sandbox cleanup (category C).** A `completed` or
+`abandoned` survey that still records a non-empty absolute `sandbox` and no `sandboxRemovedAt` can
+have its disposable sandbox removed when ownership/root placement is valid, no live owner is proven
+under the existing liveness rules (absence of non-terminal roster rows is `gone`; authoritative
+`live`/`quiet`/`unknown` keeps `live-owner`; missing, unreadable, non-authoritative or unknown
+catalogs keep `liveness-unavailable`, never gone), and an existing directory is the actual
+Git-registered checkout at the canonical target (detached or otherwise; no branch, cleanliness,
+merge-tip or HEAD requirement); a proven-missing directory is reconciled only with a readable
+catalog. C is gated only by `includeSandboxes` and never reads `includeAbandoned` or requires
+`merged`; dirty sandboxes remain disposable. Success sets `sandboxRemovedAt`, clears `sandbox` and
+any stale `sandboxCleanupError`, advances `updatedAt`/`revision`, and appends one `category:
+"sandbox"` `removed` or `reconciled` event after the state commit; a real physical failure writes no
+state field and appends only one truthful `failed` row with a stable reason and bounded error. The
+same runtime uses the #405 lock-free helper with the validated raw canonical target from fresh
+evidence. Evidence: the new `tests/cleanup-sandbox.test.mjs` and extended plan/view/runtime suites.
+
+**M342 (#410): merged review-checkout cleanup (category D).** A roster entry that still records a
+non-empty `reviewCheckout` is eligible for a `merged` mission (which ignores `includeAbandoned` and
+liveness) when it belongs to exactly one current merged mission and is known inactive — never
+`active` (`review-checkout-active`), never `reserved` (`active-reservation`), never unknown/missing
+(`ownership-unclear`) — is unreserved with clear canonical root placement, and an existing checkout
+is the single Git-registered worktree at its canonical target (proven-missing directories are
+reconciled only with a readable catalog). Dirty files and a detached HEAD never block D, and D never
+deletes a branch. Success clears only the owning roster entry's `reviewCheckout`, preserving
+`reviewCommit` and all other row/mission fields, bumps `revision` and top-level `updatedAt` once,
+and appends one `category: "review-checkout"` `removed`/`reconciled` event after the commit; a
+physical failure writes no state and appends one truthful `failed` row. Claim/reservation ownership
+rechecks compare both configured lexical and canonical real root spellings so alias-spelled claims
+cannot evade detection (fix commit `420be69f`). `includeReviewCheckouts` gates only D. Evidence: the
+new `tests/cleanup-review-checkout.test.mjs` and extended plan/view/runtime suites.
+
+**M343 (#411): direct-root leftover shell cleanup (category F).** Only direct real child directories
+of the effective canonical worktree root are candidates; the root itself, regular files, root
+symbolic links, nested directories and outside paths never are. F has no mission dependency and
+never requires `merged`, cleanliness, HEAD or liveness, and it ignores `includeAbandoned`; only
+`includeLeftovers` gates it. A candidate claimed by live state (live worktree, recorded sandbox or
+roster review checkout, including configured/canonical-root alias spellings) is kept
+`state-referenced`; a provision reservation keeps `active-reservation`; any Git-registered worktree
+at the candidate (including an unrecorded E orphan) is kept `registered-worktree` — Git registration
+is never F authorization. A truly empty directory is removed with non-recursive `rmdir`. A
+non-empty shell qualifies only when every immediate entry is a symbolic link/junction at
+`<shell>/node_modules` registered by exactly one Tower `worktree.nodeModulesLink` record for that
+exact shell, naming an absolute recorded baseline target, resolving to an existing directory whose
+canonical target identity equals that baseline; validated links are unlinked without following
+their targets and each is rechecked immediately before unlink, then a fresh directory read must
+prove the shell empty before `rmdir` runs. Any other content (`leftover-file`, `leftover-directory`,
+`leftover-unregistered-link`, `leftover-link-*` mismatch/unresolvable/unverifiable/etc.,
+`leftover-unknown-entry`) keeps the whole shell; unknown or partially unreadable content is never
+assumed empty. F success writes no mission/roster state and does not fire the state hook; it
+appends one best-effort `category: "leftover"` `removed` event. A real failure or partial attempt
+writes no state and logs one `failed` leftover event (`reason: "removal-failed"`); a partially
+unlinked remaining shell is reclassified by a later normal trigger and removed once. Evidence: the
+new `tests/cleanup-leftovers.test.mjs` and extended plan/view/runtime suites.
+
+**M344 (#412): abandoned missions' A/B/D cleanup is explicit opt-in.** `includeAbandoned` defaults
+to `false`: otherwise safety- and liveness-eligible abandoned A/B/D rows keep `status-not-merged`
+with no action, state or activity, and `enabled: false` takes precedence as
+`auto-cleanup-disabled`. Setting `includeAbandoned: true` acts only with `enabled: true` (D also
+requires `includeReviewCheckouts: true`) and only after the existing liveness rules prove every
+non-terminal roster row of that mission `gone` — authoritative `live`, `quiet` or `unknown` keeps
+`live-owner`, missing/unreadable/non-authoritative catalogs keep `liveness-unavailable`, and under
+the state lock fresh non-terminal roster keys are compared against those proven gone under Git
+authority. Abandoned A still requires a real, clean, proven-owned, root-contained Git-registered
+checkout on the recorded branch; it does not require HEAD equal to a merged tip or merge evidence,
+and dirty is never force-removed. Abandoned B only reconciles a `lstat`-proven-missing directory
+with valid ownership/root placement and a readable catalog, reconstructs nothing and attempts only
+safe `git branch -d`. Abandoned D requires a uniquely abandoned mission and a known inactive,
+unreserved roster entry with clear canonical ownership/root placement that passes the liveness
+gate; dirty or detached checkouts remain disposable, success clears only that owning entry's
+`reviewCheckout`, preserves `reviewCommit` and other fields, and never deletes a branch. **C and F
+never read `includeAbandoned`:** completed and abandoned survey sandboxes remain governed solely by
+`includeSandboxes` and leftover shells solely by `includeLeftovers`, so the default does not
+protect or block abandoned survey sandboxes. Evidence: the new `tests/cleanup-abandoned.test.mjs`
+and extended plan/view/runtime/config suites.
+
+**M345 (#413): automatic cleanup documentation and upgrade guidance.** Adds the EN/ZH
+[Automatic cleanup guide](../docs/guide/automatic-cleanup.md) and
+[Chinese guide](../docs/zh/guide/automatic-cleanup.md), documents default-on behavior, the five
+keys and defaults, strict validation, profile/repository layering, category evidence and limits,
+the read-only report and upgrade warning in the EN/ZH config/tools references and install upgrade
+migration guides, and updates both READMEs and the architecture overview. R460 qualifies dirty and
+abandoned retention summaries to match the authoritative rules above. This mission changes
+documentation only: no new runtime behavior, config key, state field, tool, error code or event.
+
+**#414: `pack:check` accepts npm 12 keyed pack JSON.** `scripts/check-pack.mjs` adds `packEntry`,
+which normalizes `npm pack --dry-run --json` legacy array output, a single flat entry object, and
+npm 12's per-package keyed object (`{"dsh-tower": {..., "files": [...]}}`, or a single entry object
+with a `files` array), using the package name from `package.json`. A missing entry, a missing
+`files` list or multiple ambiguous entries now throws and exits 1 instead of silently treating the
+pack as empty. Package identity, required-file guards and the reviewed `scripts/pack-manifest.txt`
+file set are unchanged; `tests/packaging.test.mjs` covers array, flat, keyed, single-entry and
+empty/ambiguous shapes.
+
+**Also included from main since the rc.3 tag.** The explicit upgrade script now detects and migrates
+legacy separate `dsh-tower-ui`/`tower-ui` profile remnants (dependency, `dsh.profile.bundles` entry
+and profile `cordis.patch.yml` row) with backups, or stops with an actionable pending-migration
+warning (#390, PR #394; `scripts/lib/legacy-ui-profile.mjs`, `scripts/upgrade-profile.mjs`,
+`host/doctor.js`; evidence `tests/upgrade-profile.test.mjs`, `tests/doctor-ownership.test.mjs`).
+Unreachable legacy 2.x DSH Go tool-card builders were removed from `domain/dsh-go-cards.js` and
+`domain/dsh-go-card-view.js`, with their retired test cases replaced in `tests/dsh-go-cards.test.mjs`
+(#391, PR #392); the files still host the live mode and script card builders. ADR 0030 and its EN/ZH DSH Go reference
+prose/evidence were accepted and updated (PR #400, #401, #404; documentation only). These changes do
+not alter the rc.4 contract surface counts above.
+
+**Integration fixes in this release-preparation commit.** The merged rc.4 tree carried two
+pre-existing red gates outside the release-note edits. `tests/perf-latency.test.mjs` counted the new
+default-on background cleanup round's own state load while measuring one read call, because durable
+writes during fixture seeding arm the 250 ms repo timer (#408). Its fixture now injects a no-op
+cleanup round through the documented `cleanupRuntime` seam, so the work counters attribute only the
+measured tool call; production behavior, the assertions and the runtime's own coverage in
+`tests/cleanup-runtime.test.mjs` are unchanged. Four live prose mentions of a removed direct 2.x
+tool in the EN/ZH `docs/reference/config.md` were flagged by the R417/R418 docs guard (#413
+wording); they now name the current `tower.repo.cleanup({})` facade method and the internal cleanup
+read concern. No product code or gate was weakened. The frozen rc.3 and earlier evidence blocks are
+kept at their rc.3-tag text (the intermediate #406 edits to their historical surface counts were
+reverted) so only this newest rc.4 block describes the rc.4 surface.
+
+**Release-preparation checks and measured evidence.** The newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md) records the measured totals for this candidate; they are
+deliberately not restated here as run-local counts. They were produced by
+`node scripts/test-shards.mjs --summary <outside-tree file> -- --test-concurrency=1` over every
+`tests/*.test.mjs` file in bounded sequential batches and by `node --test tests/property/*.prop.mjs`
+(same as `npm run test:property`) over every `tests/property/*.prop.mjs` file, on the release tree
+after all package, product, test, documentation and release-notes edits, including the measured
+COMPATIBILITY row and this evidence block. The raw log and structured summary stayed in outside-tree
+temp files for the dev-only facts JSON; the runner recorded `outcome:"green"`. The timed real mount
+smoke `node scripts/mount-smoke.mjs --keep` ran on the release-preparation working tree before only
+the final evidence-wording/commit step; its exact output, duration and loaded surface are recorded
+in the newest row, and its retained temporary workspace was inspected and then removed. The
+dev-only `node scripts/release-evidence.mjs --check --facts <outside-tree file>` verifies the newest
+row and this block against structured facts derived from that green summary, raw shard log, raw
+property log and the tree; the facts JSON stays outside the tracked tree and is not committed.
+Other release-preparation checks passed: `npm run support:check` (package engines/lock, mount host
+pin, live CI matrix and newest row agree), `npm run docs:check` (`scripts/check-docs.mjs`, including
+the always-on placeholder, shell-command, guarded-constant, surface-figure and release-evidence
+checks), every `npm run docs:check:generated*` check (including generated config, tools, facade,
+events, blockers, types, components, locale and shapes references), `npm run pack:check`,
+`npm run architecture:check`, `npm run docs:check:philosophy`, `npm run docs:check:components`,
+`npm run surface:check`, `npm run deny:check`, `npm run workflow:check`, `npm run blockers:check`,
+`npm run shape:audit`, `npm run domain:check`, `npm run types:coverage`,
+`npm run types:strict:check`, `npm run types:check` (including `tsc --noEmit`, strict tsc and
+declarations), and `npm run release:prepublish` (release-check prepublish, support:check,
+docs:check, every generated-reference check and pack:check) on the committed clean tree — the
+release-check prepublish mode refuses a dirty worktree, so its component gates were run directly on
+the measured working tree before the commit. No gate, test or check was weakened and no generated
+reference was hand-edited; any generated reference whose version-bearing or counted prose changed
+was regenerated with its official package script. Known environment-only skips are the POSIX-only
+`TMPDIR` guard in `tests/live-harness.test.mjs` on Windows, the optional live GitHub smoke in
+`tests/forge-github-adapter.test.mjs`, skipped cleanly whenever `TOWER_FORGE_LIVE` is not exactly
+`1` or `GITHUB_TOKEN` is missing (when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is
+required and asserted, and its default offline coverage uses fake fetch, fake `gh` and a local bare
+remote), and the optional real-package probe in `tests/preset-allow-rc2.test.mjs`, skipped cleanly
+when the 0.3.0-rc.2 `dsh-tools`/`dsh-scope` packages named by `DSH_TOWER_RC2_PACKAGES` are not
+installed; its default offline coverage uses in-process host stubs. The real mount smoke is a
+packed-bundle host boot with no model call or browser; a live-model reviewer round, a connected-UI
+`tower-plan-review` dialog smoke, live GitHub branch-protection/checks/push-auth combinations and a
+locally live POSIX `bash` host smoke were not exercised here and remain release-environment
+verification, not claimed. No CI result is claimed.
 
 ### 3.0.0-rc.3 release evidence (2026-12-24)
 

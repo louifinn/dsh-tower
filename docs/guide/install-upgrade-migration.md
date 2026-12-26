@@ -23,6 +23,73 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 
 ## Upgrade
 
+### Upgrading from 3.0.0-rc.3 to 3.0.0-rc.4 (pre-release): automatic cleanup is on by default — act before first attach (#405–#414)
+
+`3.0.0-rc.4` is the next pre-release candidate after `3.0.0-rc.3`: it adds default-on automatic cleanup (#405–#412, documented by #413) and the npm 12 `pack:check` fix (#414). It is a pre-release for npm `next` only, **never** `latest`; `latest` stays on 2.16.0 until stable 3.0.0 ships, and rc.4 is not stable 3.0.0. Per [ADR 0024](../adr/0024-release-channels-and-issue-delivery.md), cutting rc.4 resets the 72-hour soak, which restarts from rc.4 publication. All rc.1 breaking changes and migration steps, and the rc.2 platform-shell and rc.3 guard behavior, still apply. No state field, schema version, config key or migration command is removed or rewritten for existing state: state stays schema **v5** and no data migration is required, but automatic cleanup is a default behavior change with real delete effects described below.
+
+> **Upgrade warning — default behavior change with no grace period.**
+> The next supporting 3.0 pre-release candidate, `3.0.0-rc.4`, turns automatic cleanup **on by default**. This page describes that candidate; it does not claim that `3.0.0-rc.4` is published, tagged, CI-green or that `3.0.0` is stable. Once the upgraded build is started and the Host plugin is attached to a repository, the first real cleanup trigger can immediately remove **pre-existing** checkouts that satisfy the same evidence rules as newly merged work. There is no migration marker, no grace period, no new state field and no requirement for an existing stamp. If you want to keep old checkouts, set `worktrees.autoCleanup.enabled: false` in profile and/or repository config **before starting and attaching the upgraded build**. Clean checkouts already deleted by cleanup cannot be recovered by Tower.
+
+**What the upgrade changes.** Existing state is read as-is. After the upgraded build is started and attached, the first real trigger evaluates pre-existing records without waiting for a new merge:
+
+- a `merged` mission's recorded clean main worktree that is still Git-registered at its recorded merge tip can be removed (category A), and a recorded merged worktree whose directory is already provably missing can be reconciled (category B); A/B then attempt only safe `git branch -d`;
+- a finished (`completed` or `abandoned`) survey that still records `sandbox` can have its disposable sandbox removed when the existing liveness rules prove no live owner (category C, `includeSandboxes: true`);
+- a `merged` mission's inactive, unreserved roster entry that still records a disposable `reviewCheckout` can have it removed (category D, `includeReviewCheckouts: true`);
+- a direct real child directory of the effective worktree root that is truly empty, or holds only Tower-registered `node_modules` directory links whose canonical target matches the recorded baseline target, can be removed (category F, `includeLeftovers: true`).
+
+For A/B main worktrees, dirty worktrees or moved HEADs, missing or inconsistent merge evidence (`merge-evidence-missing`), unregistered, outside-root or ownership-ambiguous items, unknown/partial leftover content and disabled categories are kept with stable reasons and no automatic action; C survey sandboxes and D review checkouts remain disposable even when dirty or detached, with their own ownership and availability keeps. **Abandoned A/B/D stay untouched by default:** `includeAbandoned` is `false`, so otherwise-eligible abandoned A/B/D rows keep `status-not-merged`. Setting `includeAbandoned: true` is an explicit opt-in (with `enabled: true`, plus `includeReviewCheckouts: true` for D) that permits abandoned A/B/D only after the existing liveness rules prove every non-terminal roster row `gone`; abandoned A still requires a clean proven checkout and no merged-tip proof, abandoned B requires provable absence and reconstructs nothing, and abandoned D requires an inactive unreserved roster entry (dirty/detached disposable) and clears only its recorded checkout. Completed and abandoned survey sandboxes are governed only by `includeSandboxes`; leftover shells only by `includeLeftovers`. Category E unrecorded registered worktrees are advisory only and are never auto-deleted; G/H/I (root non-worktree content, outside-root worktrees and branches without an eligible worktree) are outside automatic scope.
+
+**Actual timing in the merged runtime.** Starting DSH and attaching Tower in production is passive: the Host installs a per-repository state-commit hook but arms no timer. Pure reads such as `tower.repo.cleanup({})`, `tower.repo.status({})`, doctor, roster or gate views, dry-run previews and refused or unauthorized calls do nothing. The initial 250 ms round is armed by the first **durable Tower state commit** (any committed state write through the hook) or by the **first successful authorized genuinely non-read/non-dry-run Tower operation** (at most once per repository/runtime); approved takeovers/background job Towers also reach the same hook. This is independent of the mission scheduler being paused or enabled and needs no live mission owner agent. Once attached and triggered, the round runs after a fixed 250 ms debounce, coalesces notifications and is single-flight with at most one queued rerun; a success may schedule one harmless convergence round. Only the explicit embedder/test API `runtime.attach(tower)` arms directly on attach; production `openTower` never calls it. Restart/HMR disposal cancels future timers; the next normal trigger after restart recomputes from persisted state. There is no background daemon when the Host is not running.
+
+**If you want to preserve existing work.** Before first starting and attaching `3.0.0-rc.4`, set the effective master switch off in profile config and/or repository config (`<git-common-dir>/dsh-tower/config.json`). Layering is code defaults < profile < repository per key, so a repository's explicit `enabled: true` overrides a profile `enabled: false`; the read-only report's `settings` is authoritative. Setting `enabled: false` in the repository config protects that repository; setting it in both layers is the conservative fleet default.
+
+```yaml
+# profile config under the dsh-tower plugin row
+worktrees:
+  autoCleanup:
+    enabled: false
+```
+
+```json
+{
+  "worktrees": {
+    "autoCleanup": {
+      "enabled": false
+    }
+  }
+}
+```
+
+To stop only one category while keeping A/B cleanup, set `includeSandboxes: false` (C only), `includeReviewCheckouts: false` (D only) or `includeLeftovers: false` (F only). Abandoned A/B/D already require the separate `includeAbandoned: true` opt-in. All five keys are strict booleans; non-plain sections or non-boolean values fail `config-invalid`, unknown nested keys fail `config-unknown-key`, there is no coercion and no environment-variable, CLI or per-call override. With `enabled: false` the automatic runtime performs no locks, state/activity writes or deletions, while explicit manual `tower.repo.teardown({})`, manual review cleanup, merges, state commits and the scheduler keep working. For A/B main worktrees, dirty or unknown items stay untouched, and abandoned A/B/D stay off without `includeAbandoned: true`; finished survey sandboxes remain in scope under `includeSandboxes: true`, and dirty or detached review checkouts remain disposable. The cleaner never invokes archive, adds no new archive rule, and creates no backup; existing stamps written by cleanup can satisfy archive's existing eligibility on archive's normal path.
+
+**Inspect first, read-only.** Inside `tower_script`, `await tower.repo.cleanup({})` returns the effective `settings`, state-only `inventory`, category-E `advisory`, pure preview `plan` (per-item decisions with stable reasons, aggregate counts) and bounded recent actual cleanup `activity`. It never cleans, deletes, writes state/activity, acquires a lock, arms a timer or invokes the runtime; it remains inert whether cleanup is enabled or disabled. Use it before any real trigger (or with the master switch off) to see what the current rules would keep or remove and, afterward, which real outcomes were recorded. State remains authoritative; `activity.jsonl` is bounded, best-effort history.
+
+**Steps.**
+
+1. **Decide and set preservation before first attach of rc.4.** If any pre-existing clean merged main worktree, finished survey sandbox, review checkout or leftover shell should be kept, write the effective `worktrees.autoCleanup.enabled: false` in profile and/or repository config (`<git-common-dir>/dsh-tower/config.json`) **before** the upgraded build is started and attached (see the YAML/JSON examples above). The repository layer wins per key: a repository's explicit `enabled: true` overrides a profile `enabled: false`, so setting it in both layers is the conservative fleet default. To keep one category only, leave `enabled: true` and set `includeSandboxes: false` (C only), `includeReviewCheckouts: false` (D only) or `includeLeftovers: false` (F only); abandoned A/B/D already require the separate `includeAbandoned: true` opt-in.
+2. **Update the installed package from the existing rc.3 profile using a rc.4 upgrade script.** Run `scripts/upgrade-profile.mjs` from the 3.0.0-rc.4 release checkout (or from a newly installed rc.4 package once it is in place); the dry run writes nothing:
+
+   ```bash
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.4
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.4 --apply
+   ```
+
+   The upgrade script shipped inside an rc.3 profile predates #390: it can pin and install rc.4, but it cannot perform the legacy-UI pass. If you use that rc.3 script instead of the rc.4 script above, after it installs rc.4 rerun the newly installed rc.4 script with `node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.4 --apply` to run the legacy detection and migration before restarting.
+
+   The rc.4 script's `--apply` backs up `package.json`/`pnpm-workspace.yaml` as `.bak-3.0.0-rc.4`, sets the `dsh-tower` dependency to `3.0.0-rc.4`, appends `|| 3.0.0-rc.4` to the `dsh-tower@…` entry under `minimumReleaseAgeExclude`, runs `pnpm install --prefer-offline` in the profile and polls for the installed version; it restores the profile on failure and never reloads or starts the Host. The rc.4 script detects legacy `dsh-tower-ui`/`tower-ui` profile remnants and lists them under `PENDING LEGACY UI MIGRATION`; its `--apply` migrates them with backups or stops with the exact remediation. Then verify from the profile directory:
+
+   ```bash
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # must print 3.0.0-rc.4
+   ```
+
+3. **Restart DSH after replacing the package** (or reload the Host/profile if your setup supports it), then refresh an open Web Client page. The upgrade script itself never reloads the Host. The preservation settings from step 1 must already be effective at this first attach; do not rely on a later edit or on a grace period. No state edit and no migration command are required for rc.4, and do not hand-edit `state.json` for this upgrade (the rc.1 backup advice still applies before replacing the package).
+4. **Confirm and inspect read-only.** `tower_mode` should report `pluginVersion: "3.0.0-rc.4"` and the expected `allowAgentControl`; `inspect(await tower.repo.doctor({}))` inside `tower_script` should show the same `ptc-runtime`/`workspace-identity` and conditional rows as before. `inspect(await tower.repo.cleanup({}))` shows the effective `settings` (authoritative after layering), state-only `inventory`, `advisory`, pure preview `plan` and bounded recent `activity`, without cleaning, writing or arming cleanup. With `enabled: false` the automatic runtime takes no lock, writes nothing and deletes nothing, while manual `tower.repo.teardown({})`, manual review cleanup, merges, state commits and the scheduler keep working. To opt back into automatic reclamation later, remove the disabling override and perform a normal Tower mutation or state commit; the first round can then reclaim pre-existing eligible records without a new merge.
+5. **Coming from 2.16.0 or earlier, from rc.1 without rc.2/rc.3, or if you skipped part of the 3.0 migration**, follow the rc.3, rc.2 and rc.1 sections below unchanged (use `3.0.0-rc.4` as the target version in their commands). All rc.1 breaking notes, rc.2 shell behavior and rc.3 guard behavior still apply.
+
+**Verification caveat.** The real rc.4 mount smoke is measured on a Windows host against DSH `0.3.0-rc.4`; the POSIX `bash` path remains covered by offline platform tests and the Linux CI matrix and is not claimed as locally live-verified here. Measured release evidence is recorded in the newest [COMPATIBILITY.md](../../COMPATIBILITY.md) row. No rc.4 npm publication, tag, CI result or GitHub Release is claimed by this guide.
+
+For the complete rules, every category's evidence and limits, failure/reconciliation behavior and the preservation checklist, see the [Automatic cleanup guide](automatic-cleanup.md); generated key/default rows are in the [Config reference](../reference/config.md), and the full read-only report contract is in the [Tools reference](../reference/tools.md).
+
 ### Upgrading from 3.0.0-rc.2 to 3.0.0-rc.3 (pre-release)
 
 `3.0.0-rc.3` is a targeted pre-release correction to the `3.0.0-rc.2` candidate. It contains three
@@ -208,9 +275,9 @@ implementation issues (#263, #266, #267, #274, #275, #276, #277, #357, #358, #35
 **pre-release published to npm `next`**, never to `latest`. `latest` stays on 2.16.0 until the stable
 3.0.0 release. Do not treat this candidate as stable 3.0.0; see
 [ADR 0024](../adr/0024-release-channels-and-issue-delivery.md) for the soak and release policy.
-This guide is the 2.16.0 → 3.0.0-rc.1 migration path. For the current `3.0.0-rc.3` candidate, start
-with the rc.2 → rc.3 and rc.1 → rc.2 sections above; this rc.1 migration remains valid history and
-is still the base path from 2.16.0.
+This guide is the 2.16.0 → 3.0.0-rc.1 migration path. For the current `3.0.0-rc.4` candidate, start
+with the rc.3 → rc.4, rc.2 → rc.3 and rc.1 → rc.2 sections above; this rc.1 migration remains valid history and
+is still the base path from 2.16.0 (use `3.0.0-rc.4` as the target version in its commands).
 
 **Requirements and host floor.**
 
@@ -693,6 +760,33 @@ uninstall.
   Tower process against the same state while upgrading.
 
 ## Migration notes
+
+- **3.0.0-rc.3 → 3.0.0-rc.4 — pre-release with default-on automatic cleanup, no data migration**: follow the
+  [3.0.0-rc.3 → 3.0.0-rc.4 upgrade guide](#upgrading-from-300-rc3-to-300-rc4-pre-release-automatic-cleanup-is-on-by-default--act-before-first-attach-405414) above.
+  rc.4 adds automatic cleanup on by default (#405–#412, user docs #413) and fixes `pack:check` for
+  npm 12 keyed JSON (#414). **Before first starting and attaching rc.4**, set effective
+  `worktrees.autoCleanup.enabled: false` in profile and/or repository config if pre-existing eligible
+  clean merged main worktrees, finished survey sandboxes, merged-mission review checkouts or leftover
+  shells must be preserved: there is no grace period or migration marker, the first real cleanup
+  trigger can immediately remove them, and clean checkouts deleted by cleanup cannot be restored by
+  Tower. All five `worktrees.autoCleanup` booleans are strict with defaults `enabled: true`,
+  `includeAbandoned: false`, `includeSandboxes: true`, `includeReviewCheckouts: true` and
+  `includeLeftovers: true`; layering is code defaults < profile < repository per key, non-plain
+  groups or non-boolean values fail `config-invalid`, unknown nested keys fail `config-unknown-key`,
+  and no environment/CLI/per-call override exists. For A/B main worktrees, dirty, moved HEAD,
+  unprovable or unknown evidence stays; default `includeAbandoned: false` excludes only abandoned
+  A/B/D; completed or abandoned survey sandboxes remain in scope under `includeSandboxes: true` even
+  when dirty or lacking merge/HEAD evidence; dirty or detached review checkouts remain disposable;
+  C and F never consult `includeAbandoned`. Use read-only `await tower.repo.cleanup({})` to inspect
+  effective settings, inventory, preview plan and recent activity without cleaning, writing or arming
+  cleanup. Manual teardown remains available, archive policy is unchanged, and failures are truthful
+  history, not a retry queue. The Host floor (`0.3.0-rc.2+` with `ctx.ptcRuntime`, verified on
+  `0.3.0-rc.4`), Node `>=24.9`, state schema **v5**, **83** config keys in **24** sections, **3**
+  tools (**2** mounted by default), **65** `tower_script` methods in 15 namespaces, 12 visible
+  components, 28 process-local events, 16 automatic event types from 9 sources, 60 tool error codes
+  and 48 blocker codes apply; everything else stays at its rc.3 default. Update the package to
+  `3.0.0-rc.4`, restart DSH, and confirm `tower_mode` reports `3.0.0-rc.4`. All rc.3, rc.2 and rc.1
+  notes below remain applicable.
 
 - **3.0.0-rc.2 → 3.0.0-rc.3 — pre-release fixes, no data migration**: follow the
   [3.0.0-rc.2 → 3.0.0-rc.3 upgrade guide](#upgrading-from-300-rc2-to-300-rc3-pre-release) above.
@@ -2227,7 +2321,7 @@ uninstall.
 - **PR mode is stricter, not looser.** Build missions in PR mode require a clean Tower review with `merge` recommendation bound to the PR head even when `review.mode` is `optional`; artifacts keep their head-bound human acceptance. The provider merge is sent with the accepted `headSha`; squash/rebase land a provider commit that Tower records as `mergedCommit` with `landingOrigin:"pr-tower"`. External or human merges reconcile to `merged` with `landingOrigin:"pr-external"` and are never double-merged. Closed-unmerged PRs record `closed` + `pr-closed` without marking the mission merged.
 - **New state fields (additive optional):** `mission.landing`, `mission.pr`, `mission.landingOrigin`, root `forgeIntent`/`forgeSeq`. New explicit automatic events: `tower.mission.pr-opened`, `tower.mission.pr-merged`, `tower.mission.pr-stale`, `tower.mission.pr-closed` (one durable notice each, one best-effort wake through existing routing). New stable error `forge-unavailable` and merge blocker codes `forge-unavailable`, `unauthenticated`, `unreachable`, `stale-head`, `protected`, `method-not-allowed`, `pr-closed`, `forge-intent-pending` (final counts: 60 tool error codes, 48 blocker codes; 9 automatic event sources and 16 typed event names).
 - **Raw experimental forge plugin:** Tower now owns a gated path, but the foreign plugin remains `warn+allow` and is reported by doctor without being auto-disabled. Keep it unmounted during Tower PR runs (or land through one path at a time) so raw forge tools cannot become an unguarded second bypass.
-- **Optional live smoke:** `tests/forge-github-adapter.test.mjs` skips the live GitHub check cleanly unless `TOWER_FORGE_LIVE` is exactly `1` and `GITHUB_TOKEN` is set; when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted. Default tests use fake fetch, a fake gh binary and a fake provider over a local bare remote, never the network. The candidate package version is **3.0.0-rc.3** (pre-release on `next`, not stable 3.0.0). See [forge.md](../reference/forge.md).
+- **Optional live smoke:** `tests/forge-github-adapter.test.mjs` skips the live GitHub check cleanly unless `TOWER_FORGE_LIVE` is exactly `1` and `GITHUB_TOKEN` is set; when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted. Default tests use fake fetch, a fake gh binary and a fake provider over a local bare remote, never the network. The candidate package version is **3.0.0-rc.4** (pre-release on `next`, not stable 3.0.0). See [forge.md](../reference/forge.md).
 
 ## Uninstall
 

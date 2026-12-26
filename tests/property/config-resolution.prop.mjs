@@ -135,6 +135,13 @@ runProperty({
     // #M39/#M66: `review.mode` is always one of the three documented values, and
     // the resolved shape carries no alias mirror any more: the one-release
     // `review.requireReview` boolean was removed in 2.8.0.
+    // #406: every valid config resolves the nested autoCleanup policy to
+    // exactly the five independent booleans, whether the raw layer omitted the
+    // section, sent an empty object or sent a partial boolean object.
+    assert.deepEqual(Object.keys(resolved.worktrees.autoCleanup).sort(), ['enabled', 'includeAbandoned', 'includeLeftovers', 'includeReviewCheckouts', 'includeSandboxes'])
+    for (const key of ['enabled', 'includeAbandoned', 'includeSandboxes', 'includeReviewCheckouts', 'includeLeftovers']) {
+      assert.equal(typeof resolved.worktrees.autoCleanup[key], 'boolean', `worktrees.autoCleanup.${key} resolves to a boolean`)
+    }
     assert.ok(['off', 'optional', 'required'].includes(resolved.review.mode), 'review.mode resolves to one of the three modes')
     assert.equal('requireReview' in resolved.review, false, 'the removed alias is not materialized')
   },

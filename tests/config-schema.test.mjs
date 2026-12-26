@@ -104,10 +104,19 @@ test('header counts, rows and defaults derive from the schema and the baseline',
   const rows = configReferenceRows()
   assert.deepEqual(rows.map((row) => row.key), surface.keys)
   for (const row of rows) {
-    const [group, key] = row.key.includes('.') ? row.key.split('.') : [null, row.key]
-    const resolved = group === null ? defaults[key] : defaults[group]?.[key]
+    // #406: counted keys may be nested more than one level (a boolean-switch
+    // group such as worktrees.autoCleanup.*), so resolve the full dotted path
+    // instead of assuming group.child only.
+    const resolved = row.key.split('.').reduce((current, part) => (current == null ? undefined : current[part]), defaults)
     assert.equal(row.value, resolved === undefined ? '' : JSON.stringify(resolved), row.key)
     assert.notEqual(row.description, '', `${row.key} has a description in the schema`)
+  }
+  // The generated reference includes one row per counted autoCleanup key, each
+  // carrying its own boolean default rather than the parent object default.
+  for (const key of ['enabled', 'includeAbandoned', 'includeSandboxes', 'includeReviewCheckouts', 'includeLeftovers']) {
+    const row = rows.find((entry) => entry.key === `worktrees.autoCleanup.${key}`)
+    assert.ok(row, `generated rows include worktrees.autoCleanup.${key}`)
+    assert.equal(row.value, JSON.stringify(defaults.worktrees.autoCleanup[key]))
   }
   assert.equal(rows.length, surface.count)
 })

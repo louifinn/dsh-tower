@@ -142,8 +142,9 @@ test('types coverage: every root entry point and host module is in the shipped r
   // host/doctor-model-routing.js (read-only pool/routes/legacy-key doctor row),
   // so the directory carries 68. M326 adds host/scheduler-runtime.js,
   // host/plan-review-human.js and host/doctor-plan-review.js, so the directory
-  // carries 71.
-  assert.equal(hostModules.length, 71)
+  // carried 71. #408 adds host/cleanup-runtime.js (the per-plugin debounced
+  // automatic cleanup runtime), so the directory carries 72.
+  assert.equal(hostModules.length, 72)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 

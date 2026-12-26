@@ -618,6 +618,10 @@ export interface MissionCheckpoint {
 export interface BuildMission extends MissionBase {
   kind: 'build'
   worktree?: MissionWorktree | null
+  /** #408: committed timestamp when automatic or explicit cleanup removed/reconciled the recorded worktree; absent while the record still names a live checkout. */
+  worktreeRemovedAt?: number
+  /** Last safe `git branch -d` refusal/failure retained after worktree removal; cleared when the branch is deleted. */
+  branchDeleteError?: string
   /** #264 Phase 1: bounded checkpoints on this mission's branch history. */
   checkpoints?: MissionCheckpoint[]
   /** #264 Phase 1: last allocated checkpoint sequence. */
@@ -665,6 +669,10 @@ export interface SurveyMission extends MissionBase {
 export interface ArtifactMission extends MissionBase {
   kind: 'artifact'
   worktree?: MissionWorktree | null
+  /** #408: committed timestamp when automatic or explicit cleanup removed/reconciled the recorded worktree; absent while the record still names a live checkout. */
+  worktreeRemovedAt?: number
+  /** Last safe `git branch -d` refusal/failure retained after worktree removal; cleared when the branch is deleted. */
+  branchDeleteError?: string
   mergedCommit?: string | null
   mergedAt?: number | null
   /** Declared deliverables: concrete paths inside the scope, committed at the tip. */
@@ -830,6 +838,269 @@ export interface InspectMissionDetailProjection {
   fields?: string[]
   detailFields?: string[]
   reviews?: ReviewProjection
+}
+
+/**
+ * #406/#412: the five effective `worktrees.autoCleanup` booleans after code
+ * default < profile < repository layering. `includeAbandoned` defaults false:
+ * true (with enabled true) extends A/B/D cleanup to abandoned missions after
+ * the existing liveness gate, and D additionally obeys includeReviewCheckouts.
+ * A read-only `tower_inspect({view:"cleanup"})` reports these without adding
+ * any cleanup runtime or write surface.
+ */
+export interface CleanupSettings {
+  enabled: boolean
+  includeAbandoned: boolean
+  includeSandboxes: boolean
+  includeReviewCheckouts: boolean
+  includeLeftovers: boolean
+}
+
+/**
+ * #406: one state-derived residual inventory group. `count` equals the sum of
+ * `byStatus`; every mission status starts at zero. `reviewCheckouts.byStatus`
+ * also carries the explicit `unlinked` bucket for roster rows whose mission is
+ * not in current state.
+ */
+export interface CleanupInventoryGroup {
+  count: number
+  byStatus: Record<string, number>
+}
+
+/** #406: residual inventory derived only from committed state, independent of the enabled switch. */
+export interface CleanupInventory {
+  worktrees: CleanupInventoryGroup
+  sandboxes: CleanupInventoryGroup
+  reviewCheckouts: CleanupInventoryGroup
+}
+
+/**
+ * #406: one category-E advisory row. It is factual registration data followed
+ * by the stable `unrecorded-worktree` reason only: never a removable or
+ * executable candidate decision.
+ */
+export interface CleanupAdvisoryWorktree {
+  name: string
+  path: string
+  branch: string | null
+  head: string | null
+  reason: 'unrecorded-worktree'
+}
+
+/**
+ * #406: category-E Git-registered, state-unrecorded/unreserved worktrees inside
+ * the effective worktree root. When Git/worktree-list evidence is unavailable,
+ * `available` is false, `count` is null, `items` is empty and `reason` is one
+ * of the stable unavailability codes (or null when `available` is true).
+ */
+export interface CleanupAdvisoryEvidence {
+  category: 'E'
+  available: boolean
+  reason: 'cancelled' | 'git-timeout' | 'git-unavailable' | 'worktree-list-failed' | null
+  root: string
+  count: number | null
+  items: CleanupAdvisoryWorktree[]
+}
+
+/** #407/#409/#410/#411/#412: preview action vocabulary for the read-only cleanup plan. `remove` is a proven live A worktree (merged, or opted-in abandoned and clean), C sandbox, D review checkout (merged, or opted-in abandoned with the liveness gate and includeReviewCheckouts) or eligible F leftover shell, `reconcile` a proven vanished B/C record or missing D review checkout (including opt-in abandoned B), `keep` any refusal. Nothing is executed. */
+export type CleanupPlanAction = 'remove' | 'reconcile' | 'keep'
+/** #407/#409/#410/#411/#412: decision categories in the combined read-only plan: main worktrees (`worktree`, merged A/B or opted-in abandoned A/B), finished-survey sandboxes (`sandbox`, C independent of includeAbandoned), roster review checkouts (`review-checkout`, merged D or opted-in abandoned D) and direct-root empty/link-only leftover shells (`leftover`, F independent). */
+export type CleanupPlanCategory = 'worktree' | 'sandbox' | 'review-checkout' | 'leftover'
+/**
+ * #407/#409/#410/#411/#412: stable machine reasons for the cleanup plan. `eligible` accompanies
+ * an otherwise safe `remove`/`reconcile` when the effective switches allow it;
+ * `auto-cleanup-disabled` replaces only an otherwise eligible action when
+ * effective `enabled` is false, and `category-disabled` only an otherwise
+ * eligible C sandbox (`includeSandboxes:false`), D review checkout
+ * (`includeReviewCheckouts:false`) or F leftover (`includeLeftovers:false`)
+ * action (master off wins). Every other value is a safety rejection or explicit
+ * unavailable evidence; safety reasons stay honest even when switches are off.
+ * For abandoned A/B/D, `live-owner` (normalized live/quiet/unknown with an
+ * authoritative catalog) and `liveness-unavailable` (missing/unreadable catalog)
+ * gate every action; an otherwise-eligible abandoned row with
+ * `includeAbandoned:false` stays `status-not-merged`, while master
+ * `enabled:false` keeps `auto-cleanup-disabled`. `review-checkout-active` keeps
+ * an active reviewer's checkout, `active-reservation` keeps a reserved/in-flight-claimed
+ * checkout or leftover shell, and `landed-unrecorded` is an advisory, never a
+ * reason. F adds `state-referenced` (claimed by a live worktree/sandbox/review
+ * record), `registered-worktree` (Git-registered, including advisory-only E
+ * orphans), `leftover-file`, `leftover-directory` (nested real content),
+ * `leftover-unregistered-link`, `leftover-link-unresolvable`
+ * (dangling/unresolvable), `leftover-link-not-directory`,
+ * `leftover-link-mismatch` (retargeted/changed identity), `leftover-link-unverifiable`
+ * (recorded baseline target evidence unavailable) and `leftover-unknown-entry`.
+ */
+export type CleanupPlanReason =
+  | 'eligible'
+  | 'dirty'
+  | 'head-moved'
+  | 'merge-evidence-missing'
+  | 'status-not-merged'
+  | 'not-registered'
+  | 'path-outside-root'
+  | 'ownership-unclear'
+  | 'auto-cleanup-disabled'
+  | 'category-disabled'
+  | 'survey-not-finished'
+  | 'live-owner'
+  | 'liveness-unavailable'
+  | 'review-checkout-active'
+  | 'active-reservation'
+  | 'state-referenced'
+  | 'registered-worktree'
+  | 'leftover-file'
+  | 'leftover-directory'
+  | 'leftover-unregistered-link'
+  | 'leftover-link-unresolvable'
+  | 'leftover-link-not-directory'
+  | 'leftover-link-mismatch'
+  | 'leftover-link-unverifiable'
+  | 'leftover-unknown-entry'
+  | 'root-unavailable'
+  | 'directory-unavailable'
+  | 'cleanliness-unavailable'
+  | 'git-unavailable'
+  | 'git-timeout'
+  | 'cancelled'
+  | 'worktree-list-failed'
+/** #407: advisory vocabulary attached to a kept non-merged row when read-only Git evidence proves its work landed. Never executable. */
+export type CleanupPlanAdvisory = 'landed-unrecorded'
+/**
+ * #407/#409/#410/#411/#412: one read-only per-item cleanup decision. `category` distinguishes
+ * the main-worktree slice (`worktree`, A live `remove` / B missing
+ * `reconcile`), the finished-survey sandbox slice (`sandbox`, C remove of a live
+ * registered checkout / reconcile of a proven missing directory), the
+ * roster review-checkout slice (`review-checkout`, D remove of a live
+ * registered directory / reconcile of a proven missing directory; the runtime's
+ * D removal helper also clears a proven-empty residual shell during that
+ * registered removal; never requires clean/attached HEAD) and the F direct-root
+ * leftover slice (`leftover`, `missionId:null`, remove only a truly empty shell
+ * or one holding only Tower-registered target-identity-matching node_modules
+ * directory links). Merged A/B/D keep their existing rules and ignore
+ * `includeAbandoned`; abandoned A/B/D rows appear with their honest keep
+ * reasons (including safety/danger reasons) regardless of the opt-in switch,
+ * and become `eligible` only with the explicit opt-in, a proven-gone liveness
+ * gate and (for D) `includeReviewCheckouts`. C/F rows are emitted regardless
+ * and stay governed by their own categories. `path` is the normalized
+ * recorded/direct-child path, or null for a malformed record. `advisories`
+ * stays separate from action/reason.
+ */
+export interface CleanupPlanDecision {
+  category: CleanupPlanCategory
+  missionId: string | null
+  path: string | null
+  action: CleanupPlanAction
+  reason: CleanupPlanReason
+  advisories: CleanupPlanAdvisory[]
+}
+/** #407/#409/#410/#411/#412: decision aggregates. `total` equals the sum of `byCategory` and the sums of `byAction`/`byReason`; `byAdvisory` counts advisories separately and never contributes to action/reason totals. Abandoned opt-in decisions/counts use the same rows and aggregate vocabulary. */
+export interface CleanupPlanAggregates {
+  total: number
+  byCategory: Record<string, number>
+  byAction: Record<CleanupPlanAction, number>
+  byReason: Record<CleanupPlanReason, number>
+  byAdvisory: Record<CleanupPlanAdvisory, number>
+}
+/**
+ * #407/#409/#410/#411/#412: pure read-only preview plan for recorded live main worktrees,
+ * still-recorded finished-survey sandboxes, still-recorded roster review
+ * checkouts and direct-root leftover shells. One `decisions` row per applicable
+ * mission record in state order, then one D row per roster entry still
+ * recording `reviewCheckout` in roster order, then one F row per observed
+ * direct-child leftover candidate in observation order (`missionId:null`).
+ * Abandoned A/B/D rows are decided by the explicit includeAbandoned opt-in and
+ * the existing liveness gate; C and F ignore that opt-in. `readOnly: true` and
+ * the absence of any executable flag make clear that no deletion,
+ * reconcile/field clear, Git write, state/activity write, lock or timer happens
+ * in this read model.
+ */
+export interface CleanupPlan {
+  category: 'cleanup'
+  readOnly: true
+  decisions: CleanupPlanDecision[]
+  aggregates: CleanupPlanAggregates
+}
+
+/**
+ * #408/#409/#410/#411/#412: activity row vocabulary appended by the automatic cleanup runtime
+ * only for real outcomes. `removed` is a physically deleted A worktree (merged
+ * or opted-in abandoned), C survey sandbox, D review checkout (merged or
+ * opted-in abandoned) or F leftover shell, `reconciled` a proven-missing record
+ * compensated without deletion (`worktreeRemovedAt`, `sandboxRemovedAt` or a
+ * cleared roster `reviewCheckout`; never F), and `failed` an actual physical
+ * attempt that failed or was refused, including partial F link-unlink/rmdir
+ * failure: it writes no state success stamp or cleared field. Failures before
+ * a destructive attempt, or a state commit that fails after deletion, are not
+ * reported as `failed` events. Pure keeps append nothing. Merged and opted-in
+ * abandoned A/B/D share the same category/outcome/branch contract; abandoned
+ * activity text names the abandoned worktree or mission truthfully.
+ * F success/failure never writes mission/roster state and never self-triggers;
+ * a partial unlink leaves a shell a later normal trigger can classify again. A
+ * retained branch never upgrades a real removal to failed.
+ */
+export type CleanupActivityOutcome = 'removed' | 'reconciled' | 'failed'
+/** #403 category vocabulary; #408 emits `worktree`, #409 adds `sandbox`, #410 adds `review-checkout` and #411 emits `leftover`. */
+export type CleanupActivityCategory = 'worktree' | 'sandbox' | 'review-checkout' | 'leftover'
+/** Branch annotation outcome on a real success activity row. */
+export type CleanupBranchOutcome = 'deleted' | 'retained'
+/**
+ * #408: optional branch annotation on a removed/reconciled cleanup activity
+ * row. A refusal/failure of `git branch -d` retains the branch with the bounded
+ * raw error while the top-level outcome stays `removed`/`reconciled`.
+ */
+export interface CleanupBranchNote {
+  name: string
+  outcome: CleanupBranchOutcome
+  error?: string
+}
+/**
+ * #408/#410: one actual cleanup event projected from the bounded activity tail.
+ * `reason` is a stable machine code on failed attempts and is omitted on
+ * success; `error` is bounded raw diagnostic text. `at` is the activity row
+ * time (null only for a hand-written/legacy row without a numeric timestamp).
+ */
+export interface CleanupActivityEvent {
+  at: number | null
+  type: 'cleanup'
+  text: string
+  category: CleanupActivityCategory
+  missionId?: string
+  path?: string
+  outcome: CleanupActivityOutcome
+  reason?: string
+  error?: string
+  branch?: CleanupBranchNote
+}
+/**
+ * #408/#409/#410: bounded read-only window over actual cleanup activity. `tailLimit`
+ * is the maximum rows visible, `inspected` is how many recent activity rows
+ * were read (at most `tailLimit + 1`), and `truncated` is true when older rows
+ * exist before the window; `null` means the window could not be read. `totals`,
+ * `branches` and `byCategory` (zero-initialized for every category and outcome)
+ * aggregate only the visible events and are never lifetime counts.
+ * `available:false` with `reason:"activity-tail-unavailable"` infers no events.
+ */
+export interface CleanupActivityWindow {
+  available: boolean
+  reason: 'activity-tail-unavailable' | null
+  tailLimit: number
+  inspected: number
+  truncated: boolean | null
+  events: CleanupActivityEvent[]
+  totals: { removed: number, reconciled: number, failed: number }
+  branches: { deleted: number, retained: number }
+  byCategory: Record<CleanupActivityCategory, { removed: number, reconciled: number, failed: number }>
+}
+
+/** #406/#407/#408/#409/#410/#411/#412: read-only `tower_inspect` cleanup view result (never writes state, Git, files or activity). It reports effective settings, state-derived inventory by status (including abandoned records), the preview plan with opted-in abandoned A/B/D decisions/reasons/aggregates and recent actual cleanup events. */
+export interface CleanupView {
+  view: 'cleanup'
+  settings: CleanupSettings
+  inventory: CleanupInventory
+  advisory: CleanupAdvisoryEvidence
+  plan: CleanupPlan
+  /** #408/#409/#410/#411/#412: bounded recent actual cleanup activity window with explicit truncation and per-category outcome counts (abandoned worktree/review-checkout events share these categories). */
+  activity: CleanupActivityWindow
 }
 export interface Finding {
   id: string

@@ -236,7 +236,7 @@ deterministic fixture shapes. It is opt-in locally: `npm run bench:tools` is not
 `npm run check`, the required CI contexts or any release gate. Since #348 the separate CI `perf` job
 runs a bounded benchmark and the dual performance gate, and the doctor `perf-latency` row reports the
 latest recorded run (see [Dual performance gate (#348)](#dual-performance-gate-348)). The committed
-gate baseline is measured on a shared Windows host, not in a quiet lab, so the gate policy matches the
+gate baseline was originally measured on a shared Windows host, not in a quiet lab (its six cleanup rows now come from the Linux CI runner), so the gate policy matches the
 environment it actually runs in; the #347 harness is the measurement oracle that produces the report.
 Precise SLO tracking on a noise-controlled or scheduled precision bench remains later work and is not
 the committed baseline. #349's Phase-1 synchronous fast path is
@@ -314,6 +314,7 @@ Measured call-SLO rows (all tool cells are the real `tower_script` registration)
 | `tower.mission.preflight({ missionId })` | `preflight` / default | merge-gate read (a complete gate verdict with blockers) |
 | `tower.mission.findings({ missionId })` | `findings` / mission | structured review findings of the fixture's findings mission |
 | `tower.repo.doctor({})` | `doctor` / default | bounded health contract |
+| `tower.repo.cleanup({})` | `cleanup` / default | read-only cleanup report: effective cleanup settings, state-only residual inventory, category-E unrecorded-worktree advisory, the pure A/B/C/D/F preview plan with decisions and aggregates, and the bounded recent actual cleanup activity window with truncation (#406–#412) |
 | `tower.finding.list({})` | none / `list` | read-only reported-finding list projection |
 | `tower.lock.status({})` | none / `status` | read-only state/commit/workspace lock status |
 | `tower.job.list({})` | none / `tower-jobs` | read-only durable-job ledger |
@@ -321,13 +322,15 @@ Measured call-SLO rows (all tool cells are the real `tower_script` registration)
 | `tower.agent.send({ to, subject, body })` | none / `queued-worker` | real message persistence to inactive fixture worker (queued, no wake) |
 | `tower.inbox.list({ limit: 20 })` | none / `tower-read` | real read of the tower caller's inbox through the pure facade path |
 
-That is **13 real `tower_script` rows per fixture**, 78 across the six fixtures. The six report concern labels
-(`status`, `roster`, `diff`, `preflight`, `findings`, `doctor`) are retained historical view-bucket names for
-compare-by-concern reporting; they are no longer direct Host tools. `plan` remains an explicit N/A concern with the
-reason that the historical inspect vocabulary never registered it. No live tool is intentionally blocking since
-3.0.0; the report keeps a separate always-empty `blocking` section for schema/history compatibility.
+That is **14 real `tower_script` rows per fixture**, 84 across the six fixtures. The seven report concern labels
+(`status`, `roster`, `diff`, `preflight`, `findings`, `doctor`, `cleanup`) name read concerns for
+compare-by-concern reporting; they are no longer direct Host tools. The first six keep their historical labels, and
+`cleanup` is the seventh registered read concern added by #406 through the read-only `repo.cleanup` facade method; #407–#412 extend that same method's read-only reply with the worktree plan, sandbox C, review-checkout D, leftover-shell F, opted-in abandoned A/B/D decisions and the bounded actual cleanup activity window without adding a tool or a measured row.
+`plan` remains an explicit N/A concern with the reason that the historical inspect vocabulary never registered it.
+No live tool is intentionally blocking since 3.0.0; the report keeps a separate always-empty `blocking` section for
+schema/history compatibility.
 
-The registered surface is exactly three tools. Only `tower_script` is measured (13 rows per fixture). The two other
+The registered surface is exactly three tools. Only `tower_script` is measured (14 rows per fixture). The two other
 registered tools have explicit N/A entries with reasons: `tower_mode` is the public Host-entry session-mode
 affordance outside the script handler matrix, and optional `tower_reload` asks Host HMR to reload the plugin and is
 not a Tower data path. The runner computes coverage against the live facade registration and read-concern labels; a
@@ -449,10 +452,10 @@ fixtures deliberately differ in state, worktree, diff and roster sizes, and `inj
 show the explicit delay's effect rather than real disk speed. Markdown is rendered from the same report
 object, so every number, flag count, self-check value and N/A reason in it matches the JSON.
 
-<!-- r417-historical:begin: #349 direct-tool measurements, superseded by the 78-row facade baseline above -->
+<!-- r417-historical:begin: #349 direct-tool measurements, superseded by the 84-row facade baseline above -->
 ### Sync fast path measurements #349 (historical direct-tool measurements)
 
-> **Historical only.** The before/after numbers in this subsection were measured on the removed 2.x direct tools. They are retained as optimization history and are not live tool names or the current baseline; see the 78-row M323 facade recapture above.
+> **Historical only.** The before/after numbers in this subsection were measured on the removed 2.x direct tools. They are retained as optimization history and are not live tool names or the current baseline; see the 84-row #406/R446 facade recapture above.
 
 The measured before/after table is in [performance report #349](../operations/perf-349.md). Before numbers
 were the full six-fixture matrix at harness defaults (`--reps 15 --warmup 2`, base `d91b72a`); after numbers
@@ -479,21 +482,24 @@ measurement data only: volatile `generatedAt` timestamps and `environment` (`nod
 the full report's metadata and never enter the baseline; `parseBaseline(text)` validates schema, version and
 row shape and rejects volatile timestamp injection. The committed baseline is
 [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), generated with the harness as the
-measurement oracle on a **shared Windows host** (not a quiet lab). M323 regenerated it for the
+measurement oracle: the original rows came from a **shared Windows host** (not a quiet lab) and the
+six `repo.cleanup` rows were later recaptured from the Linux CI report. #406/R446 recaptured it for the
 3.0 facade with the harness defaults `--reps 15 --warmup 2` on clean commit
-`c3ef7d5361d04b6f973e707da57301df5e8c49ca` (`sourceDirty:false`): 13 real `tower_script` call-SLO rows
-per fixture across the six fixtures, **78 rows total**. Every measured row invokes the registered
-`tower_script` tool and awaits a generated `tower.*` method; removed 2.x tool names are not live rows.
-The six read concerns keep their historical labels (status, roster, diff, preflight, findings, doctor).
-`tower_mode` and optional `tower_reload` are the two explicit N/A tools. The worst measured row in this
-recapture is an injected-slow-disk row at p99 **389 ms**; the slow-disk self-check passed with
-hits 33, nominal 330 ms and measured in-shim delay **511 ms**; all sample values and flags are in
+`15a23d2fbb27fae64b3738b53c64aa0e3383eada` (`sourceDirty:false`): 14 real `tower_script` call-SLO rows
+per fixture across the six fixtures, **84 rows total**, including the new measured `repo.cleanup` row.
+Every measured row invokes the registered `tower_script` tool and awaits a generated `tower.*` method;
+removed 2.x tool names are not live rows. The seven read concerns (status, roster, diff, preflight,
+findings, doctor, cleanup) keep their concern labels. `tower_mode` and optional `tower_reload` are the
+two explicit N/A tools. After the six `repo.cleanup` rows were recaptured from the Linux CI perf report, the baseline's worst row is
+`many-worktree/tower_script[cleanup]` at p99 **276 ms**; the slow-disk self-check passed with
+hits 33, nominal 330 ms and measured in-shim delay **483 ms**; all sample values and flags are in
 [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), and `npm run perf:gate` round-trips it.
-Earlier #349 numbers (90 rows from `dad096a` at `--reps 5 --warmup 1`, worst 252 ms) and the 72-row
-`8d5eed3` baseline are history recorded in the #349 performance report; they measured removed 2.x tools
-and are not the live baseline. Regenerate the baseline only deliberately, with documented flags on a
-shared Windows host comparable to the baseline host, in the same change that updates the documented
-measurement configuration.
+The previous M323 recapture (78 rows from clean `c3ef7d5361d04b6f973e707da57301df5e8c49ca` at the same
+flags, worst p99 389 ms) is history only; earlier #349 numbers (90 rows from `dad096a` at
+`--reps 5 --warmup 1`, worst 252 ms) and the 72-row `8d5eed3` baseline remain history recorded in the
+#349 performance report. They are not the live baseline. Regenerate a changed baseline row only deliberately,
+with documented flags on the host that runs the gate (or a comparable shared host), in the same change
+that updates the documented measurement configuration.
 
 ## Dual performance gate (#348)
 
@@ -514,8 +520,8 @@ synchronous-only and this section describes its sync measurements.
   sync p99; the advisory doctor row compares the latest recorded report against the sync target.
   Shared runners never assert these targets as hard targets.
 - **The CI dual gate** describes when a shared runner fails: the coarse absolute ceiling
-  `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about **77×** the 389 ms worst
-  row of the committed 78-row facade baseline measured on a shared Windows host from clean `c3ef7d5`) plus
+  `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about **108×** the 276 ms worst
+  row of the committed 84-row facade baseline from clean `15a23d2`, with its six `repo.cleanup` rows recaptured on the Linux CI runner and the other rows on a shared Windows host) plus
   the baseline regression rule driven by `perf.baselineRegressionTolerancePct` (natural `0..1000`,
   default `200` %). For a positive tolerance a row regresses only on a **sustained** slowdown: its
   measured p99 **and** its measured median p50 must each exceed the allowance computed from the

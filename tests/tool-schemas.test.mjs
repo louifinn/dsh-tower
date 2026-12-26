@@ -101,7 +101,9 @@ function makeCtx() {
 test('every tool output satisfies its declared schema across a full mission', async () => {
   const { root, repo } = makeRepo()
   const { ctx, tools, activations } = makeCtx()
-  registerTowerTools(ctx)
+  // #408: isolate this schema walk from the default-on debounced cleanup
+  // round; a real background stamp can otherwise race the immediate teardown.
+  registerTowerTools(ctx, { cleanupRuntime: { runRound: async () => null } })
   withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const call = async (name, args, exec = towerExec) => {
