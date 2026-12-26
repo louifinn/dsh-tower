@@ -201,7 +201,7 @@ checkout 根目录上的 Tower 执行；因此不同仓库有独立窗口与在�
 进程必须正在运行；没有常驻 daemon、兜底扫描或跨进程 worker。
 
 生产 attach 是**被动**的：`openTower` 安装状态提交钩子但不武装定时器。纯读取（如 `repo.cleanup`、
-`repo.status`、`tower_inspect cleanup`、gate/doctor/roster 视图）、dryRun 预览以及被拒绝或未授权的调用
+`repo.status`、doctor、gate 与 roster 视图）、dryRun 预览以及被拒绝或未授权的调用
 绝不武装或运行清理。每个仓库的初始自动轮由首次经该钩子的持久 Tower 状态提交武装，或由首次成功获得授权、
 确实非读取且非 dryRun 的 `tower_script` facade 操作按每仓库/运行时至多一次武装。显式公开的 `runtime.attach(tower)` API
 仅为显式嵌入方/测试保留 attach 即武装语义，对同一 Tower 幂等；生产 `openTower` 绝不调用它。后台 job 与
@@ -248,8 +248,8 @@ schema 仍为 v5。`activity.jsonl` 是受既有 `activity.maxBytes`/`activity.r
 
 ### 只读报告：`tower.repo.cleanup({})`
 
-在 `tower_script` 内，五种角色都可调用 `await tower.repo.cleanup({})`（内部 `tower_inspect` 的 `cleanup`
-视图）。它是只读的，输入严格为空，默认异步为否，无人类门禁。返回
+在 `tower_script` 内，五种角色都可调用 `await tower.repo.cleanup({})`（内部 `cleanup` 只读投影）。
+它是只读的，输入严格为空，默认异步为否，无人类门禁。返回
 `{ view: "cleanup", settings, inventory, advisory, plan, activity }`：
 
 - `settings`——分层后的五个生效布尔值，包括 profile/仓库显式 `false`；
