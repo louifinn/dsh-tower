@@ -385,9 +385,12 @@ from the `perf` config section defaults (`resolveTowerConfig({})`, see
 
 - **coarse absolute ceiling** `perf.ciCoarseCeilingMs` (default 30000 ms): a measured p99 above it
   fails as `[absolute-ceiling]`, naming tool/view/fixture/variant, measured p99, ceiling and
-  baseline p99. The committed facade baseline is 78 real `tower_script` rows measured on a shared Windows host from clean
-  `c3ef7d5` with harness defaults `--reps 15 --warmup 2`, worst p99 389 ms; 30,000 ms is about
-  77× that worst row. (The #349-era 90-row `dad096a` baseline on removed direct tools, worst p99 252 ms, is history only.) It is a coarse catastrophic bound, not the 300 ms hot-tool goal;
+  baseline p99. The committed facade baseline is 84 real `tower_script` rows from clean `15a23d2`
+  with harness defaults `--reps 15 --warmup 2`, originally measured on a shared Windows host; its
+  six `repo.cleanup` rows were recaptured from the Linux CI perf report, where `many-worktree`
+  cleanup is the worst row at p99 276 ms. 30,000 ms is about 108× that worst row. (The M323
+  78-row `c3ef7d5` baseline, worst p99 389 ms, and the #349-era 90-row `dad096a` baseline on
+  removed direct tools, worst p99 252 ms, are history only.) It is a coarse catastrophic bound, not the 300 ms hot-tool goal;
 - **baseline regression** `perf.baselineRegressionTolerancePct` (default 200%): for a positive
   tolerance a row fails as `[baseline-regression]` only on a **sustained** slowdown — measured p99
   **and** measured median p50 must each exceed `allowed = baseline + max(baseline × tolerancePct /
@@ -411,12 +414,14 @@ The canonical `npm run check` and `npm test` chains do not run the benchmark or 
 
 The committed baseline is [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), in the
 #347 baseline format (`dsh-tower.bench-tools.baseline` v1); the #347 harness is the measurement
-oracle. The committed baseline was measured on a shared Windows host (not a quiet lab) at
-`--reps 15 --warmup 2`, and the gate policy is calibrated to a shared host; the `perf` CI job itself
-runs on `ubuntu-latest`, where the same rows measure several times faster in the median, so the
-ceiling and the noise floor — not a cross-host ratio — decide what is a failure. Refresh it only from
-a clean source commit by re-running the harness on a comparable shared Windows host with the same
-bounded configuration and committing the new file with a note of the measurement host and commit. Do not hand-edit its p99 numbers, schema or
+oracle. The committed baseline's original rows were measured on a shared Windows host (not a quiet
+lab) at `--reps 15 --warmup 2`; its six `repo.cleanup` rows are the nearest-rank observations from
+the Linux CI perf report, because that filesystem made them several times slower than the Windows
+capture. The `perf` CI job runs on `ubuntu-latest`, so most rows measure faster there while cleanup
+can measure slower; the ceiling and the noise floor — not a cross-host ratio — decide what is a
+failure. Refresh a changed row only from a clean measured report on the host that runs the gate (or a
+comparable shared host), with the same bounded configuration, and commit the new file with the
+measurement host and commit. Do not hand-edit its p99 numbers, schema or
 measurement block. The gate refuses a report whose schema/version, row set or measurement
 parameters (`repetitions`, `warmup`, `slowDiskDelayMs`, fixtures) differ from the baseline, as well
 as missing or malformed reports, baselines or waiver files.

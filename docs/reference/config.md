@@ -498,8 +498,8 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
   with the real harness defaults `--reps 15 --warmup 2` from clean
   `15a23d2fbb27fae64b3738b53c64aa0e3383eada` on a shared Windows host: **84 call-SLO rows** — 14 real
   `tower_script` rows per fixture across six fixtures, including the measured read-only `repo.cleanup`
-  cleanup baseline. Its worst measured row is an `injected-slow-disk` doctor row at p99 **220 ms**. The
-  default 30,000 ms is about **136×** that worst row. It is a coarse catastrophic-regression bound only,
+  cleanup rows. After those six rows were recaptured from the Linux CI perf report, the baseline's worst row
+  is `many-worktree/tower_script[cleanup]` at p99 **276 ms**. The default 30,000 ms is about **108×** that worst row. It is a coarse catastrophic-regression bound only,
   intentionally not the 1000 ms SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not
   enforce 300 ms. The previous M323 recapture (78 rows from `c3ef7d5`, worst p99 389 ms) and the #349-era
   90-row `dad096a` baseline (worst `injected-slow-disk/tower_script operational read[doctor]` 252 ms,
@@ -541,8 +541,9 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
 2. **The CI dual gate** describes when a shared runner fails the build: the coarse absolute
    ceiling (`perf.ciCoarseCeilingMs`) plus the relative comparison (with the 50 ms noise floor
    above) against the committed baseline (`perf.baselineRegressionTolerancePct`). The committed
-   baseline was measured on a shared Windows host with the harness defaults `--reps 15 --warmup 2`
-   on clean `15a23d2` (#406/R446 recapture of 84 rows including `repo.cleanup`), not in a quiet lab;
+   baseline's original rows were measured on a shared Windows host with the harness defaults `--reps 15 --warmup 2`
+   on clean `15a23d2` (#406/R446 recapture of 84 rows); its six `repo.cleanup` rows were recaptured from the Linux
+   CI perf report, and the combined baseline is not from a quiet lab;
    the #347 harness is the measurement oracle. Precise SLO
    tracking belongs to the benchmark report and a noise-controlled or scheduled precision bench,
    never to a single noisy shared-runner p99. `perf:gate` checks only the coarse ceiling and the

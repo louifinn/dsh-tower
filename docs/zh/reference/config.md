@@ -387,8 +387,8 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
   [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，已由 #406/R446 针对 3.0 facade 以真实框架默认参数
   `--reps 15 --warmup 2` 在共享 Windows 主机上从干净提交 `15a23d2fbb27fae64b3738b53c64aa0e3383eada` 重新采集：
   共 **84 条调用 SLO 行**，每个 fixture 14 条真实 `tower_script` 行（含实测只读 `repo.cleanup` 清理基线），覆盖
-  六个 fixture；最差实测行为 `injected-slow-disk` doctor 行，p99 **220 ms**。默认 30,000 ms 约为该最差行的
-  **136 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是 300 ms 的 Phase-1 热点目标；
+  六个 fixture；六个 `repo.cleanup` 行依 Linux CI 性能报告重采后，基线最差行为 `many-worktree/tower_script[cleanup]`，
+  p99 **276 ms**。默认 30,000 ms 约为该最差行的 **108 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是 300 ms 的 Phase-1 热点目标；
   门禁不强制执行 300 ms。此前的 M323 重采（`c3ef7d5` 的 78 行，最差 p99 389 ms）、#349 时期 90 行 `dad096a`
   基线（最差 `injected-slow-disk/tower_script operational read[doctor]` 252 ms，测的是已移除的直接工具）与 #348
   时期 72 行 `8d5eed3` 基线（11,150 ms）仅属历史，保留在[#349 性能报告](../../operations/perf-349.md)。

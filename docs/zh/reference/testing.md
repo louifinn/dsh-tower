@@ -372,18 +372,18 @@ preflight 227 ms、`tower_mission` note 206 ms、`tower_send` queued worker 193 
 `slowDisk`、`coverage`。基线只包含可比较的测量数据：易变的 `generatedAt` 时间戳与 `environment`
 （`node`/`platform`/`arch`）留在完整报告的元数据中，绝不进入基线；`parseBaseline(text)` 校验 schema、版本与行形态，
 并拒绝注入易变时间戳。已提交基线为
-[`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，以框架作为测量基准在**共享 Windows 主机**上
-（不是安静实验室）生成：#406/R446 已针对 3.0 facade 重新采集，使用框架默认参数 `--reps 15 --warmup 2`，来源为干净提交
+[`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，以框架作为测量基准：原始行在**共享 Windows 主机**上
+（不是安静实验室）测得上后，六个 `repo.cleanup` 行再由 Linux CI 报告重采。#406/R446 已针对 3.0 facade 重新采集，使用框架默认参数 `--reps 15 --warmup 2`，来源为干净提交
 `15a23d2fbb27fae64b3738b53c64aa0e3383eada`（`sourceDirty:false`）。每个 fixture 有 14 条真实 `tower_script`
 调用行，六个 fixture 共 **84 条调用 SLO 行**，包含新增的实测 `repo.cleanup` 行；每一行都通过已注册的 `tower_script`
 调用生成的 `tower.*` 方法，已移除的 2.x 工具名不再是实测行。七个读关注点（status、roster、diff、preflight、findings、
-doctor、cleanup）使用关注点标签；`tower_mode` 与可选的 `tower_reload` 是仅有的两个带原因 N/A 工具。本次重采最差
-实测行为 `injected-slow-disk` doctor 行，p99 **220 ms**；慢盘自检 hits 33、nominal 330 ms、实测 in-shim 延迟
+doctor、cleanup）使用关注点标签；`tower_mode` 与可选的 `tower_reload` 是仅有的两个带原因 N/A 工具。六个 `repo.cleanup` 行依 Linux CI 性能报告重采后，基线最差
+行为 `many-worktree/tower_script[cleanup]`，p99 **276 ms**；慢盘自检 hits 33、nominal 330 ms、实测 in-shim 延迟
 **483 ms**；`npm run perf:gate` 会与已提交基线往返核对。之前的 M323 重采（同一参数下从干净
 `c3ef7d5361d04b6f973e707da57301df5e8c49ca` 测得 78 行，最差 p99 389 ms）仅属历史；更早的 #349 90 行 `dad096a`
 （`--reps 5 --warmup 1`，最差 252 ms）与 72 行 `8d5eed3`（11,150 ms）基线只记录在
 [#349 性能报告](../../operations/perf-349.md)作为历史，它们测的是已移除的 2.x 工具，不再是当前基线。策略阈值只存在于 `perf` 配置小节与门禁中，绝不进入基线文档。只有明确
-需要更新文档所载测量配置时，才在与本基线可比共享 Windows 主机上用上述参数重新生成基线，并在同一变更中更新文档。
+需要更新文档所载测量配置时，才在运行门禁的主机（或可比的共享主机）上用上述参数重新生成相应基线行，并在同一变更中更新文档。
 
 ## 双轨性能门禁（#348）
 
@@ -399,7 +399,7 @@ doctor、cleanup）使用关注点标签；`tower_mode` 与可选的 `tower_relo
   因为 #347 框架只记录同步调用行、不测量异步工具，即使 2.13.0 已新增可选异步工具。该框架也不测量异步受理或按任务
   种类的 job 延迟。它记录同步实测 p99，提示性 doctor 行将最新记录报告与同步目标比较；共享 runner 绝不把它们当作硬性目标。
 - **CI 双轨门禁** 描述共享 runner 何时失败：粗粒度绝对上限 `perf.ciCoarseCeilingMs`（自然数 `1..600000`，默认
-  `30000` ms，约为在共享 Windows 主机上从干净 `15a23d2` 测得的已提交 84 行 facade 基线最差行 220 ms 的 **136 倍**）加上由
+  `30000` ms，约为已提交 84 行 facade 基线的 276 ms 最差行（干净 `15a23d2`；六个 `repo.cleanup` 行由 Linux CI 重采，其余来自共享 Windows 主机）的 **108 倍**）加上由
   `perf.baselineRegressionTolerancePct`（自然数 `0..1000`，默认 `200` %）驱动的基线回归规则。容差为正时，只有
   **持续性**变慢才算回归：实测 p99 **与**实测中位数 p50 都必须超过各自按对应基线统计量算出的余量
   `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`，因此固定的 **50 ms 绝对噪声底** 仍然保护

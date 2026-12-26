@@ -500,7 +500,7 @@ export const Config = Schema.object({
       .max(600000)
       .default(30000)
       .description(
-        'Absolute p99 ceiling, in milliseconds, enforced by the CI perf gate (npm run perf:gate): a measured p99 above it fails unless an explicit dated waiver covers that exact row and breach class (default 30000, about 136x the 220 ms worst p99 of the committed 84-row tower_script baseline from clean 15a23d2 at --reps 15 --warmup 2 on a shared Windows host, including the measured read-only repo.cleanup row; the earlier M323 c3ef7d5 78-row 389 ms recapture and #349 90-row dad096a 252 ms baseline are historical only). This is a coarse catastrophic-regression bound, not the sync SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms.',
+        'Absolute p99 ceiling, in milliseconds, enforced by the CI perf gate (npm run perf:gate): a measured p99 above it fails unless an explicit dated waiver covers that exact row and breach class (default 30000, about 108x the 276 ms worst p99 of the committed 84-row tower_script baseline: clean 15a23d2 at --reps 15 --warmup 2 on a shared Windows host for the original rows, with the six measured read-only repo.cleanup rows recaptured from the Linux CI perf report; the earlier M323 c3ef7d5 78-row 389 ms recapture and #349 90-row dad096a 252 ms baseline are historical only). This is a coarse catastrophic-regression bound, not the sync SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms.',
       ),
     baselineRegressionTolerancePct: Schema.natural()
       .min(0)

@@ -236,7 +236,7 @@ deterministic fixture shapes. It is opt-in locally: `npm run bench:tools` is not
 `npm run check`, the required CI contexts or any release gate. Since #348 the separate CI `perf` job
 runs a bounded benchmark and the dual performance gate, and the doctor `perf-latency` row reports the
 latest recorded run (see [Dual performance gate (#348)](#dual-performance-gate-348)). The committed
-gate baseline is measured on a shared Windows host, not in a quiet lab, so the gate policy matches the
+gate baseline was originally measured on a shared Windows host, not in a quiet lab (its six cleanup rows now come from the Linux CI runner), so the gate policy matches the
 environment it actually runs in; the #347 harness is the measurement oracle that produces the report.
 Precise SLO tracking on a noise-controlled or scheduled precision bench remains later work and is not
 the committed baseline. #349's Phase-1 synchronous fast path is
@@ -482,22 +482,23 @@ measurement data only: volatile `generatedAt` timestamps and `environment` (`nod
 the full report's metadata and never enter the baseline; `parseBaseline(text)` validates schema, version and
 row shape and rejects volatile timestamp injection. The committed baseline is
 [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), generated with the harness as the
-measurement oracle on a **shared Windows host** (not a quiet lab). #406/R446 recaptured it for the
+measurement oracle: the original rows came from a **shared Windows host** (not a quiet lab) and the
+six `repo.cleanup` rows were later recaptured from the Linux CI report. #406/R446 recaptured it for the
 3.0 facade with the harness defaults `--reps 15 --warmup 2` on clean commit
 `15a23d2fbb27fae64b3738b53c64aa0e3383eada` (`sourceDirty:false`): 14 real `tower_script` call-SLO rows
 per fixture across the six fixtures, **84 rows total**, including the new measured `repo.cleanup` row.
 Every measured row invokes the registered `tower_script` tool and awaits a generated `tower.*` method;
 removed 2.x tool names are not live rows. The seven read concerns (status, roster, diff, preflight,
 findings, doctor, cleanup) keep their concern labels. `tower_mode` and optional `tower_reload` are the
-two explicit N/A tools. The worst measured row in this recapture is an `injected-slow-disk` doctor row
-at p99 **220 ms**; the slow-disk self-check passed with
+two explicit N/A tools. After the six `repo.cleanup` rows were recaptured from the Linux CI perf report, the baseline's worst row is
+`many-worktree/tower_script[cleanup]` at p99 **276 ms**; the slow-disk self-check passed with
 hits 33, nominal 330 ms and measured in-shim delay **483 ms**; all sample values and flags are in
 [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), and `npm run perf:gate` round-trips it.
 The previous M323 recapture (78 rows from clean `c3ef7d5361d04b6f973e707da57301df5e8c49ca` at the same
 flags, worst p99 389 ms) is history only; earlier #349 numbers (90 rows from `dad096a` at
 `--reps 5 --warmup 1`, worst 252 ms) and the 72-row `8d5eed3` baseline remain history recorded in the
-#349 performance report. They are not the live baseline. Regenerate the baseline only deliberately,
-with documented flags on a shared Windows host comparable to the baseline host, in the same change
+#349 performance report. They are not the live baseline. Regenerate a changed baseline row only deliberately,
+with documented flags on the host that runs the gate (or a comparable shared host), in the same change
 that updates the documented measurement configuration.
 
 ## Dual performance gate (#348)
@@ -519,8 +520,8 @@ synchronous-only and this section describes its sync measurements.
   sync p99; the advisory doctor row compares the latest recorded report against the sync target.
   Shared runners never assert these targets as hard targets.
 - **The CI dual gate** describes when a shared runner fails: the coarse absolute ceiling
-  `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about **136×** the 220 ms worst
-  row of the committed 84-row facade baseline measured on a shared Windows host from clean `15a23d2`) plus
+  `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about **108×** the 276 ms worst
+  row of the committed 84-row facade baseline from clean `15a23d2`, with its six `repo.cleanup` rows recaptured on the Linux CI runner and the other rows on a shared Windows host) plus
   the baseline regression rule driven by `perf.baselineRegressionTolerancePct` (natural `0..1000`,
   default `200` %). For a positive tolerance a row regresses only on a **sustained** slowdown: its
   measured p99 **and** its measured median p50 must each exceed the allowance computed from the

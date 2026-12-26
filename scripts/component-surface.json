@@ -616,7 +616,7 @@
     {
       "name": "perf.ciCoarseCeilingMs",
       "class": "optional-config",
-      "note": "Tuning knob (natural, 1..600000, default 30000): coarse absolute p99 ceiling the dual CI perf gate enforces for catastrophic regressions; about 136x the 220 ms worst row of the current #406/R446 84-row tower_script baseline (clean 15a23d2, --reps 15 --warmup 2, shared Windows host, including the measured read-only repo.cleanup row); the earlier M323 c3ef7d5 78-row 389 ms recapture and #349 90-row dad096a 252 ms baseline are history only. Not the 300 ms Phase-1 hot-tool target and the gate does not enforce that target. A breach fails unless an explicit dated waiver covers that exact row and breach class."
+      "note": "Tuning knob (natural, 1..600000, default 30000): coarse absolute p99 ceiling the dual CI perf gate enforces for catastrophic regressions; about 108x the 276 ms worst row (many-worktree tower_script[cleanup]) of the current #406/R446 84-row tower_script baseline (clean 15a23d2, --reps 15 --warmup 2; the six measured read-only repo.cleanup rows were recaptured from the Linux CI perf report, while the other rows were measured on a shared Windows host); the earlier M323 c3ef7d5 78-row 389 ms recapture and #349 90-row dad096a 252 ms baseline are history only. Not the 300 ms Phase-1 hot-tool target and the gate does not enforce that target. A breach fails unless an explicit dated waiver covers that exact row and breach class."
     },
     {
       "name": "perf.baselineRegressionTolerancePct",

@@ -36,8 +36,8 @@ test('perf defaults are materialized by resolveTowerConfig and are a fixed point
   assert.equal(resolved.perf.asyncAcceptanceP99TargetMs, 200, 'async acceptance SLO target default is 200 ms')
   // Current committed baseline: #406/R446 facade recapture at 15a23d2 on this
   // Windows host, --reps 15 --warmup 2, 14 tower_script rows x 6 fixtures = 84,
-  // worst p99 220 ms (injected-slow-disk doctor). The 30,000 ms coarse ceiling
-  // is about 136x that worst row. The earlier M323 78-row c3ef7d5 recapture
+  // worst p99 276 ms (many-worktree cleanup; six cleanup rows are Linux CI
+  // observations). The 30,000 ms coarse ceiling is about 108x that worst row. The earlier M323 78-row c3ef7d5 recapture
   // (worst 389 ms) is history only.
   const baseline = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'perf-baseline.json'), 'utf8'))
   assert.equal(baseline.rows.length, 84)
@@ -49,8 +49,8 @@ test('perf defaults are materialized by resolveTowerConfig and are a fixed point
   assert.ok(baseline.rows.some((row) => row.view === 'cleanup' && row.variant === 'default'), 'committed baseline includes the measured cleanup read concern')
   assert.equal(baseline.rows.filter((row) => row.view === 'cleanup').length, 6, 'one measured repo.cleanup row per fixture')
   const worst = Math.max(...baseline.rows.map((row) => row.stats.p99))
-  assert.equal(worst, 220, 'committed baseline worst p99 is the measured 220 ms')
-  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 100, 'default CI coarse ceiling sits about 136x above the committed baseline worst p99 220 ms')
+  assert.equal(worst, 276, 'committed baseline worst p99 is the measured 276 ms')
+  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 100, 'default CI coarse ceiling sits about 108x above the committed baseline worst p99 276 ms')
   assert.ok(resolved.perf.ciCoarseCeilingMs <= 600000)
   assert.ok(resolved.perf.baselineRegressionTolerancePct >= 100, 'default regression tolerance leaves shared-runner noise headroom')
 })

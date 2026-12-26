@@ -1391,8 +1391,20 @@ test('real Git view: unavailable Git/catalog evidence keeps merged candidates an
         assert.equal(landedRow.action, 'keep')
         assert.equal(landedRow.reason, 'status-not-merged')
         assert.deepEqual(landedRow.advisories, scenario.advisory, `${scenario.label}: landed advisory reflects only what Git reads proved`)
-        const serialized = JSON.stringify(parsed)
-        assert.equal(serialized.includes(tempRoot), false, `${scenario.label}: raw error/absolute temp path is not leaked`)
+        // The public view documents `path` on each decision and `root`/`path` on
+        // the advisory; those are allowed absolute paths. Check only diagnostic
+        // fields (reason, messages, errors) for raw Git text or the temp root.
+        const withoutDocumentedPaths = (value) => {
+          if (Array.isArray(value)) return value.map(withoutDocumentedPaths)
+          if (value && typeof value === 'object') {
+            return Object.fromEntries(Object.entries(value)
+              .filter(([key]) => key !== 'path' && key !== 'root')
+              .map(([key, entry]) => [key, withoutDocumentedPaths(entry)]))
+          }
+          return value
+        }
+        const serialized = JSON.stringify(withoutDocumentedPaths(parsed))
+        assert.equal(serialized.includes(tempRoot), false, `${scenario.label}: raw error/absolute temp path is not leaked from diagnostics`)
         assert.equal(serialized.includes('fatal:'), false, `${scenario.label}: raw error text is not copied`)
       }
       assert.equal(JSON.stringify(parsed).includes('"executable":true'), false)
