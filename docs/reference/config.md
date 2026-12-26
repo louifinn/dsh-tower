@@ -234,8 +234,8 @@ while one repository is strictly serial. The attached Host process must be runni
 daemon, fallback scanner or cross-process worker.
 
 Production attachment is **passive**: `openTower` installs the state-commit hook without arming a
-timer. Pure reads such as `repo.cleanup`, `repo.status`, `tower_inspect cleanup`, gate/doctor/roster
-views, dryRun previews and refused or unauthorized calls never arm or run cleanup. A repository's
+timer. Pure reads such as `repo.cleanup`, `repo.status`, doctor, gate and roster views,
+dryRun previews and refused or unauthorized calls never arm or run cleanup. A repository's
 initial automatic round is armed by the first durable Tower state commit through that hook, or at
 most once per repository/runtime by the first successful, authorized, genuinely non-read and
 non-dry-run `tower_script` facade operation. The explicit public `runtime.attach(tower)` API keeps arm-on-attach
@@ -313,7 +313,7 @@ cleanup never replaces or proxies those operations. No backup, snapshot or resto
 ### Read-only report: `tower.repo.cleanup({})`
 
 Inside `tower_script`, all five roles can call `await tower.repo.cleanup({})` (the internal
-`tower_inspect` view `cleanup`). It is read-only with strict empty input, no default async and no
+`cleanup` read concern). It is read-only with strict empty input, no default async and no
 human gate. It returns `{ view: "cleanup", settings, inventory, advisory, plan, activity }`:
 
 - `settings` — the five effective booleans after layering, including explicit profile/repository
