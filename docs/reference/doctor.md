@@ -161,10 +161,19 @@ disabled row.
 `tower-leases`, `tower-tests`, `tower-hmr`) as `{id, enabled, tool, enable}`; each
 row's tool stays in the 23 all-on surface. The `components` check detail names each
 row as off, not deleted, with its enable step. A `deprecated-tool-names` check scans
-`mode.denyTools` for names that #163 merged or removed (`tower_control`, `tower_adopt`,
+`mode.denyTools` for the ten legacy names that #163 merged or removed (`tower_control`, `tower_adopt`,
 `tower_findings`, `tower_import_legacy`, `tower_legacy_map`, `tower_status`,
-`tower_roster`, `tower_diff`, `tower_preflight`, `tower_doctor`) and reports
-`<old> -> <replacement>` instead of silently ignoring them. `npm run surface:check` is what fails when a count grew without an
+`tower_roster`, `tower_diff`, `tower_preflight`, `tower_doctor`). For each legacy entry it
+reports the offending config index and the callable 3.0 replacement instead of silently ignoring
+it or repeating the retired config value as advice: `mode.denyTools[<index>] -> tower_mode` for the
+mode control, or the exact `tower_script` facade call such as `tower.repo.status({})`,
+`tower.repo.doctor({})`, `tower.repo.adopt({})`, `tower.agent.roster({})`,
+`tower.finding.list({})`, `tower.mission.diff({ missionId: "M1" })`,
+`tower.mission.preflight({ missionId: "M1" })`,
+`tower.import.snapshot({ sourcePath: "/path/to/legacy-state.json" })` or
+`tower.import.map({ oldId: "M1", newMissionId: "M2" })` for the remaining legacy entries. The
+detail and action both name the callable replacement, and the removed entry denies nothing.
+`npm run surface:check` is what fails when a count grew without an
 ADR, a matching deletion or a recorded measurement correction. See
 [surface-budget.md](surface-budget.md) for the classification table.
 

@@ -15,8 +15,10 @@ import {
   doctorGuidanceFindings,
   doctorGuidanceSourceFiles,
   doctorGuidanceSourceFindings,
+  legacyReplacementProblems,
   retiredToolNamesIn,
 } from './helpers/doctor-guidance.mjs'
+import { LEGACY_TOOL_REPLACEMENTS } from '../host/tool-profiles.js'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { Tower } from '../host/tower.js'
 import { configureRuntime } from '../host/config.js'
@@ -90,7 +92,10 @@ function makeProductionCtx() {
 
 test('#422 doctor on a real fixture with one empty leftover names only callable 3.0 paths and explains the dry-run preview', async () => {
   const { tempRoot, repo } = seedRepo()
-  configureRuntime({})
+  // R470: the default guidance fixture carries legacy removed names in the
+  // user's mode.denyTools config so the rendered deprecated-tool-names row is
+  // always exercised, not only the worktree rows.
+  configureRuntime({ mode: { denyTools: Object.keys(LEGACY_TOOL_REPLACEMENTS) } })
   const { tools, disposers } = makeProductionCtx()
   try {
     // The only model-facing tools on the 3.0 surface are the orchestration
@@ -164,6 +169,29 @@ test('#422 doctor on a real fixture with one empty leftover names only callable 
       'the aggregate advice names the callable facade method, not the retired direct inspect tool',
     )
     assert.doesNotMatch(aggregate.action, /\btower_inspect\b/)
+
+    // R470: the rendered deprecated-tool-names row reports the offending config
+    // indexes and every callable 3.0 replacement from the shared mapping. The
+    // legacy config values are never repeated as tool advice.
+    const deprecated = report.checks.find((entry) => entry.id === 'deprecated-tool-names')
+    assert.ok(deprecated, 'the legacy mode.denyTools fixture renders the deprecated-tool-names row')
+    assert.equal(deprecated.status, 'warn')
+    assert.match(deprecated.detail, /mode\.denyTools entries/)
+    assert.match(deprecated.detail, /legacy removed tool names that no longer exist and deny nothing/)
+    assert.match(deprecated.action, /replace each legacy entry with its callable 3\.0 surface shown in the detail/)
+    const legacyValues = Object.values(LEGACY_TOOL_REPLACEMENTS)
+    assert.equal(legacyValues.length >= 1, true)
+    for (const [index, replacement] of legacyValues.entries()) {
+      const entry = `mode.denyTools[${index}] -> ${replacement}`
+      assert.ok(deprecated.detail.includes(entry), `detail names ${entry}`)
+      assert.ok(deprecated.action.includes(entry), `action names ${entry}`)
+    }
+    assert.deepEqual(retiredToolNamesIn(deprecated.detail), [], 'deprecated-tool-names detail emits no retired tower_* identifier')
+    assert.deepEqual(retiredToolNamesIn(deprecated.action), [], 'deprecated-tool-names action emits no retired tower_* identifier')
+    for (const legacyName of Object.keys(LEGACY_TOOL_REPLACEMENTS)) {
+      assert.equal(deprecated.detail.includes(legacyName), false, `detail never repeats legacy config value ${legacyName}`)
+      assert.equal(deprecated.action.includes(legacyName), false, `action never repeats legacy config value ${legacyName}`)
+    }
   } finally {
     configureRuntime({})
     for (const dispose of disposers.reverse()) {
@@ -201,6 +229,67 @@ test('#422 deterministic guard: every reachable doctor guidance source is zero-t
   }
   // Zero tolerance: no name allowance, no file allowance.
   assert.deepEqual(doctorGuidanceFindings(root), [], 'doctor guidance must not name any retired direct tower_* tool')
+})
+
+test('#422 R470 legacy replacement mapping values name only registered direct tools or real callable facade methods', () => {
+  assert.deepEqual(
+    Object.keys(LEGACY_TOOL_REPLACEMENTS).sort(),
+    [
+      'tower_adopt',
+      'tower_control',
+      'tower_diff',
+      'tower_doctor',
+      'tower_findings',
+      'tower_import_legacy',
+      'tower_legacy_map',
+      'tower_preflight',
+      'tower_roster',
+      'tower_status',
+    ],
+  )
+  assert.deepEqual(legacyReplacementProblems(LEGACY_TOOL_REPLACEMENTS), [], 'every mapping value is callable 3.0 guidance')
+  for (const [retired, replacement] of Object.entries(LEGACY_TOOL_REPLACEMENTS)) {
+    assert.deepEqual(retiredToolNamesIn(replacement), [], `${retired} replacement names no retired direct tool`)
+    assert.match(
+      replacement,
+      /^(?:tower_mode|tower_reload)$|^tower_script tower\.[A-Za-z][A-Za-z0-9]*\.[A-Za-z][A-Za-z0-9]*\(\{.*\}\)$/,
+      `${retired} replacement is a registered direct tool or an exact tower_script facade call`,
+    )
+  }
+  const actual = { ...LEGACY_TOOL_REPLACEMENTS }
+  // Regression teeth: the pre-R470 imported table turns the guard red with the
+  // retired identifiers it used to recommend.
+  const oldTable = {
+    ...actual,
+    tower_adopt: 'tower_init({ op: "adopt" })',
+    tower_findings: 'tower_finding({ op: "list" })',
+    tower_status: 'tower_inspect({ view: "status" })',
+    tower_doctor: 'tower_inspect({ view: "doctor" })',
+  }
+  const oldProblems = legacyReplacementProblems(oldTable)
+  for (const retired of ['tower_inspect', 'tower_init', 'tower_finding']) {
+    assert.ok(
+      oldProblems.some((problem) => problem.includes(`names retired tool "${retired}" as guidance`)),
+      `old replacement value ${retired} reddens the mapping guard: ${oldProblems.join(' | ')}`,
+    )
+  }
+  // A renamed/invented facade method or invented argument key is rejected by
+  // the live ACL and the real strict input validator, not a hand-maintained list.
+  assert.ok(
+    legacyReplacementProblems({ ...actual, tower_doctor: 'tower_script tower.repo.nope({})' }).some((problem) =>
+      problem.includes('not in the live FACADE_METHOD_NAMES'),
+    ),
+  )
+  assert.ok(
+    legacyReplacementProblems({ ...actual, tower_adopt: 'tower_script tower.repo.adopt({ op: "adopt" })' }).some((problem) =>
+      problem.includes('fail the real facade validator'),
+    ),
+  )
+  assert.ok(
+    legacyReplacementProblems({ ...actual, tower_status: 'tower_script' }).some((problem) =>
+      problem.includes('must be a registered direct tool'),
+    ),
+  )
 })
 
 test('#422 deterministic guard teeth: retired names in advice are rejected while comments, facade calls and live tools are not', () => {

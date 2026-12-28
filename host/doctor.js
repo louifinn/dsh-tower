@@ -479,18 +479,23 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
       : check('components', 'pass', componentSummary(components)),
   )
 
-  // #163 Phase 5: an old tool name in mode.denyTools is not silently ignored.
-  // The alias/deprecation path names the merged tool instead; a config that
-  // still denies a removed name is reported here and by resolution warnings.
+  // #163 Phase 5 / #422 R470: an old tool name in mode.denyTools is not
+  // silently ignored, but the row never echoes the retired tool id as advice.
+  // It reports the offending config indexes and the callable 3.0 replacement
+  // surface only: a registered direct tool or an existing tower_script facade
+  // call from LEGACY_TOOL_REPLACEMENTS.
   const deniedTools = Array.isArray(config.mode?.denyTools) ? config.mode.denyTools.map(String) : []
-  const legacyDenied = deniedTools.filter((name) => Object.hasOwn(LEGACY_TOOL_REPLACEMENTS, name))
+  const legacyDenied = deniedTools
+    .map((name, index) => ({ index, replacement: Object.hasOwn(LEGACY_TOOL_REPLACEMENTS, name) ? LEGACY_TOOL_REPLACEMENTS[name] : null }))
+    .filter((entry) => entry.replacement !== null)
+  const legacyReplacements = legacyDenied.map((entry) => `mode.denyTools[${entry.index}] -> ${entry.replacement}`).join('; ')
   checks.push(
     legacyDenied.length > 0
       ? check(
           'deprecated-tool-names',
           'warn',
-          'mode.denyTools names removed tools: ' + legacyDenied.map((name) => name + ' -> ' + LEGACY_TOOL_REPLACEMENTS[name]).join(', '),
-          'replace each removed name with its merged tool in the config; the removed tool no longer exists, so the entry denies nothing',
+          `mode.denyTools entries ${legacyDenied.map((entry) => `[${entry.index}]`).join(', ')} are legacy removed tool names that no longer exist and deny nothing; replace each entry with the callable 3.0 surface: ${legacyReplacements}`,
+          `replace each legacy entry with its callable 3.0 surface shown in the detail (${legacyReplacements}); the removed tool no longer exists, so the entry denies nothing`,
         )
       : check('deprecated-tool-names', 'pass', 'mode.denyTools names no removed tool'),
   )

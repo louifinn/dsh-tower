@@ -11,6 +11,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { LEGACY_TOOL_REPLACEMENTS } from '../../host/tool-profiles.js'
+import { FACADE_METHOD_NAMES } from '../../domain/facade/acl.js'
+import { validateFacadeInput } from '../../domain/facade/input.js'
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
@@ -52,6 +54,9 @@ export const RETIRED_TOOL_NAMES = Object.freeze(
 )
 
 const RETIRED_PATTERN = new RegExp(`\\b(?:${RETIRED_TOOL_NAMES.join('|')})\\b`, 'g')
+
+/** Registered direct model-facing tools on the 3.0 surface. */
+export const LIVE_DIRECT_TOOL_NAMES = Object.freeze(['tower_script', 'tower_mode', 'tower_reload'])
 
 // Non-`host/doctor*.js` modules that also render doctor rows. Their guidance
 // is either the whole file or the named row-producing functions, so internal
@@ -422,6 +427,138 @@ export function doctorGuidanceSourceFindings(relative, source, options = {}) {
   return findings
 }
 
+/** Split comma-separated top-level object-literal arguments without cutting inside strings. */
+function splitTopLevelArguments(inner) {
+  const parts = []
+  let current = ''
+  let quote = null
+  let escaped = false
+  for (const char of inner) {
+    if (quote !== null) {
+      current += char
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = null
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      current += char
+      continue
+    }
+    if (char === ',') {
+      parts.push(current)
+      current = ''
+      continue
+    }
+    current += char
+  }
+  if (quote !== null) return null
+  parts.push(current)
+  return parts
+}
+
+/** Parse the simple object literal used by replacement guidance arguments. */
+function parseReplacementArguments(text) {
+  const trimmed = text.trim()
+  if (trimmed.length < 2 || trimmed[0] !== '{' || trimmed[trimmed.length - 1] !== '}') {
+    return { error: 'arguments must be a plain object literal' }
+  }
+  const inner = trimmed.slice(1, -1).trim()
+  if (inner === '') return { value: {} }
+  const parts = splitTopLevelArguments(inner)
+  if (parts === null) return { error: 'unterminated quoted argument value' }
+  const pair = /^(?:"([A-Za-z][A-Za-z0-9]*)"|'([A-Za-z][A-Za-z0-9]*)'|([A-Za-z][A-Za-z0-9]*))\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|true|false|null|-?\d+(?:\.\d+)?)$/
+  const value = {}
+  for (const rawPart of parts) {
+    const part = rawPart.trim()
+    const match = pair.exec(part)
+    if (!match) return { error: `unsupported argument expression ${JSON.stringify(part)}` }
+    const key = match[1] ?? match[2] ?? match[3]
+    if (Object.hasOwn(value, key)) return { error: `duplicate argument "${key}"` }
+    const token = match[4]
+    if (token.startsWith('"')) {
+      try {
+        value[key] = JSON.parse(token)
+      } catch {
+        return { error: `invalid string argument for "${key}"` }
+      }
+    } else if (token.startsWith("'")) {
+      value[key] = token.slice(1, -1).replace(/\\(.)/g, '$1')
+    } else if (token === 'true') value[key] = true
+    else if (token === 'false') value[key] = false
+    else if (token === 'null') value[key] = null
+    else value[key] = Number(token)
+  }
+  return { value }
+}
+
+/**
+ * Validate the replacement-guidance values of `LEGACY_TOOL_REPLACEMENTS`.
+ *
+ * Each value must be a registered direct 3.0 tool (`tower_mode` / optional
+ * `tower_reload`) or exactly `tower_script tower.<method>({...})` where the
+ * method exists in the live facade ACL and the parsed argument object passes
+ * the real strict `validateFacadeInput` validator. No value may name a retired
+ * direct tool identifier, and no bare `tower_script` without a real call is
+ * accepted. Returns human-readable problems (empty when the mapping is clean)
+ * so a tampered or regressed mapping turns the deterministic guard red.
+ * @param {Record<string, string>} entries
+ * @param {{ liveDirectTools?: readonly string[], facadeMethods?: readonly string[], validateInput?: (method: string, input: unknown) => unknown }} [options]
+ * @returns {string[]}
+ */
+export function legacyReplacementProblems(entries, options = {}) {
+  const liveDirectTools = new Set(options.liveDirectTools ?? LIVE_DIRECT_TOOL_NAMES)
+  const facadeMethods = options.facadeMethods ?? FACADE_METHOD_NAMES
+  const validateInput = options.validateInput ?? validateFacadeInput
+  const problems = []
+  if (entries === null || typeof entries !== 'object' || Array.isArray(entries)) {
+    return ['LEGACY_TOOL_REPLACEMENTS must be a plain mapping object']
+  }
+  for (const [retired, replacement] of Object.entries(entries)) {
+    const where = `LEGACY_TOOL_REPLACEMENTS.${retired}`
+    if (!RETIRED_TOOL_NAMES.includes(retired)) {
+      problems.push(`${where}: key is not a retired direct tool name`)
+    }
+    if (typeof replacement !== 'string' || replacement.trim().length === 0) {
+      problems.push(`${where}: replacement must be a non-empty string`)
+      continue
+    }
+    if (replacement !== replacement.trim()) {
+      problems.push(`${where}: replacement must not have surrounding whitespace`)
+    }
+    for (const name of retiredToolNamesIn(replacement)) {
+      problems.push(`${where}: replacement ${JSON.stringify(replacement)} names retired tool "${name}" as guidance`)
+    }
+    // A bare registered direct tool is a valid replacement. A bare
+    // `tower_script` is not: every facade replacement must include its call.
+    if (liveDirectTools.has(replacement) && replacement !== 'tower_script') continue
+    const call = /^tower_script tower\.([a-z][a-z0-9]*\.[A-Za-z][A-Za-z0-9]*)\((.*)\)$/.exec(replacement)
+    if (!call) {
+      problems.push(
+        `${where}: ${JSON.stringify(replacement)} must be a registered direct tool (tower_mode/tower_reload) or "tower_script tower.<method>({...})"`,
+      )
+      continue
+    }
+    const method = call[1]
+    if (!facadeMethods.includes(method)) {
+      problems.push(`${where}: facade method "${method}" is not in the live FACADE_METHOD_NAMES`)
+      continue
+    }
+    const parsed = parseReplacementArguments(call[2])
+    if (parsed.error) {
+      problems.push(`${where}: ${method} argument object is not a documented callable example (${parsed.error})`)
+      continue
+    }
+    try {
+      validateInput(method, parsed.value)
+    } catch (error) {
+      problems.push(`${where}: ${method} arguments fail the real facade validator: ${String(error?.message ?? error)}`)
+    }
+  }
+  return problems
+}
+
 /**
  * Every doctor guidance source reachable from the doctor entries: all
  * `host/doctor*.js` modules plus the contributor modules whose row actions are
@@ -454,6 +591,21 @@ export function doctorGuidanceFindings(root = packageRoot) {
   for (const source of doctorGuidanceSourceFiles(root)) {
     const text = fs.readFileSync(path.join(root, source.file), 'utf8')
     findings.push(...doctorGuidanceSourceFindings(source.file, text, { functions: source.functions }))
+  }
+  // Imported legacy replacement values are rendered doctor guidance too
+  // (deprecated-tool-names row, docs-check suggestions and components copy).
+  const profilesFile = path.join(root, 'host/tool-profiles.js')
+  if (fs.existsSync(profilesFile)) {
+    const lines = fs.readFileSync(profilesFile, 'utf8').split(/\r?\n/)
+    const mappingLine = Math.max(1, lines.findIndex((line) => line.includes('LEGACY_TOOL_REPLACEMENTS = Object.freeze')) + 1)
+    for (const problem of legacyReplacementProblems(LEGACY_TOOL_REPLACEMENTS)) {
+      findings.push({
+        file: 'host/tool-profiles.js',
+        line: mappingLine,
+        name: 'legacy-replacement-guidance',
+        excerpt: problem.slice(0, 160),
+      })
+    }
   }
   return findings
 }

@@ -346,9 +346,17 @@ auto-review 包中的变更，不是 Tower 的变更，因此在这里声称兼�
 `subsystems` 逐个列出五个默认关闭的组件行（`tower-batch`、`tower-import`、`tower-leases`、
 `tower-tests`、`tower-hmr`），字段为 `{id, enabled, tool, enable}`；每一行的工具仍留在全开 23 个之中（2.9.0 为 21 个）。
 `components` 检查会写明该行是关闭而非删除，并给出开启步骤。`deprecated-tool-names` 检查扫描
-`mode.denyTools` 中 #163 合并或移除的旧名（`tower_control`、`tower_adopt`、`tower_findings`、
+`mode.denyTools` 中 #163 合并或移除的十个旧名（`tower_control`、`tower_adopt`、`tower_findings`、
 `tower_import_legacy`、`tower_legacy_map`、`tower_status`、`tower_roster`、`tower_diff`、
-`tower_preflight`、`tower_doctor`），报告 `<old> -> <replacement>`，不会静默忽略。
+`tower_preflight`、`tower_doctor`），对每个旧条目报告出错的配置下标与当前可调用的 3.0 替代面，
+不会静默忽略，也不会把已退役的配置值当作建议重复打印：模式控制是
+`mode.denyTools[<index>] -> tower_mode`，其余旧条目是精确的 `tower_script` facade 调用，例如
+`tower.repo.status({})`、`tower.repo.doctor({})`、`tower.repo.adopt({})`、`tower.agent.roster({})`、
+`tower.finding.list({})`、`tower.mission.diff({ missionId: "M1" })`、
+`tower.mission.preflight({ missionId: "M1" })`、
+`tower.import.snapshot({ sourcePath: "/path/to/legacy-state.json" })` 与
+`tower.import.map({ oldId: "M1", newMissionId: "M2" })`。detail 与 action 都会写出可调用的替代面，
+被移除的条目不会拒绝任何工具。
 
 `tool-masks` 只读地报告 ADR 0016 的作用域暴露掩码。`pass` 会写明有多少在线 agent 带着掩码、最近一次
 推导减掉了什么（或说明该组合里没有注册任何 Tower 工具）。以下情况会改为 `warn`：某个 preset agent
