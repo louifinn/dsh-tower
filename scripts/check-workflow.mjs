@@ -673,6 +673,22 @@ function evaluatePerfJob(jobs, problems) {
   if (/syncP99TargetMs\b/.test(perf.text)) {
     problems.push('perf gate: the shared-runner perf job must not assert the precise sync SLO target (perf.syncP99TargetMs)')
   }
+  // #417: the job's runner class is part of the committed baseline contract.
+  // The benchmark must see the same runner label as the baseline capture; a
+  // runner label/image change needs a deliberate baseline recapture instead of
+  // silently comparing across classes. Do not assert Windows here: only the
+  // recorded CI class (ubuntu-latest) has a committed CI capture.
+  if (String(jobField(perf, 'runs-on') ?? '') !== 'ubuntu-latest') {
+    problems.push('perf gate: the perf job must stay on the recorded CI runner class (runs-on: ubuntu-latest) so its report matches the committed same-class baseline')
+  }
+  if (!/^ {4}env:\s*$/m.test(perf.text) || !/DSH_PERF_RUNNER_LABEL:\s*ubuntu-latest\b/.test(perf.text)) {
+    problems.push('perf gate: the perf job must declare DSH_PERF_RUNNER_LABEL: ubuntu-latest so the harness records its runner class for the committed baseline')
+  }
+  // Threshold policy stays in resolved config; no runner-class tolerance
+  // override or hard-coded gate threshold may appear in the job.
+  if (/baselineRegressionTolerancePct\s*[:=]|ciCoarseCeilingMs\s*[:=]/.test(perf.text)) {
+    problems.push('perf gate: the perf job must not hard-code or override gate tolerances outside the resolved perf config')
+  }
   return true
 }
 

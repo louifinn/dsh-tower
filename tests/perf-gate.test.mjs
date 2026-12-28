@@ -40,6 +40,21 @@ const TODAY = '2026-12-17'
 const TIGHT = { ciCoarseCeilingMs: 1000, baselineRegressionTolerancePct: 20 }
 const COMMITTED_BASELINE = JSON.parse(fs.readFileSync(path.join(repoRoot, 'scripts', 'perf-baseline.json'), 'utf8'))
 const DEFAULT_PERF = { syncP99TargetMs: 1000, asyncAcceptanceP99TargetMs: 200, ciCoarseCeilingMs: 30000, baselineRegressionTolerancePct: 200 }
+const TEST_RUNNER = Object.freeze({
+  schemaVersion: 1,
+  runnerClass: 'test-runner:local:test-image:linux-x64:node24',
+  provider: 'local',
+  label: 'test-runner',
+  os: 'linux',
+  platform: 'linux',
+  arch: 'x64',
+  node: 'v24.9.0',
+  nodeMajor: '24',
+  image: { id: 'test-image', label: 'test-image', version: '1', source: 'test' },
+  cpu: { model: 'Test CPU', count: 4, totalMemoryBytes: 8589934592 },
+  load: { oneMinute: 0.5, fiveMinutes: 0.4, fifteenMinutes: 0.3 },
+  ci: null,
+})
 
 function measuredRow({ fixture = 'small', tool = 'tower_inspect', view = 'doctor', variant = 'default', p99, calls = 5 }) {
   return {
@@ -68,21 +83,34 @@ function measurement(rows, overrides = {}) {
   }
 }
 
-function baselineDoc(rows, overrides = {}) {
+function baselineDoc(rows, overrides = {}, runner = TEST_RUNNER) {
   return {
     schema: BASELINE_SCHEMA,
     version: BASELINE_VERSION,
-    provenance: { harnessVersion: 1, fixtureVersion: 1, sourceCommit: 'a'.repeat(40), sourceDirty: false },
+    provenance: {
+      harnessVersion: 1,
+      fixtureVersion: 1,
+      sourceCommit: 'a'.repeat(40),
+      sourceDirty: false,
+      runnerClass: runner.runnerClass,
+      runner,
+    },
     measurement: measurement(rows, overrides),
     fixtures: [],
-    rows,
+    rows: rows.map((entry) => ({ ...entry, runnerClass: entry.runnerClass ?? runner.runnerClass })),
     blocking: [],
     slowDisk: null,
     coverage: {},
   }
 }
 
-function reportDoc(rows, { parameters = measurement(rows), ...meta } = {}) {
+function reportDoc(rows, { parameters = measurement(rows), runner, ...meta } = {}) {
+  const tagged = rows.find((entry) => typeof entry?.runnerClass === 'string')
+  const reportRunner =
+    runner ??
+    (tagged
+      ? { ...TEST_RUNNER, runnerClass: tagged.runnerClass, label: 'from-tagged-rows' }
+      : TEST_RUNNER)
   return {
     schema: REPORT_SCHEMA,
     version: REPORT_VERSION,
@@ -91,11 +119,14 @@ function reportDoc(rows, { parameters = measurement(rows), ...meta } = {}) {
       fixtureVersion: 1,
       generatedAt: '2026-12-17T01:02:03.000Z',
       source: { commit: 'b'.repeat(40), dirty: false },
+      environment: { node: reportRunner.node, platform: reportRunner.platform, arch: reportRunner.arch },
+      runner: reportRunner,
+      runnerClass: reportRunner.runnerClass,
       parameters,
       ...meta,
     },
     fixtures: [],
-    rows,
+    rows: rows.map((entry) => ({ ...entry, runnerClass: entry.runnerClass ?? reportRunner.runnerClass })),
     blocking: [],
     slowDisk: null,
     coverage: {},

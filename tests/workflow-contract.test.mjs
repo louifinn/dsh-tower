@@ -482,6 +482,11 @@ test('#348: the perf job is separate from the canonical gate and bounded', () =>
   assert.match(perf, /name: perf/)
   assert.ok(perf.indexOf('npm run bench:tools') < perf.indexOf('npm run perf:gate --'), 'benchmark runs before the gate')
   assert.match(perf, /--reps 15 --warmup 2/)
+  // #417: the perf job must declare the runner label of the committed same-class
+  // baseline and stay on that CI runner image; comparing a foreign host class is
+  // an explicit gate error instead.
+  assert.match(perf, /^    runs-on: ubuntu-latest$/m)
+  assert.match(perf, /^      DSH_PERF_RUNNER_LABEL: ubuntu-latest$/m)
   assert.match(perf, /PERF_WAIVER_IDS: \$\{\{ vars\.PERF_WAIVER_IDS \}\}/)
   assert.doesNotMatch(perf, /syncP99TargetMs/, 'the shared-runner perf job never asserts the precise sync SLO target')
   assert.doesNotMatch(perf, /--waiver\s+["']?[^\s"'$]*[*?]/, 'no wildcard waiver in CI')
@@ -539,6 +544,24 @@ test('tamper #348: asserting the sync SLO target or hard-coding waiver ids in th
   assert.ok(
     problemsFor(waivers).some((problem) => problem.includes('waiver ids may only come from the explicitly referenced PERF_WAIVER_IDS repository variable')),
     JSON.stringify(problemsFor(waivers)),
+  )
+})
+
+test('tamper #417: removing or changing the perf job runner class is rejected', () => {
+  const missingLabel = tamper('      DSH_PERF_RUNNER_LABEL: ubuntu-latest\n', '')
+  assert.ok(
+    problemsFor(missingLabel).some((problem) => problem.includes('must declare DSH_PERF_RUNNER_LABEL: ubuntu-latest')),
+    JSON.stringify(problemsFor(missingLabel)),
+  )
+  const changedLabel = tamper('      DSH_PERF_RUNNER_LABEL: ubuntu-latest', '      DSH_PERF_RUNNER_LABEL: windows-latest')
+  assert.ok(
+    problemsFor(changedLabel).some((problem) => problem.includes('must declare DSH_PERF_RUNNER_LABEL: ubuntu-latest')),
+    JSON.stringify(problemsFor(changedLabel)),
+  )
+  const changedRunner = tamper('    runs-on: ubuntu-latest\n    env:\n      DSH_PERF_RUNNER_LABEL', '    runs-on: windows-latest\n    env:\n      DSH_PERF_RUNNER_LABEL')
+  assert.ok(
+    problemsFor(changedRunner).some((problem) => problem.includes('must stay on the recorded CI runner class (runs-on: ubuntu-latest)')),
+    JSON.stringify(problemsFor(changedRunner)),
   )
 })
 

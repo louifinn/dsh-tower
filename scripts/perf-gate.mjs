@@ -31,24 +31,31 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 export const USAGE = `usage: node scripts/perf-gate.mjs [options]
 
-Dual performance gate for #348. Compares a #347 benchmark report with the committed
-baseline and the resolved perf config (schema defaults overlaid by the repository
-layer <state dir>/config.json when that file exists; an invalid layer fails).
-Fails (exit 1) on a measured p99 above perf.ciCoarseCeilingMs or on a baseline
-regression, unless an explicitly referenced, dated waiver covers that exact row
-and breach class. With perf.baselineRegressionTolerancePct > 0 a row regresses
-only when it is a sustained slowdown: the measured p99 AND the measured median
-p50 must each exceed their own allowance, computed from the baseline p99 and
-baseline p50 with the same formula:
+Dual performance gate for #348, runner-class aware since #417. Compares a #347
+benchmark report with the committed baseline capture for the SAME runner class
+and the resolved perf config (schema defaults overlaid by the repository layer
+<state dir>/config.json when that file exists; an invalid layer fails). A report
+from another runner class is an explicit cross-class error: wall-clock timings
+from different producers are never compared. Baseline v2 names one coherent
+runner provenance (class, OS, runner label/image, CPU/load context when
+recorded) per capture and tags every row with that class; a mixed-host splice is
+a parse error. Fails (exit 1) on a measured p99 above perf.ciCoarseCeilingMs or
+on a baseline regression, unless an explicitly referenced, dated waiver covers
+that exact row and breach class. With perf.baselineRegressionTolerancePct > 0 a
+row regresses only when it is a sustained slowdown: the measured p99 AND the
+measured median p50 must each exceed their own allowance, computed from the
+baseline p99 and baseline p50 with the same formula:
 allowed = baseline + max(baseline * tolerancePct / 100, 50 ms).
-The 50 ms floor guards sub-noise baselines on shared runners, and the median
-bound means one scheduling hiccup in a five-sample row is reported as a tail
-spike instead of failing the gate. Tolerance 0 keeps its strict meaning (any
-p99 increase fails, no floor). The gate never reads perf.syncP99TargetMs and
-never treats it as a hard shared-runner target.
+The 50 ms floor guards sub-noise baselines on shared runners, the median bound
+means one scheduling hiccup in a five-sample row is reported as a tail spike
+instead of failing the gate, and a row's in-job reference sample scales the
+allowance explicitly (reported as [runner-load]) when the runner was loaded;
+the absolute ceiling is never scaled. Tolerance 0 keeps its strict meaning (any
+p99 increase fails, no floor, no load scaling). The gate never reads
+perf.syncP99TargetMs and never treats it as a hard shared-runner target.
 
   --report <path>       full report JSON (default: <state dir>/${PERF_LATEST_FILENAME})
-  --baseline <path>     committed baseline in the #347 baseline format
+  --baseline <path>     committed baseline in the #347 baseline v2 format
                         (default: ${PERF_BASELINE_FILE})
   --waiver <id>         reference one waiver record by id; repeatable or comma-separated.
                         Without --waiver no waiver record suppresses anything.

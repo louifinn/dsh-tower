@@ -667,6 +667,21 @@ function syntheticReport() {
     }),
   }
   assert.equal(slowDisk.ok, true)
+  const runner = {
+    schemaVersion: 1,
+    runnerClass: 'test-runner:local:test-image:test-os-test-arch:node24',
+    provider: 'local',
+    label: 'test-runner',
+    os: 'test-os',
+    platform: 'test-os',
+    arch: 'test-arch',
+    node: 'v-test-node',
+    nodeMajor: '24',
+    image: { id: 'test-image', label: 'test-image', version: '1', source: 'test' },
+    cpu: { model: 'Test CPU', count: 4, totalMemoryBytes: 8589934592 },
+    load: null,
+    ci: null,
+  }
   return buildReport({
     meta: {
       fixtureVersion: FIXTURE_VERSION,
@@ -674,6 +689,16 @@ function syntheticReport() {
       harness: 'scripts/bench-tools.mjs',
       source: { commit: 'c'.repeat(40), dirty: false },
       environment: { node: 'v-test-node', platform: 'test-os', arch: 'test-arch' },
+      runner,
+      runnerClass: runner.runnerClass,
+      calibration: {
+        workload: 'node-timer-median',
+        delayMs: 10,
+        nominalMs: 10,
+        samplesMs: [10, 11],
+        medianMs: 10.5,
+        maxMs: 11,
+      },
       parameters: {
         fixtures: ['small', 'injected-slow-disk'],
         repetitions: 4,
@@ -765,11 +790,12 @@ test('report: JSON structure, Markdown rendering and flags stay consistent', () 
   for (const view of INSPECT_VIEWS) assert.ok(afterBlocking.includes(`\`${view}\``))
 })
 
-test('baseline: committed format strips volatile metadata and round-trips through parseBaseline', () => {
+test('baseline: committed format keeps coherent runner provenance, strips volatile timestamps and round-trips through parseBaseline', () => {
   const report = syntheticReport()
   const baseline = toBaseline(report)
   assert.equal(baseline.schema, BASELINE_SCHEMA)
   assert.equal(baseline.version, BASELINE_VERSION)
+  assert.equal(baseline.version, 2)
   assert.equal(BASELINE_SCHEMA, 'dsh-tower.bench-tools.baseline')
   assert.equal(REPORT_SCHEMA, 'dsh-tower.bench-tools.report')
   assert.deepEqual(Object.keys(baseline), ['schema', 'version', 'provenance', 'measurement', 'fixtures', 'rows', 'blocking', 'slowDisk', 'coverage'])
@@ -778,6 +804,8 @@ test('baseline: committed format strips volatile metadata and round-trips throug
     fixtureVersion: FIXTURE_VERSION,
     sourceCommit: 'c'.repeat(40),
     sourceDirty: false,
+    runnerClass: report.meta.runner.runnerClass,
+    runner: report.meta.runner,
   })
   assert.equal(baseline.measurement.repetitions, 4)
   assert.equal(baseline.measurement.warmup, 1)
@@ -785,7 +813,16 @@ test('baseline: committed format strips volatile metadata and round-trips throug
   assert.equal(baseline.measurement.quantileMethod, QUANTILE_METHOD)
   assert.equal(baseline.measurement.timingEnvelope, 'diagnostics.timing')
   assert.deepEqual(baseline.measurement.fixtures, ['small', 'injected-slow-disk'])
+  assert.deepEqual(baseline.measurement.reference, {
+    workload: 'node-timer-median',
+    delayMs: 10,
+    nominalMs: 10,
+    medianMs: 10.5,
+    observedMedianMs: 10.5,
+    samplesMs: [10, 11],
+  })
   assert.deepEqual(baseline.rows, report.rows)
+  assert.equal(baseline.rows.every((row) => row.runnerClass === report.meta.runner.runnerClass), true)
   assert.deepEqual(baseline.blocking, report.blocking)
   assert.deepEqual(baseline.fixtures, report.fixtures)
   assert.deepEqual(baseline.slowDisk, report.slowDisk)
@@ -793,11 +830,9 @@ test('baseline: committed format strips volatile metadata and round-trips throug
 
   const text = serializeBaseline(report)
   assert.ok(text.endsWith('\n'))
-  // Volatile timestamp and machine environment stay in report metadata only.
+  // Volatile timestamp and the raw report environment stay out; #417 keeps the
+  // runner-class provenance (OS, label, image, CPU/load context) and reference.
   assert.ok(!text.includes(report.meta.generatedAt))
-  assert.ok(!text.includes('v-test-node'))
-  assert.ok(!text.includes('test-os'))
-  assert.ok(!text.includes('test-arch'))
   const keys = new Set()
   const walk = (value) => {
     if (Array.isArray(value)) {
@@ -812,9 +847,12 @@ test('baseline: committed format strips volatile metadata and round-trips throug
     }
   }
   walk(baseline)
-  for (const forbidden of ['generatedAt', 'environment', 'node', 'platform', 'arch', 'harness']) {
+  for (const forbidden of ['generatedAt', 'environment', 'harness']) {
     assert.ok(!keys.has(forbidden), `baseline must not carry ${forbidden}`)
   }
+  assert.equal(keys.has('runnerClass'), true)
+  assert.equal(keys.has('runner'), true)
+  assert.equal(keys.has('referenceMs'), false)
   const parsed = parseBaseline(text)
   assert.deepEqual(parsed, baseline)
   assert.deepEqual(parseBaseline(serializeBaseline(report)), baseline)
@@ -835,6 +873,10 @@ test('baseline: committed format strips volatile metadata and round-trips throug
   assert.throws(() => parseBaseline(JSON.stringify(badSamples)), /one measured sample per call/)
   assert.throws(() => parseBaseline(JSON.stringify({ ...baseline, generatedAt: 'x' })), /must not carry volatile generatedAt/)
   assert.throws(() => toBaseline({ schema: 'other', version: 1 }), /unknown report/)
+  const noRunner = structuredClone(report)
+  delete noRunner.meta.runner
+  delete noRunner.meta.runnerClass
+  assert.throws(() => toBaseline(noRunner), /without runner provenance/)
 })
 
 test('CLI: flags parse deterministically and invalid usage is refused', () => {
