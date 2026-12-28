@@ -3911,7 +3911,7 @@
       "provenance": {
         "harnessVersion": 1,
         "fixtureVersion": 1,
-        "sourceCommit": "f9a93e8ad11fdaf43e3fc1075bbb8a96f6782ecd",
+        "sourceCommit": "8c05438bec6ca279c22456b5c190a276bbe20ae7",
         "sourceDirty": false,
         "runnerClass": "local:local:windows-10:windows-x64:node24",
         "runner": {
@@ -3958,93 +3958,93 @@
           "workload": "node-timer-median",
           "delayMs": 10,
           "nominalMs": 10,
-          "medianMs": 18.378,
-          "observedMedianMs": 18.378,
+          "medianMs": 18.21,
+          "observedMedianMs": 18.21,
           "samplesMs": [
-            18.915,
-            19.474,
-            17.623,
-            16.854,
-            16.014,
-            18.99,
-            20.001,
-            20.169,
-            19.751,
-            18.865,
-            18.661,
-            19.858,
-            20.068,
-            18.818,
-            18.505,
-            19.087,
-            17.651,
-            20.331,
-            17.798,
-            19.097,
-            15.978,
-            15.972,
-            18.356,
-            19.526,
-            18.864,
-            19.687,
-            16.364,
-            17.332,
-            18.761,
-            14.684,
-            15.925,
-            15.968,
-            19.725,
-            19.284,
-            15.469,
-            19.439,
-            17.19,
-            16.753,
-            18.822,
-            20.135,
-            14.961,
-            18.4,
-            20.158,
-            19.425,
-            18.211,
-            18.492,
-            20.764,
-            20.293,
-            16.614,
-            19.609,
-            17.298,
-            19.221,
-            20.258,
-            19.244,
-            16.663,
-            17.516,
-            16.148,
-            19.774,
-            18.511,
-            17.186,
-            14.765,
-            19.55,
-            17.606,
-            19.108,
-            18.619,
-            17.885,
-            18.407,
-            17.554,
-            19.391,
-            17.274,
-            14.199,
-            15.725,
-            15.334,
-            14.46,
-            15.198,
+            20.491,
+            18.762,
+            17.503,
+            17.982,
+            18.592,
+            20.185,
+            16.551,
+            17.818,
+            18.731,
+            19.441,
+            19.848,
+            19.039,
+            16.944,
+            18.191,
+            19.168,
+            17.481,
+            20.528,
+            20.511,
+            14.386,
+            19.764,
+            19.951,
+            18.574,
+            19.938,
+            19.773,
+            19.509,
+            18.566,
+            14.103,
+            18.467,
+            19.163,
+            17.079,
+            16.474,
+            19.335,
+            16.244,
+            18.312,
+            18.154,
+            14.397,
+            17.785,
+            18.171,
+            18.485,
+            19.163,
+            15.148,
+            17.364,
+            16.862,
+            16.841,
+            18.624,
+            15.069,
+            16.025,
+            19.645,
+            19.786,
+            20.015,
+            18.609,
+            17.612,
+            19.407,
+            15.491,
+            18.584,
+            18.197,
+            15.712,
+            18.223,
+            19.192,
+            20.182,
+            19.519,
+            19.878,
+            20.501,
+            18.037,
+            19.675,
+            19.895,
+            19.817,
+            15.759,
+            15.051,
+            18.293,
+            14.633,
+            15.707,
+            15.624,
+            15.311,
             15.671,
-            15.421,
+            15.41,
+            15.572,
             15.76,
-            15.714,
-            15.811,
-            15.755,
-            17.241,
-            19.051,
-            15.648
+            15.726,
+            15.938,
+            15.739,
+            16.514,
+            19.904,
+            13.525
           ]
         }
       },
@@ -4302,49 +4302,6 @@
           "variant": "dashboard",
           "calls": 15,
           "stats": {
-            "p50": 8,
-            "p95": 9,
-            "p99": 9,
-            "min": 7,
-            "max": 9
-          },
-          "samplesMs": [
-            8,
-            8,
-            8,
-            8,
-            8,
-            9,
-            8,
-            8,
-            8,
-            8,
-            8,
-            8,
-            8,
-            9,
-            7
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 18.915,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "small",
-          "tool": "tower_script",
-          "view": "status",
-          "variant": "mission-detail",
-          "calls": 15,
-          "stats": {
             "p50": 7,
             "p95": 8,
             "p99": 8,
@@ -4352,18 +4309,18 @@
             "max": 8
           },
           "samplesMs": [
+            8,
+            7,
+            6,
+            7,
+            7,
             7,
             7,
             7,
             6,
             7,
-            7,
-            8,
-            7,
-            7,
             6,
-            7,
-            8,
+            6,
             7,
             7,
             6
@@ -4378,37 +4335,37 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 19.474,
+          "referenceMs": 20.491,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
           "fixture": "small",
           "tool": "tower_script",
-          "view": "roster",
-          "variant": "default",
+          "view": "status",
+          "variant": "mission-detail",
           "calls": 15,
           "stats": {
-            "p50": 5,
-            "p95": 6,
-            "p99": 6,
-            "min": 4,
-            "max": 6
+            "p50": 6,
+            "p95": 7,
+            "p99": 7,
+            "min": 5,
+            "max": 7
           },
           "samplesMs": [
-            5,
-            5,
-            5,
+            6,
             6,
             5,
-            4,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6,
             6,
             5,
-            4,
+            7,
             6,
-            4,
-            5,
-            5,
-            5,
+            6,
             5
           ],
           "flags": {
@@ -4421,7 +4378,50 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 17.623,
+          "referenceMs": 18.762,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": "roster",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 5,
+            "p99": 5,
+            "min": 4,
+            "max": 5
+          },
+          "samplesMs": [
+            5,
+            4,
+            5,
+            4,
+            5,
+            4,
+            4,
+            5,
+            5,
+            4,
+            5,
+            4,
+            5,
+            4,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.503,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -4431,28 +4431,28 @@
           "variant": "patch",
           "calls": 15,
           "stats": {
-            "p50": 8,
-            "p95": 9,
-            "p99": 9,
-            "min": 8,
-            "max": 9
+            "p50": 6,
+            "p95": 8,
+            "p99": 8,
+            "min": 6,
+            "max": 8
           },
           "samplesMs": [
             8,
-            9,
-            8,
-            8,
-            9,
-            8,
-            8,
-            8,
-            8,
-            8,
-            8,
-            9,
-            8,
-            8,
-            8
+            6,
+            7,
+            6,
+            7,
+            6,
+            6,
+            7,
+            6,
+            6,
+            7,
+            6,
+            6,
+            7,
+            6
           ],
           "flags": {
             "truncated": false,
@@ -4464,7 +4464,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 16.854,
+          "referenceMs": 17.982,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -4474,28 +4474,28 @@
           "variant": "default",
           "calls": 15,
           "stats": {
-            "p50": 9,
-            "p95": 10,
-            "p99": 10,
-            "min": 9,
-            "max": 10
+            "p50": 8,
+            "p95": 9,
+            "p99": 9,
+            "min": 7,
+            "max": 9
           },
           "samplesMs": [
-            10,
-            10,
             9,
-            9,
-            10,
-            9,
-            9,
-            10,
-            9,
-            10,
-            9,
-            9,
-            9,
-            10,
-            9
+            8,
+            8,
+            8,
+            8,
+            7,
+            8,
+            8,
+            8,
+            8,
+            7,
+            8,
+            7,
+            8,
+            7
           ],
           "flags": {
             "truncated": false,
@@ -4507,7 +4507,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 16.014,
+          "referenceMs": 18.592,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -4518,26 +4518,26 @@
           "calls": 15,
           "stats": {
             "p50": 4,
-            "p95": 5,
-            "p99": 5,
-            "min": 4,
-            "max": 5
+            "p95": 4,
+            "p99": 4,
+            "min": 3,
+            "max": 4
           },
           "samplesMs": [
-            5,
-            5,
-            4,
-            4,
-            5,
-            5,
-            4,
-            5,
-            4,
-            5,
             4,
             4,
             4,
-            5,
+            3,
+            4,
+            3,
+            4,
+            3,
+            4,
+            3,
+            4,
+            3,
+            4,
+            3,
             4
           ],
           "flags": {
@@ -4550,7 +4550,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 18.99,
+          "referenceMs": 20.185,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -4560,28 +4560,28 @@
           "variant": "default",
           "calls": 15,
           "stats": {
-            "p50": 17,
-            "p95": 23,
-            "p99": 23,
-            "min": 16,
-            "max": 23
+            "p50": 14,
+            "p95": 15,
+            "p99": 15,
+            "min": 13,
+            "max": 15
           },
           "samplesMs": [
-            18,
-            18,
-            17,
-            17,
-            16,
-            23,
-            18,
-            17,
-            17,
-            17,
-            18,
-            16,
-            16,
-            17,
-            16
+            14,
+            15,
+            14,
+            13,
+            14,
+            14,
+            14,
+            14,
+            13,
+            13,
+            15,
+            13,
+            14,
+            13,
+            13
           ],
           "flags": {
             "truncated": false,
@@ -4593,7 +4593,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 20.001,
+          "referenceMs": 16.551,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -4603,28 +4603,28 @@
           "variant": "default",
           "calls": 15,
           "stats": {
-            "p50": 270,
-            "p95": 276,
-            "p99": 276,
-            "min": 260,
-            "max": 276
+            "p50": 257,
+            "p95": 271,
+            "p99": 271,
+            "min": 243,
+            "max": 271
           },
           "samplesMs": [
-            264,
-            270,
-            272,
-            276,
-            261,
+            243,
+            244,
+            247,
+            258,
+            259,
+            254,
+            250,
+            253,
+            254,
             260,
-            265,
-            272,
-            265,
-            261,
+            258,
+            271,
             262,
-            275,
-            270,
-            276,
-            273
+            257,
+            262
           ],
           "flags": {
             "truncated": false,
@@ -4636,7 +4636,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 20.169,
+          "referenceMs": 17.818,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -4646,28 +4646,28 @@
           "variant": "list",
           "calls": 15,
           "stats": {
-            "p50": 5,
-            "p95": 6,
-            "p99": 6,
-            "min": 4,
-            "max": 6
+            "p50": 4,
+            "p95": 5,
+            "p99": 5,
+            "min": 3,
+            "max": 5
           },
           "samplesMs": [
             5,
-            6,
+            5,
+            4,
             4,
             5,
             4,
-            5,
+            4,
             4,
             5,
-            5,
-            5,
             4,
-            5,
-            5,
-            5,
-            5
+            3,
+            4,
+            4,
+            4,
+            4
           ],
           "flags": {
             "truncated": false,
@@ -4679,7 +4679,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 19.751,
+          "referenceMs": 18.731,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -4689,28 +4689,28 @@
           "variant": "status",
           "calls": 15,
           "stats": {
-            "p50": 5,
-            "p95": 7,
-            "p99": 7,
-            "min": 4,
-            "max": 7
+            "p50": 4,
+            "p95": 6,
+            "p99": 6,
+            "min": 3,
+            "max": 6
           },
           "samplesMs": [
-            5,
             4,
-            5,
             4,
-            5,
-            5,
             4,
-            5,
+            3,
+            4,
+            3,
+            4,
+            4,
             6,
-            7,
-            5,
-            5,
-            5,
+            6,
             4,
-            5
+            4,
+            4,
+            3,
+            4
           ],
           "flags": {
             "truncated": false,
@@ -4722,7 +4722,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 18.865,
+          "referenceMs": 19.441,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -4732,28 +4732,28 @@
           "variant": "tower-jobs",
           "calls": 15,
           "stats": {
-            "p50": 5,
-            "p95": 7,
-            "p99": 7,
-            "min": 4,
-            "max": 7
+            "p50": 3,
+            "p95": 4,
+            "p99": 4,
+            "min": 3,
+            "max": 4
           },
           "samplesMs": [
-            5,
-            6,
-            6,
-            7,
             4,
-            5,
+            3,
             4,
-            5,
+            3,
+            3,
             4,
-            5,
+            3,
+            3,
             4,
-            5,
+            3,
             4,
-            4,
-            5
+            3,
+            3,
+            3,
+            4
           ],
           "flags": {
             "truncated": false,
@@ -4765,7 +4765,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 18.661,
+          "referenceMs": 19.848,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -4775,27 +4775,70 @@
           "variant": "note",
           "calls": 15,
           "stats": {
-            "p50": 17,
-            "p95": 22,
-            "p99": 22,
-            "min": 16,
-            "max": 22
+            "p50": 14,
+            "p95": 18,
+            "p99": 18,
+            "min": 12,
+            "max": 18
           },
           "samplesMs": [
-            18,
-            17,
-            19,
-            18,
-            17,
             16,
-            16,
-            17,
-            16,
-            16,
-            16,
+            14,
+            14,
+            15,
+            14,
+            14,
+            14,
+            12,
+            13,
+            14,
+            13,
+            14,
+            14,
+            14,
+            18
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.039,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "queued-worker",
+          "calls": 15,
+          "stats": {
+            "p50": 25,
+            "p95": 31,
+            "p99": 31,
+            "min": 21,
+            "max": 31
+          },
+          "samplesMs": [
+            31,
+            25,
+            27,
+            24,
+            23,
+            26,
             21,
-            17,
-            16,
+            25,
+            22,
+            26,
+            23,
+            26,
+            22,
+            27,
             22
           ],
           "flags": {
@@ -4808,50 +4851,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 19.858,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "small",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "queued-worker",
-          "calls": 15,
-          "stats": {
-            "p50": 32,
-            "p95": 210,
-            "p99": 210,
-            "min": 26,
-            "max": 210
-          },
-          "samplesMs": [
-            31,
-            46,
-            35,
-            41,
-            210,
-            33,
-            30,
-            32,
-            26,
-            35,
-            30,
-            31,
-            27,
-            32,
-            26
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 20.068,
+          "referenceMs": 16.944,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -4859,502 +4859,29 @@
           "tool": "tower_script",
           "view": null,
           "variant": "tower-read",
-          "calls": 15,
-          "stats": {
-            "p50": 5,
-            "p95": 8,
-            "p99": 8,
-            "min": 4,
-            "max": 8
-          },
-          "samplesMs": [
-            5,
-            5,
-            4,
-            5,
-            5,
-            5,
-            8,
-            5,
-            6,
-            5,
-            4,
-            5,
-            4,
-            6,
-            5
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 18.818,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": "status",
-          "variant": "dashboard",
-          "calls": 15,
-          "stats": {
-            "p50": 10,
-            "p95": 18,
-            "p99": 18,
-            "min": 9,
-            "max": 18
-          },
-          "samplesMs": [
-            14,
-            10,
-            10,
-            9,
-            10,
-            9,
-            11,
-            11,
-            10,
-            9,
-            11,
-            18,
-            10,
-            9,
-            10
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 18.505,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": "status",
-          "variant": "mission-detail",
-          "calls": 15,
-          "stats": {
-            "p50": 7,
-            "p95": 8,
-            "p99": 8,
-            "min": 6,
-            "max": 8
-          },
-          "samplesMs": [
-            7,
-            6,
-            7,
-            7,
-            7,
-            7,
-            7,
-            7,
-            7,
-            7,
-            7,
-            7,
-            8,
-            7,
-            7
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 19.087,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": "roster",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 5,
-            "p95": 6,
-            "p99": 6,
-            "min": 5,
-            "max": 6
-          },
-          "samplesMs": [
-            6,
-            5,
-            5,
-            6,
-            5,
-            5,
-            6,
-            5,
-            5,
-            5,
-            5,
-            5,
-            5,
-            5,
-            5
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 17.651,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": "diff",
-          "variant": "patch",
-          "calls": 15,
-          "stats": {
-            "p50": 9,
-            "p95": 9,
-            "p99": 9,
-            "min": 8,
-            "max": 9
-          },
-          "samplesMs": [
-            8,
-            9,
-            9,
-            9,
-            8,
-            9,
-            9,
-            9,
-            9,
-            9,
-            9,
-            9,
-            9,
-            9,
-            9
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 20.331,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": "preflight",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 10,
-            "p95": 13,
-            "p99": 13,
-            "min": 9,
-            "max": 13
-          },
-          "samplesMs": [
-            11,
-            10,
-            10,
-            13,
-            11,
-            10,
-            10,
-            10,
-            11,
-            10,
-            11,
-            9,
-            10,
-            10,
-            10
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 17.798,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": "findings",
-          "variant": "mission",
-          "calls": 15,
-          "stats": {
-            "p50": 5,
-            "p95": 5,
-            "p99": 5,
-            "min": 4,
-            "max": 5
-          },
-          "samplesMs": [
-            5,
-            4,
-            4,
-            5,
-            4,
-            4,
-            5,
-            5,
-            4,
-            5,
-            5,
-            4,
-            5,
-            4,
-            5
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 19.097,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": "doctor",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 22,
-            "p95": 29,
-            "p99": 29,
-            "min": 21,
-            "max": 29
-          },
-          "samplesMs": [
-            29,
-            23,
-            21,
-            21,
-            21,
-            21,
-            22,
-            22,
-            21,
-            22,
-            23,
-            23,
-            22,
-            22,
-            23
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 15.978,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": "cleanup",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 818,
-            "p95": 898,
-            "p99": 898,
-            "min": 785,
-            "max": 898
-          },
-          "samplesMs": [
-            791,
-            785,
-            790,
-            839,
-            857,
-            874,
-            878,
-            898,
-            818,
-            824,
-            791,
-            799,
-            803,
-            786,
-            838
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 15.972,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "list",
-          "calls": 15,
-          "stats": {
-            "p50": 5,
-            "p95": 7,
-            "p99": 7,
-            "min": 5,
-            "max": 7
-          },
-          "samplesMs": [
-            5,
-            6,
-            5,
-            6,
-            7,
-            5,
-            6,
-            5,
-            5,
-            6,
-            5,
-            5,
-            5,
-            6,
-            5
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 18.356,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "status",
-          "calls": 15,
-          "stats": {
-            "p50": 5,
-            "p95": 7,
-            "p99": 7,
-            "min": 4,
-            "max": 7
-          },
-          "samplesMs": [
-            5,
-            4,
-            5,
-            4,
-            7,
-            5,
-            4,
-            5,
-            5,
-            5,
-            4,
-            6,
-            4,
-            5,
-            5
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 19.526,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "tower-jobs",
           "calls": 15,
           "stats": {
             "p50": 4,
-            "p95": 5,
-            "p99": 5,
+            "p95": 7,
+            "p99": 7,
             "min": 4,
-            "max": 5
+            "max": 7
           },
           "samplesMs": [
-            5,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
             4,
             4,
             4,
             5,
-            5,
+            4,
+            7,
             4,
             4,
-            5,
-            4,
-            5,
-            5,
-            4,
-            5,
             4
           ],
           "flags": {
@@ -5367,208 +4894,36 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 18.864,
+          "referenceMs": 18.191,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
           "fixture": "medium",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "note",
-          "calls": 15,
-          "stats": {
-            "p50": 19,
-            "p95": 25,
-            "p99": 25,
-            "min": 17,
-            "max": 25
-          },
-          "samplesMs": [
-            17,
-            20,
-            20,
-            18,
-            19,
-            19,
-            18,
-            18,
-            17,
-            18,
-            25,
-            19,
-            22,
-            18,
-            19
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 19.687,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "queued-worker",
-          "calls": 15,
-          "stats": {
-            "p50": 30,
-            "p95": 34,
-            "p99": 34,
-            "min": 25,
-            "max": 34
-          },
-          "samplesMs": [
-            30,
-            31,
-            27,
-            30,
-            26,
-            34,
-            27,
-            30,
-            28,
-            30,
-            31,
-            26,
-            28,
-            25,
-            30
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 16.364,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "medium",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "tower-read",
-          "calls": 15,
-          "stats": {
-            "p50": 5,
-            "p95": 11,
-            "p99": 11,
-            "min": 4,
-            "max": 11
-          },
-          "samplesMs": [
-            5,
-            5,
-            9,
-            4,
-            5,
-            5,
-            4,
-            5,
-            4,
-            5,
-            5,
-            5,
-            4,
-            11,
-            5
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 17.332,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
           "tool": "tower_script",
           "view": "status",
           "variant": "dashboard",
           "calls": 15,
           "stats": {
-            "p50": 16,
-            "p95": 17,
-            "p99": 17,
-            "min": 15,
-            "max": 17
+            "p50": 8,
+            "p95": 14,
+            "p99": 14,
+            "min": 7,
+            "max": 14
           },
           "samplesMs": [
-            17,
-            16,
-            15,
-            16,
-            16,
-            17,
-            16,
-            17,
-            16,
-            17,
-            16,
-            16,
-            16,
-            15,
-            16
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 18.761,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": "status",
-          "variant": "mission-detail",
-          "calls": 15,
-          "stats": {
-            "p50": 9,
-            "p95": 13,
-            "p99": 13,
-            "min": 9,
-            "max": 13
-          },
-          "samplesMs": [
+            14,
+            8,
+            9,
+            8,
+            8,
+            9,
+            8,
+            8,
+            9,
+            8,
+            7,
             13,
-            9,
-            9,
-            10,
-            9,
-            9,
-            9,
-            10,
-            9,
-            10,
-            9,
-            9,
-            10,
+            8,
             9,
             10
           ],
@@ -5582,897 +4937,37 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 14.684,
+          "referenceMs": 19.168,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": "roster",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 7,
-            "p95": 11,
-            "p99": 11,
-            "min": 6,
-            "max": 11
-          },
-          "samplesMs": [
-            7,
-            7,
-            8,
-            7,
-            6,
-            7,
-            11,
-            7,
-            7,
-            6,
-            9,
-            9,
-            7,
-            8,
-            7
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 15.925,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": "diff",
-          "variant": "patch",
-          "calls": 15,
-          "stats": {
-            "p50": 12,
-            "p95": 13,
-            "p99": 13,
-            "min": 10,
-            "max": 13
-          },
-          "samplesMs": [
-            12,
-            11,
-            12,
-            11,
-            12,
-            12,
-            11,
-            13,
-            12,
-            13,
-            11,
-            12,
-            12,
-            10,
-            12
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 15.968,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": "preflight",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 13,
-            "p95": 16,
-            "p99": 16,
-            "min": 11,
-            "max": 16
-          },
-          "samplesMs": [
-            15,
-            15,
-            16,
-            13,
-            12,
-            11,
-            13,
-            11,
-            14,
-            14,
-            13,
-            12,
-            13,
-            13,
-            13
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 19.725,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": "findings",
-          "variant": "mission",
-          "calls": 15,
-          "stats": {
-            "p50": 6,
-            "p95": 8,
-            "p99": 8,
-            "min": 5,
-            "max": 8
-          },
-          "samplesMs": [
-            7,
-            5,
-            5,
-            6,
-            6,
-            6,
-            5,
-            5,
-            6,
-            8,
-            6,
-            5,
-            6,
-            5,
-            5
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 19.284,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": "doctor",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 42,
-            "p95": 44,
-            "p99": 44,
-            "min": 38,
-            "max": 44
-          },
-          "samplesMs": [
-            43,
-            43,
-            43,
-            40,
-            42,
-            41,
-            43,
-            38,
-            44,
-            43,
-            39,
-            43,
-            41,
-            41,
-            42
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 15.469,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": "cleanup",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 2468,
-            "p95": 2581,
-            "p99": 2581,
-            "min": 2436,
-            "max": 2581
-          },
-          "samplesMs": [
-            2581,
-            2437,
-            2459,
-            2460,
-            2436,
-            2444,
-            2466,
-            2490,
-            2478,
-            2470,
-            2497,
-            2515,
-            2452,
-            2468,
-            2504
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 19.439,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "list",
-          "calls": 15,
-          "stats": {
-            "p50": 6,
-            "p95": 9,
-            "p99": 9,
-            "min": 6,
-            "max": 9
-          },
-          "samplesMs": [
-            7,
-            6,
-            6,
-            6,
-            6,
-            7,
-            9,
-            6,
-            6,
-            6,
-            6,
-            6,
-            6,
-            6,
-            7
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 17.19,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "status",
-          "calls": 15,
-          "stats": {
-            "p50": 5,
-            "p95": 7,
-            "p99": 7,
-            "min": 4,
-            "max": 7
-          },
-          "samplesMs": [
-            6,
-            5,
-            4,
-            5,
-            5,
-            5,
-            6,
-            5,
-            5,
-            5,
-            5,
-            5,
-            5,
-            7,
-            5
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 16.753,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "tower-jobs",
-          "calls": 15,
-          "stats": {
-            "p50": 5,
-            "p95": 7,
-            "p99": 7,
-            "min": 4,
-            "max": 7
-          },
-          "samplesMs": [
-            6,
-            4,
-            5,
-            5,
-            4,
-            4,
-            5,
-            4,
-            5,
-            5,
-            7,
-            5,
-            4,
-            5,
-            5
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 18.822,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "note",
-          "calls": 15,
-          "stats": {
-            "p50": 20,
-            "p95": 25,
-            "p99": 25,
-            "min": 17,
-            "max": 25
-          },
-          "samplesMs": [
-            20,
-            23,
-            23,
-            19,
-            18,
-            17,
-            18,
-            20,
-            18,
-            25,
-            19,
-            17,
-            22,
-            20,
-            21
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 20.135,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "queued-worker",
-          "calls": 15,
-          "stats": {
-            "p50": 32,
-            "p95": 39,
-            "p99": 39,
-            "min": 28,
-            "max": 39
-          },
-          "samplesMs": [
-            32,
-            37,
-            30,
-            32,
-            28,
-            39,
-            31,
-            30,
-            33,
-            37,
-            32,
-            29,
-            32,
-            38,
-            29
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 14.961,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "tower-read",
-          "calls": 15,
-          "stats": {
-            "p50": 6,
-            "p95": 10,
-            "p99": 10,
-            "min": 5,
-            "max": 10
-          },
-          "samplesMs": [
-            7,
-            5,
-            6,
-            10,
-            6,
-            10,
-            6,
-            6,
-            6,
-            6,
-            7,
-            6,
-            6,
-            10,
-            6
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 18.4,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
-          "tool": "tower_script",
-          "view": "status",
-          "variant": "dashboard",
-          "calls": 15,
-          "stats": {
-            "p50": 18,
-            "p95": 22,
-            "p99": 22,
-            "min": 16,
-            "max": 22
-          },
-          "samplesMs": [
-            17,
-            17,
-            19,
-            18,
-            22,
-            21,
-            20,
-            17,
-            18,
-            18,
-            18,
-            16,
-            17,
-            19,
-            18
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 20.158,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
+          "fixture": "medium",
           "tool": "tower_script",
           "view": "status",
           "variant": "mission-detail",
           "calls": 15,
           "stats": {
-            "p50": 7,
-            "p95": 9,
-            "p99": 9,
-            "min": 6,
-            "max": 9
-          },
-          "samplesMs": [
-            8,
-            6,
-            7,
-            7,
-            7,
-            7,
-            6,
-            7,
-            7,
-            6,
-            7,
-            6,
-            7,
-            7,
-            9
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 19.425,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
-          "tool": "tower_script",
-          "view": "roster",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 5,
-            "p95": 8,
-            "p99": 8,
-            "min": 5,
-            "max": 8
-          },
-          "samplesMs": [
-            7,
-            5,
-            5,
-            5,
-            6,
-            5,
-            5,
-            6,
-            5,
-            5,
-            5,
-            5,
-            5,
-            8,
-            7
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 18.211,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
-          "tool": "tower_script",
-          "view": "diff",
-          "variant": "patch",
-          "calls": 15,
-          "stats": {
-            "p50": 13,
-            "p95": 16,
-            "p99": 16,
-            "min": 11,
-            "max": 16
-          },
-          "samplesMs": [
-            14,
-            12,
-            15,
-            11,
-            11,
-            11,
-            13,
-            12,
-            13,
-            12,
-            13,
-            12,
-            13,
-            16,
-            13
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 18.492,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
-          "tool": "tower_script",
-          "view": "preflight",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 14,
-            "p95": 15,
-            "p99": 15,
-            "min": 12,
-            "max": 15
-          },
-          "samplesMs": [
-            13,
-            14,
-            13,
-            14,
-            14,
-            14,
-            15,
-            14,
-            13,
-            15,
-            14,
-            14,
-            14,
-            12,
-            14
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 20.764,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
-          "tool": "tower_script",
-          "view": "findings",
-          "variant": "mission",
-          "calls": 15,
-          "stats": {
-            "p50": 5,
-            "p95": 6,
-            "p99": 6,
-            "min": 4,
-            "max": 6
-          },
-          "samplesMs": [
-            5,
-            4,
-            5,
-            5,
-            5,
-            4,
-            5,
-            4,
-            5,
-            4,
-            5,
-            6,
-            4,
-            4,
-            4
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 20.293,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
-          "tool": "tower_script",
-          "view": "doctor",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 54,
-            "p95": 59,
-            "p99": 59,
-            "min": 52,
-            "max": 59
-          },
-          "samplesMs": [
-            58,
-            55,
-            54,
-            54,
-            55,
-            52,
-            53,
-            54,
-            55,
-            53,
-            57,
-            59,
-            56,
-            53,
-            53
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 16.614,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
-          "tool": "tower_script",
-          "view": "cleanup",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 5108,
-            "p95": 5297,
-            "p99": 5297,
-            "min": 5017,
-            "max": 5297
-          },
-          "samplesMs": [
-            5050,
-            5019,
-            5211,
-            5143,
-            5121,
-            5236,
-            5297,
-            5239,
-            5071,
-            5017,
-            5027,
-            5070,
-            5108,
-            5218,
-            5085
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 19.609,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "list",
-          "calls": 15,
-          "stats": {
             "p50": 6,
             "p95": 7,
             "p99": 7,
-            "min": 5,
+            "min": 6,
             "max": 7
           },
           "samplesMs": [
             6,
-            5,
-            5,
-            6,
-            5,
-            5,
-            5,
-            6,
-            5,
-            6,
-            5,
             6,
             6,
             6,
+            7,
+            6,
+            6,
+            6,
+            6,
+            7,
+            6,
+            6,
+            6,
+            7,
             7
           ],
           "flags": {
@@ -6485,57 +4980,14 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 17.298,
+          "referenceMs": 17.481,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "many-worktree",
+          "fixture": "medium",
           "tool": "tower_script",
-          "view": null,
-          "variant": "status",
-          "calls": 15,
-          "stats": {
-            "p50": 5,
-            "p95": 9,
-            "p99": 9,
-            "min": 4,
-            "max": 9
-          },
-          "samplesMs": [
-            6,
-            5,
-            5,
-            5,
-            4,
-            5,
-            5,
-            5,
-            4,
-            5,
-            5,
-            9,
-            7,
-            8,
-            9
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 19.221,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "tower-jobs",
+          "view": "roster",
+          "variant": "default",
           "calls": 15,
           "stats": {
             "p50": 5,
@@ -6545,149 +4997,20 @@
             "max": 5
           },
           "samplesMs": [
-            5,
-            5,
             4,
             5,
             4,
             5,
             4,
             5,
+            5,
+            5,
+            5,
             4,
             5,
             4,
             5,
             5,
-            5,
-            5
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 20.258,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "note",
-          "calls": 15,
-          "stats": {
-            "p50": 17,
-            "p95": 35,
-            "p99": 35,
-            "min": 16,
-            "max": 35
-          },
-          "samplesMs": [
-            18,
-            16,
-            17,
-            17,
-            16,
-            18,
-            17,
-            18,
-            18,
-            16,
-            16,
-            35,
-            17,
-            22,
-            18
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 19.244,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "queued-worker",
-          "calls": 15,
-          "stats": {
-            "p50": 31,
-            "p95": 34,
-            "p99": 34,
-            "min": 25,
-            "max": 34
-          },
-          "samplesMs": [
-            32,
-            31,
-            27,
-            34,
-            28,
-            31,
-            32,
-            34,
-            31,
-            27,
-            33,
-            25,
-            31,
-            27,
-            31
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 16.663,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "many-worktree",
-          "tool": "tower_script",
-          "view": null,
-          "variant": "tower-read",
-          "calls": 15,
-          "stats": {
-            "p50": 5,
-            "p95": 9,
-            "p99": 9,
-            "min": 4,
-            "max": 9
-          },
-          "samplesMs": [
-            9,
-            5,
-            5,
-            6,
-            7,
-            5,
-            5,
-            4,
-            5,
-            5,
-            8,
-            5,
-            5,
-            6,
             4
           ],
           "flags": {
@@ -6700,57 +5023,14 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 17.516,
+          "referenceMs": 20.528,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "large-diff",
+          "fixture": "medium",
           "tool": "tower_script",
-          "view": "status",
-          "variant": "dashboard",
-          "calls": 15,
-          "stats": {
-            "p50": 10,
-            "p95": 11,
-            "p99": 11,
-            "min": 9,
-            "max": 11
-          },
-          "samplesMs": [
-            10,
-            10,
-            10,
-            10,
-            11,
-            10,
-            11,
-            11,
-            11,
-            11,
-            11,
-            9,
-            10,
-            10,
-            10
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 16.148,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large-diff",
-          "tool": "tower_script",
-          "view": "status",
-          "variant": "mission-detail",
+          "view": "diff",
+          "variant": "patch",
           "calls": 15,
           "stats": {
             "p50": 7,
@@ -6763,17 +5043,17 @@
             7,
             7,
             7,
-            6,
             7,
             7,
-            6,
             7,
-            6,
+            7,
             7,
             8,
-            6,
+            7,
+            7,
             7,
             6,
+            7,
             7
           ],
           "flags": {
@@ -6786,80 +5066,37 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 19.774,
+          "referenceMs": 20.511,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "large-diff",
+          "fixture": "medium",
           "tool": "tower_script",
-          "view": "roster",
+          "view": "preflight",
           "variant": "default",
           "calls": 15,
           "stats": {
-            "p50": 5,
-            "p95": 7,
-            "p99": 7,
-            "min": 4,
-            "max": 7
-          },
-          "samplesMs": [
-            5,
-            5,
-            5,
-            5,
-            7,
-            5,
-            7,
-            5,
-            5,
-            6,
-            5,
-            5,
-            5,
-            5,
-            4
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 18.511,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large-diff",
-          "tool": "tower_script",
-          "view": "diff",
-          "variant": "patch",
-          "calls": 15,
-          "stats": {
-            "p50": 9,
-            "p95": 17,
-            "p99": 17,
+            "p50": 8,
+            "p95": 13,
+            "p99": 13,
             "min": 8,
-            "max": 17
+            "max": 13
           },
           "samplesMs": [
             9,
             9,
             9,
             8,
-            9,
+            13,
+            8,
+            8,
+            8,
+            8,
             8,
             9,
-            9,
-            9,
-            17,
-            9,
             8,
-            9,
-            9,
+            8,
+            8,
             8
           ],
           "flags": {
@@ -6872,80 +5109,37 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 17.186,
+          "referenceMs": 14.386,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "large-diff",
-          "tool": "tower_script",
-          "view": "preflight",
-          "variant": "default",
-          "calls": 15,
-          "stats": {
-            "p50": 10,
-            "p95": 11,
-            "p99": 11,
-            "min": 9,
-            "max": 11
-          },
-          "samplesMs": [
-            10,
-            10,
-            10,
-            10,
-            10,
-            11,
-            10,
-            10,
-            9,
-            10,
-            9,
-            9,
-            9,
-            10,
-            9
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 14.765,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "large-diff",
+          "fixture": "medium",
           "tool": "tower_script",
           "view": "findings",
           "variant": "mission",
           "calls": 15,
           "stats": {
             "p50": 4,
-            "p95": 6,
-            "p99": 6,
-            "min": 4,
-            "max": 6
+            "p95": 4,
+            "p99": 4,
+            "min": 3,
+            "max": 4
           },
           "samplesMs": [
             4,
             4,
-            5,
             4,
             4,
-            5,
+            3,
             4,
-            5,
+            3,
             4,
-            5,
-            6,
-            5,
+            3,
             4,
-            5,
+            4,
+            4,
+            3,
+            4,
             4
           ],
           "flags": {
@@ -6958,38 +5152,38 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 19.55,
+          "referenceMs": 19.764,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "large-diff",
+          "fixture": "medium",
           "tool": "tower_script",
           "view": "doctor",
           "variant": "default",
           "calls": 15,
           "stats": {
-            "p50": 20,
+            "p50": 18,
             "p95": 21,
             "p99": 21,
-            "min": 19,
+            "min": 17,
             "max": 21
           },
           "samplesMs": [
-            19,
-            20,
             20,
             19,
-            21,
-            20,
-            21,
-            20,
-            20,
-            20,
+            17,
+            17,
+            18,
             19,
+            18,
             20,
+            17,
+            17,
             21,
-            20,
-            19
+            21,
+            18,
+            18,
+            20
           ],
           "flags": {
             "truncated": false,
@@ -7001,38 +5195,38 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 17.606,
+          "referenceMs": 19.951,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "large-diff",
+          "fixture": "medium",
           "tool": "tower_script",
           "view": "cleanup",
           "variant": "default",
           "calls": 15,
           "stats": {
-            "p50": 546,
-            "p95": 573,
-            "p99": 573,
-            "min": 536,
-            "max": 573
+            "p50": 725,
+            "p95": 750,
+            "p99": 750,
+            "min": 704,
+            "max": 750
           },
           "samplesMs": [
-            540,
-            562,
-            558,
-            553,
-            560,
-            564,
-            573,
-            546,
-            538,
-            536,
-            563,
-            538,
-            543,
-            539,
-            543
+            740,
+            725,
+            734,
+            707,
+            704,
+            716,
+            750,
+            711,
+            728,
+            714,
+            722,
+            731,
+            724,
+            727,
+            728
           ],
           "flags": {
             "truncated": false,
@@ -7044,14 +5238,358 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 19.108,
+          "referenceMs": 18.574,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "large-diff",
+          "fixture": "medium",
           "tool": "tower_script",
           "view": null,
           "variant": "list",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 10,
+            "p99": 10,
+            "min": 3,
+            "max": 10
+          },
+          "samplesMs": [
+            5,
+            4,
+            5,
+            4,
+            10,
+            4,
+            5,
+            5,
+            3,
+            5,
+            4,
+            5,
+            5,
+            4,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.938,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "status",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 11,
+            "p99": 11,
+            "min": 3,
+            "max": 11
+          },
+          "samplesMs": [
+            6,
+            3,
+            4,
+            4,
+            4,
+            11,
+            4,
+            5,
+            3,
+            4,
+            4,
+            5,
+            3,
+            5,
+            3
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.773,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-jobs",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 5,
+            "p99": 5,
+            "min": 3,
+            "max": 5
+          },
+          "samplesMs": [
+            5,
+            4,
+            3,
+            4,
+            3,
+            4,
+            4,
+            4,
+            3,
+            4,
+            4,
+            3,
+            3,
+            4,
+            3
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.509,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "note",
+          "calls": 15,
+          "stats": {
+            "p50": 15,
+            "p95": 20,
+            "p99": 20,
+            "min": 13,
+            "max": 20
+          },
+          "samplesMs": [
+            14,
+            15,
+            15,
+            13,
+            16,
+            16,
+            14,
+            15,
+            14,
+            15,
+            15,
+            15,
+            15,
+            20,
+            18
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.566,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "queued-worker",
+          "calls": 15,
+          "stats": {
+            "p50": 26,
+            "p95": 34,
+            "p99": 34,
+            "min": 22,
+            "max": 34
+          },
+          "samplesMs": [
+            27,
+            23,
+            26,
+            22,
+            26,
+            23,
+            26,
+            31,
+            23,
+            25,
+            22,
+            27,
+            22,
+            28,
+            34
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 14.103,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-read",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 8,
+            "p99": 8,
+            "min": 4,
+            "max": 8
+          },
+          "samplesMs": [
+            5,
+            5,
+            4,
+            4,
+            4,
+            4,
+            5,
+            4,
+            4,
+            8,
+            4,
+            4,
+            5,
+            4,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.467,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "dashboard",
+          "calls": 15,
+          "stats": {
+            "p50": 14,
+            "p95": 16,
+            "p99": 16,
+            "min": 13,
+            "max": 16
+          },
+          "samplesMs": [
+            16,
+            14,
+            15,
+            16,
+            14,
+            14,
+            14,
+            14,
+            14,
+            15,
+            13,
+            14,
+            13,
+            14,
+            14
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.163,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "mission-detail",
+          "calls": 15,
+          "stats": {
+            "p50": 8,
+            "p95": 10,
+            "p99": 10,
+            "min": 7,
+            "max": 10
+          },
+          "samplesMs": [
+            9,
+            7,
+            9,
+            10,
+            8,
+            8,
+            8,
+            8,
+            8,
+            9,
+            8,
+            8,
+            8,
+            8,
+            8
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.079,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "roster",
+          "variant": "default",
           "calls": 15,
           "stats": {
             "p50": 6,
@@ -7061,20 +5599,20 @@
             "max": 9
           },
           "samplesMs": [
-            6,
+            7,
             5,
             6,
-            5,
-            5,
-            7,
-            7,
             6,
-            7,
-            7,
-            7,
+            6,
+            6,
+            6,
+            6,
+            6,
+            5,
             9,
             6,
-            7,
+            6,
+            6,
             6
           ],
           "flags": {
@@ -7087,11 +5625,269 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 18.619,
+          "referenceMs": 16.474,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "large-diff",
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "diff",
+          "variant": "patch",
+          "calls": 15,
+          "stats": {
+            "p50": 10,
+            "p95": 11,
+            "p99": 11,
+            "min": 9,
+            "max": 11
+          },
+          "samplesMs": [
+            11,
+            11,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            11,
+            11,
+            10,
+            10,
+            9,
+            10
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.335,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "preflight",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 12,
+            "p95": 13,
+            "p99": 13,
+            "min": 11,
+            "max": 13
+          },
+          "samplesMs": [
+            11,
+            13,
+            12,
+            11,
+            12,
+            12,
+            13,
+            12,
+            13,
+            12,
+            12,
+            11,
+            11,
+            12,
+            11
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 16.244,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "findings",
+          "variant": "mission",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 6,
+            "p99": 6,
+            "min": 4,
+            "max": 6
+          },
+          "samplesMs": [
+            5,
+            5,
+            5,
+            5,
+            4,
+            5,
+            5,
+            5,
+            5,
+            5,
+            6,
+            5,
+            5,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.312,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "doctor",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 35,
+            "p95": 39,
+            "p99": 39,
+            "min": 33,
+            "max": 39
+          },
+          "samplesMs": [
+            35,
+            35,
+            36,
+            35,
+            37,
+            37,
+            35,
+            34,
+            35,
+            35,
+            39,
+            37,
+            36,
+            33,
+            36
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.154,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "cleanup",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 2470,
+            "p95": 2761,
+            "p99": 2761,
+            "min": 2368,
+            "max": 2761
+          },
+          "samplesMs": [
+            2761,
+            2604,
+            2454,
+            2501,
+            2476,
+            2460,
+            2470,
+            2392,
+            2368,
+            2380,
+            2422,
+            2392,
+            2481,
+            2565,
+            2654
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 14.397,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "list",
+          "calls": 15,
+          "stats": {
+            "p50": 6,
+            "p95": 10,
+            "p99": 10,
+            "min": 5,
+            "max": 10
+          },
+          "samplesMs": [
+            7,
+            5,
+            6,
+            6,
+            7,
+            6,
+            6,
+            5,
+            6,
+            10,
+            6,
+            5,
+            7,
+            7,
+            7
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.785,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
           "tool": "tower_script",
           "view": null,
           "variant": "status",
@@ -7104,16 +5900,16 @@
             "max": 6
           },
           "samplesMs": [
-            6,
             5,
             6,
             5,
-            6,
             5,
             5,
             5,
-            6,
-            6,
+            5,
+            5,
+            5,
+            5,
             5,
             5,
             5,
@@ -7130,38 +5926,38 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 17.885,
+          "referenceMs": 18.171,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "large-diff",
+          "fixture": "large",
           "tool": "tower_script",
           "view": null,
           "variant": "tower-jobs",
           "calls": 15,
           "stats": {
-            "p50": 6,
+            "p50": 5,
             "p95": 10,
             "p99": 10,
-            "min": 5,
+            "min": 4,
             "max": 10
           },
           "samplesMs": [
             5,
             5,
+            10,
+            5,
+            5,
+            4,
+            6,
+            5,
+            5,
             5,
             5,
             5,
             6,
             6,
-            7,
-            8,
-            9,
-            10,
-            10,
-            7,
-            5,
-            5
+            6
           ],
           "flags": {
             "truncated": false,
@@ -7173,11 +5969,11 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 18.407,
+          "referenceMs": 18.485,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "large-diff",
+          "fixture": "large",
           "tool": "tower_script",
           "view": null,
           "variant": "note",
@@ -7191,20 +5987,20 @@
           },
           "samplesMs": [
             17,
-            17,
+            18,
             17,
             16,
+            17,
             20,
             16,
+            18,
             16,
             17,
-            17,
-            17,
-            17,
             26,
-            17,
             18,
-            21
+            20,
+            21,
+            17
           ],
           "flags": {
             "truncated": false,
@@ -7216,38 +6012,38 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 17.554,
+          "referenceMs": 19.163,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "large-diff",
+          "fixture": "large",
           "tool": "tower_script",
           "view": null,
           "variant": "queued-worker",
           "calls": 15,
           "stats": {
-            "p50": 32,
-            "p95": 48,
-            "p99": 48,
-            "min": 25,
-            "max": 48
+            "p50": 33,
+            "p95": 38,
+            "p99": 38,
+            "min": 28,
+            "max": 38
           },
           "samplesMs": [
+            38,
+            34,
+            33,
+            32,
+            34,
+            32,
+            30,
+            37,
             28,
-            25,
-            29,
-            26,
-            46,
-            44,
-            41,
-            44,
-            48,
-            39,
-            40,
-            25,
-            31,
-            27,
-            32
+            32,
+            32,
+            34,
+            32,
+            34,
+            34
           ],
           "flags": {
             "truncated": false,
@@ -7259,36 +6055,294 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 19.391,
+          "referenceMs": 15.148,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "large-diff",
+          "fixture": "large",
           "tool": "tower_script",
           "view": null,
           "variant": "tower-read",
           "calls": 15,
           "stats": {
             "p50": 6,
-            "p95": 11,
-            "p99": 11,
-            "min": 4,
-            "max": 11
+            "p95": 15,
+            "p99": 15,
+            "min": 5,
+            "max": 15
+          },
+          "samplesMs": [
+            6,
+            6,
+            5,
+            5,
+            10,
+            5,
+            6,
+            6,
+            6,
+            6,
+            6,
+            15,
+            7,
+            6,
+            6
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.364,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "dashboard",
+          "calls": 15,
+          "stats": {
+            "p50": 17,
+            "p95": 19,
+            "p99": 19,
+            "min": 15,
+            "max": 19
+          },
+          "samplesMs": [
+            17,
+            17,
+            16,
+            16,
+            18,
+            19,
+            17,
+            18,
+            16,
+            16,
+            17,
+            15,
+            17,
+            16,
+            17
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 16.862,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "mission-detail",
+          "calls": 15,
+          "stats": {
+            "p50": 7,
+            "p95": 7,
+            "p99": 7,
+            "min": 6,
+            "max": 7
           },
           "samplesMs": [
             7,
-            11,
             6,
+            7,
+            7,
+            7,
             6,
             7,
             6,
-            8,
+            6,
             7,
+            7,
+            6,
+            7,
+            6,
+            6
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 16.841,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "roster",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 10,
+            "p99": 10,
+            "min": 4,
+            "max": 10
+          },
+          "samplesMs": [
             5,
-            6,
+            5,
+            5,
             10,
             5,
-            7,
+            5,
+            5,
+            5,
+            5,
+            4,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.624,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "diff",
+          "variant": "patch",
+          "calls": 15,
+          "stats": {
+            "p50": 11,
+            "p95": 13,
+            "p99": 13,
+            "min": 10,
+            "max": 13
+          },
+          "samplesMs": [
+            11,
+            13,
+            11,
+            11,
+            11,
+            10,
+            11,
+            10,
+            11,
+            10,
+            10,
+            10,
+            10,
+            11,
+            10
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.069,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "preflight",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 12,
+            "p95": 14,
+            "p99": 14,
+            "min": 11,
+            "max": 14
+          },
+          "samplesMs": [
+            12,
+            11,
+            14,
+            11,
+            11,
+            12,
+            12,
+            12,
+            11,
+            11,
+            12,
+            12,
+            11,
+            12,
+            11
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 16.025,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "findings",
+          "variant": "mission",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 8,
+            "p99": 8,
+            "min": 3,
+            "max": 8
+          },
+          "samplesMs": [
+            5,
+            4,
+            4,
+            5,
+            4,
+            4,
+            4,
+            4,
+            4,
+            3,
+            4,
+            5,
+            8,
             5,
             4
           ],
@@ -7302,38 +6356,38 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 17.274,
+          "referenceMs": 19.645,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
-          "fixture": "injected-slow-disk",
+          "fixture": "many-worktree",
           "tool": "tower_script",
-          "view": "status",
-          "variant": "dashboard",
+          "view": "doctor",
+          "variant": "default",
           "calls": 15,
           "stats": {
-            "p50": 175,
-            "p95": 185,
-            "p99": 185,
-            "min": 171,
-            "max": 185
+            "p50": 50,
+            "p95": 53,
+            "p99": 53,
+            "min": 47,
+            "max": 53
           },
           "samplesMs": [
-            179,
-            174,
-            176,
-            174,
-            174,
-            174,
-            172,
-            180,
-            185,
-            171,
-            175,
-            175,
-            175,
-            174,
-            176
+            51,
+            50,
+            50,
+            50,
+            50,
+            48,
+            47,
+            49,
+            51,
+            49,
+            49,
+            50,
+            53,
+            50,
+            48
           ],
           "flags": {
             "truncated": false,
@@ -7345,7 +6399,953 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 14.199,
+          "referenceMs": 19.786,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "cleanup",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 4992,
+            "p95": 5380,
+            "p99": 5380,
+            "min": 4875,
+            "max": 5380
+          },
+          "samplesMs": [
+            4884,
+            5098,
+            4938,
+            5005,
+            5072,
+            5124,
+            5065,
+            5021,
+            4966,
+            5380,
+            4875,
+            4967,
+            4908,
+            4963,
+            4992
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 20.015,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "list",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 6,
+            "p99": 6,
+            "min": 4,
+            "max": 6
+          },
+          "samplesMs": [
+            6,
+            5,
+            4,
+            5,
+            5,
+            5,
+            5,
+            5,
+            4,
+            5,
+            6,
+            5,
+            5,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.609,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "status",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 5,
+            "p99": 5,
+            "min": 4,
+            "max": 5
+          },
+          "samplesMs": [
+            4,
+            4,
+            4,
+            5,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.612,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-jobs",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 8,
+            "p99": 8,
+            "min": 3,
+            "max": 8
+          },
+          "samplesMs": [
+            5,
+            4,
+            4,
+            5,
+            8,
+            5,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            3,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.407,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "note",
+          "calls": 15,
+          "stats": {
+            "p50": 16,
+            "p95": 25,
+            "p99": 25,
+            "min": 15,
+            "max": 25
+          },
+          "samplesMs": [
+            16,
+            16,
+            16,
+            15,
+            15,
+            19,
+            16,
+            16,
+            15,
+            16,
+            16,
+            16,
+            25,
+            16,
+            17
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.491,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "queued-worker",
+          "calls": 15,
+          "stats": {
+            "p50": 27,
+            "p95": 31,
+            "p99": 31,
+            "min": 24,
+            "max": 31
+          },
+          "samplesMs": [
+            26,
+            30,
+            26,
+            30,
+            28,
+            25,
+            31,
+            26,
+            29,
+            24,
+            30,
+            25,
+            27,
+            25,
+            27
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.584,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-read",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 9,
+            "p99": 9,
+            "min": 4,
+            "max": 9
+          },
+          "samplesMs": [
+            5,
+            5,
+            9,
+            4,
+            4,
+            5,
+            4,
+            4,
+            4,
+            4,
+            5,
+            4,
+            4,
+            8,
+            6
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.197,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "dashboard",
+          "calls": 15,
+          "stats": {
+            "p50": 9,
+            "p95": 10,
+            "p99": 10,
+            "min": 8,
+            "max": 10
+          },
+          "samplesMs": [
+            9,
+            8,
+            9,
+            9,
+            9,
+            8,
+            9,
+            9,
+            9,
+            9,
+            10,
+            8,
+            9,
+            8,
+            10
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.712,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "mission-detail",
+          "calls": 15,
+          "stats": {
+            "p50": 6,
+            "p95": 9,
+            "p99": 9,
+            "min": 5,
+            "max": 9
+          },
+          "samplesMs": [
+            7,
+            6,
+            6,
+            6,
+            6,
+            7,
+            9,
+            5,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.223,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "roster",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 8,
+            "p99": 8,
+            "min": 4,
+            "max": 8
+          },
+          "samplesMs": [
+            5,
+            4,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            8,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.192,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "diff",
+          "variant": "patch",
+          "calls": 15,
+          "stats": {
+            "p50": 8,
+            "p95": 9,
+            "p99": 9,
+            "min": 7,
+            "max": 9
+          },
+          "samplesMs": [
+            8,
+            8,
+            8,
+            8,
+            9,
+            8,
+            8,
+            9,
+            8,
+            9,
+            8,
+            8,
+            8,
+            8,
+            7
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 20.182,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "preflight",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 9,
+            "p95": 12,
+            "p99": 12,
+            "min": 8,
+            "max": 12
+          },
+          "samplesMs": [
+            9,
+            10,
+            9,
+            9,
+            9,
+            9,
+            9,
+            12,
+            8,
+            9,
+            9,
+            8,
+            9,
+            8,
+            8
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.519,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "findings",
+          "variant": "mission",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 5,
+            "p99": 5,
+            "min": 3,
+            "max": 5
+          },
+          "samplesMs": [
+            5,
+            4,
+            4,
+            4,
+            3,
+            4,
+            3,
+            4,
+            4,
+            3,
+            4,
+            4,
+            3,
+            4,
+            3
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.878,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "doctor",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 17,
+            "p95": 19,
+            "p99": 19,
+            "min": 16,
+            "max": 19
+          },
+          "samplesMs": [
+            19,
+            16,
+            17,
+            17,
+            18,
+            16,
+            17,
+            17,
+            17,
+            17,
+            19,
+            16,
+            17,
+            17,
+            17
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 20.501,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "cleanup",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 493,
+            "p95": 516,
+            "p99": 516,
+            "min": 482,
+            "max": 516
+          },
+          "samplesMs": [
+            498,
+            516,
+            501,
+            490,
+            497,
+            493,
+            492,
+            485,
+            496,
+            507,
+            497,
+            486,
+            488,
+            482,
+            488
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.037,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "list",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 5,
+            "p99": 5,
+            "min": 4,
+            "max": 5
+          },
+          "samplesMs": [
+            5,
+            5,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            5,
+            4,
+            4,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.675,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "status",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 8,
+            "p99": 8,
+            "min": 3,
+            "max": 8
+          },
+          "samplesMs": [
+            8,
+            4,
+            4,
+            4,
+            4,
+            4,
+            3,
+            4,
+            4,
+            3,
+            4,
+            3,
+            4,
+            4,
+            3
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.895,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-jobs",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 4,
+            "p99": 4,
+            "min": 3,
+            "max": 4
+          },
+          "samplesMs": [
+            4,
+            3,
+            4,
+            4,
+            3,
+            4,
+            3,
+            4,
+            4,
+            3,
+            4,
+            3,
+            4,
+            4,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.817,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "note",
+          "calls": 15,
+          "stats": {
+            "p50": 14,
+            "p95": 14,
+            "p99": 14,
+            "min": 12,
+            "max": 14
+          },
+          "samplesMs": [
+            14,
+            14,
+            12,
+            13,
+            13,
+            14,
+            12,
+            13,
+            14,
+            13,
+            14,
+            14,
+            14,
+            13,
+            14
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.759,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "queued-worker",
+          "calls": 15,
+          "stats": {
+            "p50": 23,
+            "p95": 29,
+            "p99": 29,
+            "min": 20,
+            "max": 29
+          },
+          "samplesMs": [
+            24,
+            21,
+            23,
+            23,
+            26,
+            23,
+            25,
+            22,
+            29,
+            21,
+            25,
+            21,
+            24,
+            20,
+            25
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.051,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-read",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 8,
+            "p99": 8,
+            "min": 4,
+            "max": 8
+          },
+          "samplesMs": [
+            5,
+            4,
+            7,
+            4,
+            4,
+            4,
+            8,
+            4,
+            5,
+            4,
+            4,
+            4,
+            4,
+            7,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.293,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "dashboard",
+          "calls": 15,
+          "stats": {
+            "p50": 174,
+            "p95": 177,
+            "p99": 177,
+            "min": 171,
+            "max": 177
+          },
+          "samplesMs": [
+            177,
+            175,
+            173,
+            172,
+            173,
+            171,
+            172,
+            174,
+            176,
+            174,
+            175,
+            176,
+            174,
+            176,
+            174
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 14.633,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -7356,25 +7356,25 @@
           "calls": 15,
           "stats": {
             "p50": 143,
-            "p95": 158,
-            "p99": 158,
-            "min": 140,
-            "max": 158
+            "p95": 144,
+            "p99": 144,
+            "min": 142,
+            "max": 144
           },
           "samplesMs": [
-            145,
-            143,
-            141,
-            140,
-            143,
-            141,
+            144,
+            142,
+            142,
+            142,
+            144,
             143,
             144,
-            158,
+            142,
             143,
             142,
             144,
-            140,
+            144,
+            142,
             143,
             143
           ],
@@ -7388,7 +7388,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 15.725,
+          "referenceMs": 15.707,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -7399,27 +7399,27 @@
           "calls": 15,
           "stats": {
             "p50": 64,
-            "p95": 78,
-            "p99": 78,
+            "p95": 80,
+            "p99": 80,
             "min": 61,
-            "max": 78
+            "max": 80
           },
           "samplesMs": [
-            64,
             65,
-            61,
-            64,
             63,
-            63,
-            64,
-            63,
-            63,
-            78,
             64,
             64,
             64,
             63,
-            63
+            64,
+            64,
+            80,
+            62,
+            63,
+            64,
+            64,
+            62,
+            61
           ],
           "flags": {
             "truncated": false,
@@ -7431,7 +7431,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 15.334,
+          "referenceMs": 15.624,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -7441,28 +7441,28 @@
           "variant": "patch",
           "calls": 15,
           "stats": {
-            "p50": 80,
-            "p95": 94,
-            "p99": 94,
-            "min": 78,
-            "max": 94
+            "p50": 79,
+            "p95": 81,
+            "p99": 81,
+            "min": 77,
+            "max": 81
           },
           "samplesMs": [
             81,
             78,
-            91,
+            79,
             80,
-            81,
+            80,
+            79,
+            80,
             78,
-            79,
-            94,
-            79,
-            79,
-            79,
-            80,
-            80,
+            78,
             81,
-            80
+            80,
+            78,
+            80,
+            79,
+            77
           ],
           "flags": {
             "truncated": false,
@@ -7474,7 +7474,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 14.46,
+          "referenceMs": 15.311,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -7485,70 +7485,27 @@
           "calls": 15,
           "stats": {
             "p50": 159,
-            "p95": 193,
-            "p99": 193,
-            "min": 157,
-            "max": 193
+            "p95": 174,
+            "p99": 174,
+            "min": 156,
+            "max": 174
           },
           "samplesMs": [
+            159,
+            159,
+            159,
+            160,
+            174,
+            160,
             158,
             158,
             158,
-            159,
-            159,
-            159,
-            193,
-            186,
-            157,
-            159,
-            159,
-            159,
+            156,
+            160,
+            158,
             158,
             158,
             159
-          ],
-          "flags": {
-            "truncated": false,
-            "degraded": false,
-            "budgetExceeded": false
-          },
-          "flagCounts": {
-            "truncated": 0,
-            "degraded": 0,
-            "budgetExceeded": 0
-          },
-          "referenceMs": 15.198,
-          "runnerClass": "local:local:windows-10:windows-x64:node24"
-        },
-        {
-          "fixture": "injected-slow-disk",
-          "tool": "tower_script",
-          "view": "findings",
-          "variant": "mission",
-          "calls": 15,
-          "stats": {
-            "p50": 47,
-            "p95": 48,
-            "p99": 48,
-            "min": 45,
-            "max": 48
-          },
-          "samplesMs": [
-            47,
-            45,
-            47,
-            48,
-            47,
-            47,
-            48,
-            47,
-            47,
-            48,
-            47,
-            47,
-            48,
-            48,
-            48
           ],
           "flags": {
             "truncated": false,
@@ -7566,32 +7523,32 @@
         {
           "fixture": "injected-slow-disk",
           "tool": "tower_script",
-          "view": "doctor",
-          "variant": "default",
+          "view": "findings",
+          "variant": "mission",
           "calls": 15,
           "stats": {
-            "p50": 221,
-            "p95": 224,
-            "p99": 224,
-            "min": 217,
-            "max": 224
+            "p50": 48,
+            "p95": 49,
+            "p99": 49,
+            "min": 47,
+            "max": 49
           },
           "samplesMs": [
-            221,
-            224,
-            220,
-            217,
-            219,
-            220,
-            223,
-            220,
-            222,
-            221,
-            223,
-            222,
-            223,
-            221,
-            219
+            49,
+            48,
+            48,
+            47,
+            47,
+            48,
+            48,
+            48,
+            48,
+            47,
+            48,
+            48,
+            48,
+            47,
+            48
           ],
           "flags": {
             "truncated": false,
@@ -7603,7 +7560,50 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 15.421,
+          "referenceMs": 15.41,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": "doctor",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 221,
+            "p95": 224,
+            "p99": 224,
+            "min": 219,
+            "max": 224
+          },
+          "samplesMs": [
+            221,
+            221,
+            221,
+            223,
+            224,
+            221,
+            219,
+            221,
+            221,
+            219,
+            223,
+            222,
+            220,
+            222,
+            222
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.572,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -7613,28 +7613,28 @@
           "variant": "default",
           "calls": 15,
           "stats": {
-            "p50": 965,
-            "p95": 986,
-            "p99": 986,
-            "min": 932,
-            "max": 986
+            "p50": 884,
+            "p95": 907,
+            "p99": 907,
+            "min": 854,
+            "max": 907
           },
           "samplesMs": [
-            984,
-            983,
-            969,
-            962,
-            970,
-            965,
-            953,
-            986,
-            950,
-            982,
-            952,
-            965,
-            949,
-            932,
-            949
+            902,
+            890,
+            884,
+            884,
+            862,
+            904,
+            895,
+            907,
+            898,
+            886,
+            858,
+            882,
+            872,
+            854,
+            877
           ],
           "flags": {
             "truncated": false,
@@ -7656,26 +7656,26 @@
           "variant": "list",
           "calls": 15,
           "stats": {
-            "p50": 79,
-            "p95": 93,
-            "p99": 93,
-            "min": 77,
-            "max": 93
+            "p50": 80,
+            "p95": 80,
+            "p99": 80,
+            "min": 76,
+            "max": 80
           },
           "samplesMs": [
             80,
             80,
+            79,
+            80,
+            80,
+            80,
+            79,
+            80,
+            76,
+            80,
             80,
             79,
             79,
-            78,
-            80,
-            93,
-            77,
-            78,
-            79,
-            79,
-            78,
             79,
             80
           ],
@@ -7689,7 +7689,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 15.714,
+          "referenceMs": 15.726,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -7699,28 +7699,28 @@
           "variant": "status",
           "calls": 15,
           "stats": {
-            "p50": 63,
-            "p95": 64,
-            "p99": 64,
+            "p50": 64,
+            "p95": 77,
+            "p99": 77,
             "min": 62,
-            "max": 64
+            "max": 77
           },
           "samplesMs": [
+            65,
+            64,
             63,
             63,
+            77,
+            63,
+            64,
             63,
             63,
-            63,
+            64,
             63,
             64,
             64,
             64,
-            63,
-            62,
-            64,
-            64,
-            63,
-            64
+            62
           ],
           "flags": {
             "truncated": false,
@@ -7732,7 +7732,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 15.811,
+          "referenceMs": 15.938,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -7742,28 +7742,28 @@
           "variant": "tower-jobs",
           "calls": 15,
           "stats": {
-            "p50": 47,
-            "p95": 49,
-            "p99": 49,
-            "min": 46,
-            "max": 49
+            "p50": 48,
+            "p95": 64,
+            "p99": 64,
+            "min": 47,
+            "max": 64
           },
           "samplesMs": [
-            49,
-            48,
-            47,
-            47,
-            48,
-            47,
-            48,
-            47,
             48,
             49,
-            46,
             47,
-            46,
+            48,
             47,
-            48
+            48,
+            47,
+            48,
+            48,
+            47,
+            47,
+            47,
+            64,
+            48,
+            47
           ],
           "flags": {
             "truncated": false,
@@ -7775,7 +7775,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 15.755,
+          "referenceMs": 15.739,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -7785,28 +7785,28 @@
           "variant": "note",
           "calls": 15,
           "stats": {
-            "p50": 207,
-            "p95": 223,
-            "p99": 223,
-            "min": 188,
-            "max": 223
+            "p50": 192,
+            "p95": 210,
+            "p99": 210,
+            "min": 187,
+            "max": 210
           },
           "samplesMs": [
+            208,
             206,
-            220,
-            190,
-            207,
-            210,
-            204,
-            207,
-            206,
+            192,
+            191,
             188,
-            210,
-            220,
-            223,
-            207,
-            220,
-            204
+            190,
+            190,
+            208,
+            206,
+            205,
+            187,
+            208,
+            191,
+            187,
+            210
           ],
           "flags": {
             "truncated": false,
@@ -7818,7 +7818,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 17.241,
+          "referenceMs": 16.514,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -7828,28 +7828,28 @@
           "variant": "queued-worker",
           "calls": 15,
           "stats": {
-            "p50": 174,
-            "p95": 248,
-            "p99": 248,
-            "min": 156,
-            "max": 248
+            "p50": 169,
+            "p95": 187,
+            "p99": 187,
+            "min": 142,
+            "max": 187
           },
           "samplesMs": [
-            248,
-            221,
-            179,
-            156,
-            188,
+            151,
+            158,
             173,
-            175,
-            167,
-            162,
-            174,
-            192,
-            174,
-            156,
             177,
-            170
+            187,
+            175,
+            160,
+            160,
+            142,
+            183,
+            147,
+            169,
+            166,
+            170,
+            172
           ],
           "flags": {
             "truncated": false,
@@ -7861,7 +7861,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 19.051,
+          "referenceMs": 19.904,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         },
         {
@@ -7872,27 +7872,27 @@
           "calls": 15,
           "stats": {
             "p50": 48,
-            "p95": 63,
-            "p99": 63,
-            "min": 45,
-            "max": 63
+            "p95": 51,
+            "p99": 51,
+            "min": 42,
+            "max": 51
           },
           "samplesMs": [
-            45,
+            48,
             47,
-            50,
-            48,
-            63,
-            48,
-            48,
-            48,
+            47,
             48,
             51,
-            51,
-            53,
+            42,
+            48,
             49,
+            48,
+            48,
+            48,
+            47,
+            48,
             46,
-            46
+            49
           ],
           "flags": {
             "truncated": false,
@@ -7904,7 +7904,7 @@
             "degraded": 0,
             "budgetExceeded": 0
           },
-          "referenceMs": 15.648,
+          "referenceMs": 13.525,
           "runnerClass": "local:local:windows-10:windows-x64:node24"
         }
       ],
@@ -7922,19 +7922,19 @@
         "requiredMeasuredDelayMs": 55,
         "injectedSamples": [
           {
-            "durationMs": 246,
+            "durationMs": 239,
             "hits": 11,
-            "delayedMs": 170
+            "delayedMs": 167
           },
           {
-            "durationMs": 188,
+            "durationMs": 178,
             "hits": 11,
-            "delayedMs": 171
+            "delayedMs": 169
           },
           {
-            "durationMs": 175,
+            "durationMs": 172,
             "hits": 11,
-            "delayedMs": 159
+            "delayedMs": 164
           }
         ]
       },
