@@ -15,9 +15,11 @@ with the #277 migration message.
 ## Host floor and startup
 
 DSH **`0.3.0-rc.2` or newer** with `ctx.ptcRuntime` is a hard Host floor. The installed verified
-provider is `@deepseek-ai/dsh-ptc-runtime-node` `0.3.0-rc.4` (package `dsh-ptc-runtime` defines the
+provider is `@deepseek-ai/dsh-ptc-runtime-node` `0.4.0-rc.1` (package `dsh-ptc-runtime` defines the
 service seam: `language`, `isolation`, `programFormat`, `timeout`, `executionInstructions`,
-`resolve(request)`, `run(spec)`, `release(owner)`). Tower checks that seam at plugin startup and in
+`resolve(request)`, `run(spec)`, `release(owner)`). The measured 0.4.0-rc.1 provider still
+registers `ctx.ptcRuntime` and declares the same seam Tower reads (`language`, `resolve`, `run`);
+the fields DSH 0.4 removed there were never read by Tower. Tower checks that seam at plugin startup and in
 `tower.repo.doctor()`; a missing or unsupported service fails with `host-unsupported` and a failing
 `ptc-runtime` doctor row carrying an upgrade remedy. Tower never falls back to old tools.
 

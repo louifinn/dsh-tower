@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- DSH **`0.3.0-rc.2`+ with `ctx.ptcRuntime`** (hard 3.0.0 Host floor; the installed verified build is `0.3.0-rc.4`); see
+- DSH **`0.3.0-rc.2`+ with `ctx.ptcRuntime`** (hard 3.0.0 Host floor; the installed verified build is `0.4.0-rc.1`); see
   [COMPATIBILITY.md](../../COMPATIBILITY.md) for the builds actually verified per release. A missing/unsupported service fails startup with `host-unsupported` and doctor's `ptc-runtime` row, with no legacy fallback.
 - Node.js 24.9+
 - Git (local worktrees; branch landing needs no network access; the optional PR landing feature you configure pushes to your git remote and calls GitHub through REST or the `gh` CLI)

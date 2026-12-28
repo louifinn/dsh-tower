@@ -36,7 +36,7 @@
 - `scheduler.fallbackIntervalMs`（默认 `30000`，1000–3600000）：Host 内部有界兜底定时器，不是模型可见等待接口。
 - `plan.autoReview.enabled`（默认 `false`）：关闭时计划和 spawn 行为完全不变（无待审、门禁、审查轮次或审查事件）。
 - `plan.autoReview.reviewerPreset`（默认 `tower-reviewer`）：必须解析为已验证的内置只读 Tower 审查者组合。
-  Host 0.3.0-rc.4 的 `agentPresets.list()` 只暴露 `{id,name?,description?,order?,broken?}`（没有工具、
+  Host 0.4.0-rc.1 的 `agentPresets.list()` 仍只暴露 `{id,name?,description?,order?,broken?}`（没有工具、
   权限或只读元数据），因此任意/自定义 preset 无法证明只读，必须拒绝。活跃的
   `agentPresets.compositionInventory()` 行必须包含启用的 `dsh-tower/reviewer`（安装只读工具 allow-list）
   且只含已审查的只读文件工具模块。缺失/损坏/不可读/含额外模块的定义失败关闭为 `needs-human`。
@@ -49,7 +49,7 @@
   与 `tower.plan.reviewed` 载荷上，不只是别名。
 - `plan.autoReview.maxRounds`（默认 3，范围 1–10）：一次人类引导审查循环的总轮次上限。
 - `plan.autoReview.timeoutMs`（默认 `120000`）：单轮超时；超时失败关闭。
-- `plan.autoReview.onReviewerError`（仅 `needs-human`）：错误、超时、畸形输出、缺失/含糊审查者配置都失败关闭。
+- `plan.autoReview.onReviewerError`（仅 `needs-human`）：错误、超时、畸形/拒绝/截断输出、缺失/含糊审查者配置都失败关闭。
 
 表面基线：scheduler 与 plan.autoReview 共新增四个调优键、两个 section（该步为 74 个配置键 / 22 个 section）；随后 forge/landing 的键使 3.0.0-rc.1 最终表面为 **78 个配置键 / 24 个 section**，3 个工具与 12 个可见组件不变。
 `scripts/component-surface.json`、`scripts/surface-baseline.json`、生成参考与 `scripts/pack-manifest.txt` 同步更新。
@@ -263,9 +263,19 @@ startedAt 占用仍为当前，**并且**当前计划摘要仍等于申明摘要
 独立性与安全：
 
 - 通过 `ctx.subagents.startActivation` 启动一个全新 child agent，使用已验证的内置只读
-  `tower-reviewer` preset（绝不 `tower`；任意自定义 preset 在 Host 0.3.0-rc.4 下无法证明只读，规则见上）、
-  显式 `plan.autoReview.reviewerModel` 别名、`maxDepth: 1`，结构化输出 schema
+  `tower-reviewer` preset（绝不 `tower`；任意自定义 preset 在 Host 0.4.0-rc.1 下无法证明只读，规则见上）、
+  显式 `plan.autoReview.reviewerModel` 别名与 `maxDepth: 1`。DSH 0.4.0-rc.1 移除了
+  `SubagentStartRequest.outputSchema` 与 `SubagentResult.structured`，因此请求不发送 `outputSchema`；
+  提示词要求审查者把 verdict 作为一个原始 JSON 对象（无散文、无代码围栏）写入最终助手文本：
   `{verdict: "pass"|"needs-human", findings[], reviseSuggestions[], risks[], questions[]}`。
+- 审查者的 `SubagentResult.output` 按最终助手 ContentBlocks 读取：只有文本为字符串的 `type:"text"`
+  块按顺序拼接贡献；reasoning/tool/image 块被忽略，畸形块、非字符串文本、缺失输出或没有文本的输出
+  均为 `reviewer-invalid-verdict`。解析前先检查 `stopReason`：只有 `completed` 可以携带 verdict；
+  `refusal` -> `reviewer-refused`，`error` -> `reviewer-error`，`max-tokens` -> `reviewer-truncated`，
+  aborted 或其他/缺失值 -> `reviewer-incomplete`。旧式 `structured` 字段被完全忽略。所有非 pass 结果
+  都记录为 needs-human，绝不自动通过。`needs-human` 是审查者请求修订或建议拒绝的 verdict；诸如
+  `revise` 或 `reject` 的字面值属于契约外文本，失败关闭。人类 pass/revise/reject 仍走下方带审计的
+  人类决定通道。
 - 从存活控制塔属主 Agent 读取规划者路由；配置别名的计划 `{provider, model}` 必须不同。激活后从
   `ctx.get('agents')` 读取真实存活审查者 child 的解析路由，必须等于计划路由且不同于属主路由，否则 dispose
   激活并失败关闭（`reviewer-route-unverified` / `reviewer-route-not-distinct`）。记录真实解析路由而非仅别名。
@@ -345,9 +355,9 @@ rejected 审查发出警告（关闭时不出现，默认 doctor 输出不变）
 
 ## 限制、迁移与已知边界
 
-- Host 实机审查者激活路径（`host/scheduler-runtime.js`）使用 `ctx.subagents.startActivation` 与
-  `outputSchema`，校验已安装 Host 的 preset registry/组合清单与真实 child 路由，并要求 `ctx.get('agents')`
-  中存在存活属主。自动测试以假对象/注入 runner 覆盖 runner 契约、策略拒绝、路由记录、定时器、存活观测与
+- Host 实机审查者激活路径（`host/scheduler-runtime.js`）使用 `ctx.subagents.startActivation` 且不发送
+  `outputSchema`（提示词中的文本 verdict；先检查 `stopReason` 再读取最终助手 ContentBlocks），校验已安装
+  Host 的 preset registry/组合清单与真实 child 路由，并要求 `ctx.get('agents')` 中存在存活属主。自动测试以假对象/注入 runner 覆盖 runner 契约、策略拒绝、路由记录、定时器、存活观测与
   后台对话框；真实模型审查者冒烟与真实连接 UI 的对话框冒烟仍属于发布环境验证，不声称已运行。
 - Forge/PR landing（#266，ADR 0020）由 M327 实现：`landing.status` 是纯读取，`landing.open`/`landing.sync`/
   `landing.land` 是仅塔可用的同步 `tower_script` 方法；旧 `mission.land`/`mission.forgeStatus` 仍为保留/未知。

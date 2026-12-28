@@ -3,8 +3,10 @@
 // The roster already says whether a child is listed by the catalog and whether
 // its worktree produced anything (#309). Neither tells a supervisor whether
 // the model step behind a child with zero edits is an ordinary running step or
-// one that has recorded provider retries. The installed DSH desktop Host
-// 0.3.0-rc.4 exposes exactly one bounded observation for that:
+// one that has recorded provider retries. The installed DSH Host 0.4.0-rc.1
+// (measured from @deepseek-ai/dsh-llm-retry, @deepseek-ai/dsh-agent and
+// @deepseek-ai/dsh-session-projection; the 0.3.0-rc.4 shape was identical)
+// exposes exactly one bounded observation for that:
 //
 //   - `ctx.get('agents')` is the composed live-agent registry; `.get(agentId)`
 //     returns the live agent (own `id`, opaque `session`, `status` getter that
@@ -37,9 +39,12 @@
 // by its live `status`, so an unavailable projection cannot turn it unknown.
 //
 // Host `sessionProjections.stateOf(session, key)` is marked deprecated by the
-// installed Host's own JSDoc (it logs one warning per registry); it is the
-// available guarded read face for this non-wire projection in 0.3.0-rc.4.
-// When it is unavailable the probe degrades to unknown instead of guessing.
+// installed Host's own JSDoc (it logs one warning per registry); measured in
+// 0.4.0-rc.1 it is still the available guarded read face for this non-wire
+// projection (`register` yields a handle; the deprecated two-argument read
+// still resolves the registered `llmRetry` unit or returns `undefined` when it
+// is not registered). When it is unavailable the probe degrades to unknown
+// instead of guessing; no alternate unguarded read is attempted.
 
 /**
  * Bounded, stable reason tokens explaining `health:"unknown"`. They never

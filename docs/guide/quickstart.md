@@ -1,6 +1,6 @@
 # Quick start
 
-Prerequisites: DSH **`0.3.0-rc.2+` with `ctx.ptcRuntime`** (verified build `0.3.0-rc.4`), Node.js 24.9+, Git. Install `dsh-tower` and restart DSH (see [install](install-upgrade-migration.md)). Missing `ctx.ptcRuntime` fails startup with `host-unsupported` and a failing `ptc-runtime` doctor row; there is no old-tool fallback.
+Prerequisites: DSH **`0.3.0-rc.2+` with `ctx.ptcRuntime`** (verified build `0.4.0-rc.1`), Node.js 24.9+, Git. Install `dsh-tower` and restart DSH (see [install](install-upgrade-migration.md)). Missing `ctx.ptcRuntime` fails startup with `host-unsupported` and a failing `ptc-runtime` doctor row; there is no old-tool fallback.
 
 Start DSH at the repository root (the main checkout that owns `<git-common-dir>/dsh-tower/state.json`). The session cwd is the only repository identity: a subdirectory, a linked worktree used as the main session, a foreign repository, a broken `.git`, or any `repoRoot` input is refused with `invalid-argument`/`repo-invalid`. Spawned workers/reviewers may run inside mission worktrees sharing the parent's common dir.
 

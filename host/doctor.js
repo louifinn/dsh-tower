@@ -44,7 +44,6 @@ import { modelRoutingCheck } from './doctor-model-routing.js'
 import { planReviewCheck } from './doctor-plan-review.js'
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-
 /** Read the committed concept-budget baseline read-only; null when absent. */
 async function readSurfaceBaseline() {
   try {
@@ -56,7 +55,6 @@ async function readSurfaceBaseline() {
 
 // #349: worktree health probes and the cached git version live in
 // ./doctor-worktrees.js (size and budget boundary).
-
 function check(id, status, detail, action) {
   return { id, status, detail, ...(action ? { action } : {}) }
 }
@@ -458,7 +456,6 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
   } else {
     checks.push(check('presets', 'warn', 'agentPresets service is unavailable'))
   }
-
   // #121: report a disabled optional row with its exact "disabled by component <id>"
   // reason instead of letting it vanish from the tool surface.
   const components = await componentReport(ctx)
@@ -576,7 +573,6 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
     // liveness policy, derived in domain/integration/liveness.js.
     const { live, checks: rosterChecks } = rosterDoctorFacts(state)
     checks.push(...rosterChecks)
-
     // #182: a terminal mission whose checkout is still on disk and whose agent
     // is gone is waiting for teardown. The roster approximation is deliberate:
     // doctor has no activity map, so any non-inactive roster row counts as live.
@@ -603,7 +599,6 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
       checks.push(worktreeBudgetRow('worktree-links', 'the worktree link audit'))
       checks.push(worktreeBudgetRow('worktrees-orphans', 'the orphan worktree inventory'))
     }
-
     const testConfigured = state.missions?.some((mission) => hasTestReceipts(mission))
     // #136: the `tower-tests` component row is the only switch (there is no
     // tests.enabled), so this check reads the registry and nothing else.

@@ -5,7 +5,9 @@ import './helpers/ptc-stub.mjs'
 // not whether its current model step was alive and retrying. These tests use
 // fake Host services only — a fake `agents` registry and a fake
 // `sessionProjections.stateOf` returning the shape the installed Host
-// 0.3.0-rc.4 `llmRetry` projection produces — plus a real temporary Tower for
+// 0.4.0-rc.1 `llmRetry` projection produces (re-measured identical to
+// 0.3.0-rc.4: key `llmRetry`, stateVersion 1, `{retry:int>=0,retryId:string}`
+// entries, init `{}`, reset on `step/start`/`turn/end` only) — plus a real temporary Tower for
 // the read-only roster view:
 //
 // 1. running + empty/zero projection -> `working`, `modelRetries: 0`;
@@ -127,7 +129,7 @@ test('#365 running with one or several provider entries is retrying with the hig
 })
 
 test('#365 a running step with a recorded retry stays retrying until the projection resets', () => {
-  // Host 0.3.0-rc.4 sets llmRetry on llm/retry and resets it to {} only on
+  // Host 0.4.0-rc.1 (like 0.3.0-rc.4) sets llmRetry on llm/retry and resets it to {} only on
   // step/start or turn/end (not on llm/retry-started). A non-empty state on a
   // live running turn is therefore "this step attempted provider retries",
   // even after the failing provider request recovered.

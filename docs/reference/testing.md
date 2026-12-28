@@ -6,8 +6,9 @@ completion evidence. Discovery is **opt-in by configuration**: a worktree with n
 
 ## Supported runtime
 
-Tower publishes one support floor: Node.js 24.9 or newer and DeepSeek Harness `0.3.0-rc.4` (the host
-declares `engines.node >=24.9.0`). `scripts/support.json` is the single manifest; `npm run
+Tower publishes one support floor: Node.js 24.9 or newer and DeepSeek Harness `0.4.0-rc.1` (the
+host package declares `engines.node ^24.22.3 || >=26.13.1`, identical to 0.3.0-rc.4; Tower's
+published Node floor stays `>=24.9`). `scripts/support.json` is the single manifest; `npm run
 support:check` fails when the package engines, the lock root engines, the mount-smoke host pin, the
 live CI matrix or the newest [COMPATIBILITY.md](../../COMPATIBILITY.md) row disagrees with it. The
 offline suite is plain `node --test`; jobs that boot the pinned host run Node 24.
