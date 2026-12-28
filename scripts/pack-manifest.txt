@@ -146,11 +146,15 @@ docs/adr/0027-model-pool-and-routing.md
 docs/adr/0028-cwd-only-workspace-identity.md
 docs/adr/0029-human-authorized-auto-git-init.md
 docs/adr/0030-dsh-go-native-controls-and-settings.md
+docs/adr/0031-hot-edit-revisions-and-attempt-snapshots.md
+docs/adr/0032-execution-ownership-and-handoff.md
+docs/adr/0033-durable-attempt-history-and-recovery.md
 docs/adr/README.md
 docs/agents/domain.md
 docs/agents/issue-tracker.md
 docs/agents/triage-labels.md
 docs/agents/workflow.md
+docs/architecture/hot-edit-ownership-handoff.md
 docs/architecture/overview.md
 docs/board.md
 docs/examples/first-mission.md
