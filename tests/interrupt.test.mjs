@@ -1101,7 +1101,8 @@ test('tower_send wake:true refuses an interrupted row when the catalog cannot ob
     assert.match(delivery.reason, /the message is persisted in its inbox/)
     assert.match(delivery.reason, /wake:true was refused/)
     assert.match(delivery.reason, /could not be recorded/)
-    assert.match(delivery.reason, /tower_inspect view:"roster"/)
+    assert.match(delivery.reason, /tower\.agent\.roster\(\{\}\) inside tower_script to check the row/)
+    assert.doesNotMatch(delivery.reason, /\btower_inspect\b/, 'the refused-wake remedy names only the callable 3.0 roster read')
     assert.match(delivery.reason, /retry wake:true once the catalog answers/)
 
     const row = (await tower.load()).roster.find((candidate) => candidate.agentId === childId)
@@ -1291,7 +1292,8 @@ test('tower_send broadcast keeps its receipts when a per-target wake reconcile f
     assert.equal(lost.pushed, true, 'the message did reach the second agent')
     assert.equal(lost.woke, false, 'no durable wake is claimed when the roster could not record it')
     assert.match(lost.reason, /could not be reconciled/)
-    assert.match(lost.reason, /tower_inspect view:"roster"/)
+    assert.match(lost.reason, /inspect the target row with tower\.agent\.roster\(\{\}\) inside tower_script/)
+    assert.doesNotMatch(lost.reason, /\btower_inspect\b/, 'the reconcile-failure remedy names only the callable 3.0 roster read')
 
     const rows = (await tower.load()).roster
     assert.equal(rows.find((row) => row.agentId === 'agent-repaired').state, 'active')

@@ -809,7 +809,7 @@ test('teardown: a store without directory enumeration reports the shell sweep as
       'the report names the missing capability instead of claiming a clean sweep',
     )
     assert.ok(
-      result.warnings.some((line) => /tower_teardown cannot clean review-checkout shells/.test(line)),
+      result.warnings.some((line) => /tower\.repo\.teardown\(\{ orphans: true \}\) inside tower_script cannot clean review-checkout shells/.test(line)),
       'the warning names the operation that cannot work',
     )
   } finally {
