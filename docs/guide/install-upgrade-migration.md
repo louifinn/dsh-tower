@@ -23,6 +23,137 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 
 ## Upgrade
 
+### Upgrading from 3.0.0-rc.4 to 3.0.0-rc.5 (pre-release): stability and DSH 0.4.0-rc.1 adaptation
+
+`3.0.0-rc.5` is the next pre-release candidate after `3.0.0-rc.4`. It is a stability and
+host-compatibility wave only (#416–#422, #442, M356–M361); it adds no new features and does not
+re-list 3.0 behavior. It is a pre-release for npm `next` only, **never** `latest`; `latest` stays on
+2.16.0 until stable 3.0.0 ships, and rc.5 is not stable 3.0.0. Per [ADR 0024](../adr/0024-release-channels-and-issue-delivery.md),
+cutting rc.5 resets the 72-hour soak, which restarts from rc.5 publication. This page describes the
+candidate; it does not claim that rc.5 is published, tagged, CI-green or has a GitHub Release, and it
+does not claim that 3.0.0 is stable. All rc.1 breaking changes and migration steps, and the rc.2
+platform-shell, rc.3 guard and rc.4 default-on automatic-cleanup behavior, still apply.
+
+**No data migration and no new runtime configuration.** State stays schema **v5** on your existing
+state: rc.5 adds or removes no state field, schema version, configuration key, default, migration
+command, registered tool, `tower_script` method, event or error code. The config surface is unchanged
+at **83** keys in **24** sections (including the five `worktrees.autoCleanup` booleans from rc.4),
+the facade stays at **65** methods in **15** namespaces with **3** registered tools and **2** mounted
+by default, and visible components, events, error codes and blocker codes are unchanged. You do not
+need to hand-edit `state.json` or add any runtime configuration for rc.5. Reinstall or update the
+package normally, restart DSH, refresh an open Web Client page, and confirm `tower_mode` reports
+`pluginVersion: "3.0.0-rc.5"`. The 3.0.0 Host floor is unchanged at DSH **`0.3.0-rc.2`+ with
+`ctx.ptcRuntime`**, while the installed and verified pin is now DSH **`0.4.0-rc.1`**; Node.js **24.9+**
+is unchanged.
+
+> **Upgrade warning — automatic cleanup remains on by default with no grace period.**
+> rc.5 continues to include the automatic cleanup introduced in rc.4 (#405–#413), with the same five
+> `worktrees.autoCleanup` keys and defaults. An already-attached rc.4 deployment keeps its effective
+> settings. If you are upgrading from rc.3 or earlier, or have not yet attached a build that contains
+> this feature, the full pre-attach warning in the rc.4 section below still applies: once the upgraded
+> build is started and the Host plugin is attached, the first real cleanup trigger can immediately
+> reclaim **pre-existing** eligible records with no migration marker, grace period or existing-stamp
+> requirement. To keep old checkouts, set effective `worktrees.autoCleanup.enabled: false` in profile
+> and/or repository config (`<git-common-dir>/dsh-tower/config.json`) **before starting and attaching
+> that build**. Clean checkouts already deleted by cleanup cannot be recovered by Tower. See the
+> [Automatic cleanup guide](automatic-cleanup.md) for the evidence rules and limits.
+
+**What the upgrade fixes for you.**
+
+- **Profile upgrades in non-TTY terminals (#416, M356).** `scripts/upgrade-profile.mjs` now recovers
+  once automatically from two common non-interactive install states: a stale/outdated lockfile
+  (`ERR_PNPM_OUTDATED_LOCKFILE`, for example one still pinning the previous `dsh-tower` prerelease)
+  and a non-TTY modules-directory purge refusal (`ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY`).
+  That single retry explicitly uses `--no-frozen-lockfile` and sets `CI=true` in the pnpm child
+  environment, dropping any inherited `npm_config_frozen_lockfile`; the existing broken-lockfile
+  recovery (#308) still retries only with `--fix-lockfile` in the inherited environment. There is
+  never a third attempt, and a release-age/resolution policy refusal is never retried. Output and
+  any exhausted-automatic-recovery remedy name only the flags and environment actually used, and
+  every failure still restores `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml`
+  byte-for-byte (or removes a lockfile the retry created) so no exclusion is left behind.
+- **Plan auto-review on DSH 0.4.0-rc.1 (#442, M361).** The verified host pin moves to
+  `0.4.0-rc.1`, which removed subagent structured output (`outputSchema` and `structured`). Plan
+  auto-review is still off by default (`plan.autoReview.enabled: false`) and keeps its existing
+  configuration keys. When enabled, the reviewer is asked for **one raw JSON object in its final
+  assistant text** (no prose, no Markdown fence) and Tower sends no `outputSchema` and ignores any
+  legacy `structured` field. Tower checks `stopReason` before reading text: only `completed` may
+  carry a verdict; `refusal` records `reviewer-refused`, `error` records `reviewer-error`,
+  `max-tokens` records `reviewer-truncated`, and `aborted`, missing or any other reason records
+  `reviewer-incomplete`. Malformed or non-text output records `reviewer-invalid-verdict`. All
+  non-pass, non-`needs-human` outcomes fail closed to a durable `needs-human` row with a blocking
+  finding and suggestion, and the mission is not spawned; literal out-of-contract verdicts such as
+  `revise` or `reject` are invalid text, not decisions. Human pass/revise/reject remain the audited
+  `userQuestions` decisions. Guarded Host reads were re-measured on the installed 0.4.0-rc.1
+  packages, and a real mount smoke passed on DSH 0.4.0-rc.1.
+- **Cleanup and merge coordination (#418, #419, M358).** Cleanup now waits for, or is deferred
+  behind, active foreground mutating tool work instead of racing it for a state revision. A round
+  that fires during foreground work is remembered as one deferred pending sweep and runs after the
+  last foreground section ends, so the sweep is delayed but not lost. A merged commit that has
+  already landed in Git is recorded even when another writer advanced the state revision while the
+  merge ran. If it cannot be recorded automatically, the result is a retryable recovery carrying
+  `mergeLanded: true` and the exact reconcile call; do not merge again. A failed merge with no landed
+  commit still stays fail-closed.
+- **Diagnostics and inspect views (#420–#422, M359–M360).** Doctor and operator remedies now name
+  only callable 3.0 tools or `tower_script` facade calls instead of retired direct `tower_*` tools;
+  for the ten legacy `mode.denyTools` names the doctor reports the offending config index and the
+  callable `tower_mode` or facade replacement. The diagnostic path-leak oracle is platform
+  independent and also covers cancelled runs. Every declared read-only inspect view is reachable
+  through production `tower_script` methods or explicitly internal-only; `tower_inspect` remains an
+  internal projection, not a new model tool, and no caller action is required.
+- **Portable performance gate (#417, M357).** The developer/CI performance gate compares a report
+  only with the baseline capture of the same runner class, refuses cross-class or mixed-provenance
+  comparisons, validates each capture's own measurement block, and provides deterministic
+  `node scripts/perf-gate.mjs --reports <run1>,<run2>,...` re-evaluation. This changes no plugin
+  runtime behavior or configuration.
+
+**Steps.**
+
+1. **Coming from rc.3 or earlier, act before first attach.** If any pre-existing eligible clean
+   merged main worktree, finished survey sandbox, review checkout or leftover shell must be kept,
+   set effective `worktrees.autoCleanup.enabled: false` in profile and/or repository config
+   **before** starting and attaching rc.5 as described in the rc.4 section below and the
+   [Automatic cleanup guide](automatic-cleanup.md). If you already attached rc.4, its effective
+   cleanup settings continue to apply unchanged; review them with the read-only
+   `await tower.repo.cleanup({})` inside `tower_script` at any time.
+2. **Update the installed package from the existing rc.4 profile.** Run the rc.5 upgrade script,
+   for example from the 3.0.0-rc.5 release checkout; the dry run writes nothing:
+
+   ```bash
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.5
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.5 --apply
+   ```
+
+   `--apply` backs up `package.json`/`pnpm-workspace.yaml` as `.bak-3.0.0-rc.5`, pins the
+   `dsh-tower` dependency to `3.0.0-rc.5`, appends `|| 3.0.0-rc.5` to the `dsh-tower@…` entry under
+   `minimumReleaseAgeExclude`, runs `pnpm install --prefer-offline` in the profile and polls for the
+   installed version; it never reloads or starts the Host and restores the profile byte-for-byte on
+   failure. A profile's older rc.4 script predates the #416 recovery and may still stop on a non-TTY
+   purge refusal or a stale lockfile (for example one still pinning rc.4); use the rc.5 script above,
+   or once rc.5 is installed rerun the newly installed rc.5 script with `--version 3.0.0-rc.5
+   --apply`. Then verify from the profile directory:
+
+   ```bash
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # must print 3.0.0-rc.5
+   ```
+
+3. **Restart DSH and confirm.** Restart DSH after replacing the package (or reload the Host/profile
+   if your setup supports it) and refresh an open Web Client page. `tower_mode` should report
+   `pluginVersion: "3.0.0-rc.5"` and the expected `allowAgentControl`;
+   `inspect(await tower.repo.doctor({}))` inside `tower_script` shows the current
+   `ptc-runtime`/`workspace-identity` and conditional rows. No state edit and no migration command
+   are required. If you use plan auto-review, the reviewer's final-text JSON verdict and fail-closed
+   `stopReason` handling described above need no prompt or configuration migration on your side.
+4. **Coming from 2.16.0 or earlier, from rc.1 without later candidates, or if you skipped part of
+   the 3.0 migration**, follow the rc.4, rc.3, rc.2 and rc.1 sections below unchanged, using
+   `3.0.0-rc.5` as the target version in their commands. All earlier breaking notes, shell and
+   guard behavior, and the rc.4 automatic-cleanup preservation warning still apply.
+
+**Verification caveat.** The real rc.5 mount smoke is measured on a Windows host against DSH
+`0.4.0-rc.1`; the POSIX `bash` path remains covered by offline platform tests and the Linux CI
+matrix and is not claimed as locally live-verified here. Measured release evidence is recorded in
+the newest [COMPATIBILITY.md](../../COMPATIBILITY.md) row. No rc.5 npm publication, tag, CI result or
+GitHub Release is claimed by this guide.
+
 ### Upgrading from 3.0.0-rc.3 to 3.0.0-rc.4 (pre-release): automatic cleanup is on by default — act before first attach (#405–#414)
 
 `3.0.0-rc.4` is the next pre-release candidate after `3.0.0-rc.3`: it adds default-on automatic cleanup (#405–#412, documented by #413) and the npm 12 `pack:check` fix (#414). It is a pre-release for npm `next` only, **never** `latest`; `latest` stays on 2.16.0 until stable 3.0.0 ships, and rc.4 is not stable 3.0.0. Per [ADR 0024](../adr/0024-release-channels-and-issue-delivery.md), cutting rc.4 resets the 72-hour soak, which restarts from rc.4 publication. All rc.1 breaking changes and migration steps, and the rc.2 platform-shell and rc.3 guard behavior, still apply. No state field, schema version, config key or migration command is removed or rewritten for existing state: state stays schema **v5** and no data migration is required, but automatic cleanup is a default behavior change with real delete effects described below.
@@ -275,9 +406,9 @@ implementation issues (#263, #266, #267, #274, #275, #276, #277, #357, #358, #35
 **pre-release published to npm `next`**, never to `latest`. `latest` stays on 2.16.0 until the stable
 3.0.0 release. Do not treat this candidate as stable 3.0.0; see
 [ADR 0024](../adr/0024-release-channels-and-issue-delivery.md) for the soak and release policy.
-This guide is the 2.16.0 → 3.0.0-rc.1 migration path. For the current `3.0.0-rc.4` candidate, start
-with the rc.3 → rc.4, rc.2 → rc.3 and rc.1 → rc.2 sections above; this rc.1 migration remains valid history and
-is still the base path from 2.16.0 (use `3.0.0-rc.4` as the target version in its commands).
+This guide is the 2.16.0 → 3.0.0-rc.1 migration path. For the current `3.0.0-rc.5` candidate, start
+with the rc.4 → rc.5, rc.3 → rc.4, rc.2 → rc.3 and rc.1 → rc.2 sections above; this rc.1 migration remains valid history and
+is still the base path from 2.16.0 (use `3.0.0-rc.5` as the target version in its commands).
 
 **Requirements and host floor.**
 
@@ -760,6 +891,25 @@ uninstall.
   Tower process against the same state while upgrading.
 
 ## Migration notes
+
+- **3.0.0-rc.4 → 3.0.0-rc.5 — pre-release stability and host-compatibility wave, no data migration**:
+  follow the
+  [3.0.0-rc.4 → 3.0.0-rc.5 upgrade guide](#upgrading-from-300-rc4-to-300-rc5-pre-release-stability-and-dsh-040-rc1-adaptation)
+  above. rc.5 adapts Tower to DSH `0.4.0-rc.1` (the installed verified pin; the hard floor stays
+  `0.3.0-rc.2+` with `ctx.ptcRuntime`) and contains stability fixes only: automatic recovery for
+  non-TTY/stale-lockfile profile upgrades (#416), a runner-class-aware portable performance gate
+  with deterministic report re-evaluation (#417), foreground-coordinated deferred cleanup and
+  landed-merge reconciliation (#418, #419), inspect-view production reachability (#420),
+  cross-platform path-leak diagnostics and callable 3.0 doctor/deny guidance (#421, #422), and
+  fail-closed raw-text JSON plan auto-review verdicts on DSH 0.4.0-rc.1 (#442). State stays schema
+  **v5**, Node `>=24.9`, **83** config keys in **24** sections, **3** tools (**2** mounted by
+  default), **65** `tower_script` methods in **15** namespaces, **12** visible components, **28**
+  process-local events, **60** tool error codes and **48** blocker codes are unchanged; no new
+  runtime config key or data migration is required. Update the package to `3.0.0-rc.5` (profile
+  upgrades can use `scripts/upgrade-profile.mjs --version 3.0.0-rc.5` as above), restart DSH and
+  confirm `tower_mode` reports `3.0.0-rc.5`. Automatic cleanup stays on by default: if you are
+  coming from rc.3 or earlier, the pre-attach preservation warning in the rc.4 section below still
+  applies. All rc.4, rc.3, rc.2 and rc.1 notes remain applicable.
 
 - **3.0.0-rc.3 → 3.0.0-rc.4 — pre-release with default-on automatic cleanup, no data migration**: follow the
   [3.0.0-rc.3 → 3.0.0-rc.4 upgrade guide](#upgrading-from-300-rc3-to-300-rc4-pre-release-automatic-cleanup-is-on-by-default--act-before-first-attach-405414) above.
@@ -2321,7 +2471,7 @@ uninstall.
 - **PR mode is stricter, not looser.** Build missions in PR mode require a clean Tower review with `merge` recommendation bound to the PR head even when `review.mode` is `optional`; artifacts keep their head-bound human acceptance. The provider merge is sent with the accepted `headSha`; squash/rebase land a provider commit that Tower records as `mergedCommit` with `landingOrigin:"pr-tower"`. External or human merges reconcile to `merged` with `landingOrigin:"pr-external"` and are never double-merged. Closed-unmerged PRs record `closed` + `pr-closed` without marking the mission merged.
 - **New state fields (additive optional):** `mission.landing`, `mission.pr`, `mission.landingOrigin`, root `forgeIntent`/`forgeSeq`. New explicit automatic events: `tower.mission.pr-opened`, `tower.mission.pr-merged`, `tower.mission.pr-stale`, `tower.mission.pr-closed` (one durable notice each, one best-effort wake through existing routing). New stable error `forge-unavailable` and merge blocker codes `forge-unavailable`, `unauthenticated`, `unreachable`, `stale-head`, `protected`, `method-not-allowed`, `pr-closed`, `forge-intent-pending` (final counts: 60 tool error codes, 48 blocker codes; 9 automatic event sources and 16 typed event names).
 - **Raw experimental forge plugin:** Tower now owns a gated path, but the foreign plugin remains `warn+allow` and is reported by doctor without being auto-disabled. Keep it unmounted during Tower PR runs (or land through one path at a time) so raw forge tools cannot become an unguarded second bypass.
-- **Optional live smoke:** `tests/forge-github-adapter.test.mjs` skips the live GitHub check cleanly unless `TOWER_FORGE_LIVE` is exactly `1` and `GITHUB_TOKEN` is set; when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted. Default tests use fake fetch, a fake gh binary and a fake provider over a local bare remote, never the network. The candidate package version is **3.0.0-rc.4** (pre-release on `next`, not stable 3.0.0). See [forge.md](../reference/forge.md).
+- **Optional live smoke:** `tests/forge-github-adapter.test.mjs` skips the live GitHub check cleanly unless `TOWER_FORGE_LIVE` is exactly `1` and `GITHUB_TOKEN` is set; when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted. Default tests use fake fetch, a fake gh binary and a fake provider over a local bare remote, never the network. The candidate package version is **3.0.0-rc.5** (pre-release on `next`, not stable 3.0.0). See [forge.md](../reference/forge.md).
 
 ## Uninstall
 
