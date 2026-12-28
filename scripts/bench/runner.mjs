@@ -7,7 +7,8 @@
 // removed the 2.x polling wait tool, so the separate blocking list is empty and
 // every registered tool measured here belongs to the ordinary call SLO.
 import { createStorePort } from '../../adapters/store-fs.js'
-import { INSPECT_VIEWS } from '../../domain/vocabulary.js'
+import { INSPECT_VIEWS, INTERNAL_ONLY_INSPECT_VIEWS } from '../../domain/vocabulary.js'
+import { INSPECT_VIEW_RUNNERS } from '../../tools/inspect.js'
 import {
   FIXTURE_IDS,
   FIXTURE_VERSION,
@@ -99,11 +100,17 @@ export const NA_TOOLS = Object.freeze([
   },
 ])
 
-/** Views named by #347 that are not registered at this commit, with a reason. */
+/**
+ * Legacy #347 names that are NOT declared `INSPECT_VIEWS` at this commit. This
+ * N/A table may only explain names outside the declared catalog: coverage
+ * rejects any declared view listed here, even with a reason. The ONLY exemption
+ * for a declared view is the validated `INTERNAL_ONLY_INSPECT_VIEWS`
+ * declaration consumed through the production-surface contract (#420).
+ */
 export const NA_INSPECT_VIEWS = Object.freeze([
   {
     view: 'plan',
-    reason: 'not a registered tower_inspect view at this commit; INSPECT_VIEWS in domain/vocabulary.js registers only status, roster, diff, preflight, findings, doctor and cleanup',
+    reason: 'not a declared INSPECT_VIEWS member at this commit; legacy #347 named a plan read concern, while domain/vocabulary.js declares status, roster, diff, preflight, findings, doctor and cleanup (none internal-only)',
   },
 ])
 
@@ -164,6 +171,7 @@ async function measureCase(harness, benchCase, fixture, repetitions, warmup) {
   const row = buildRow({
     fixture: fixture.id,
     tool: benchCase.tool,
+    method: benchCase.method,
     view: benchCase.view,
     variant: benchCase.variant,
     samplesMs,
@@ -296,6 +304,8 @@ export async function runBenchmark(options = {}) {
     naTools: NA_TOOLS,
     registeredViews: INSPECT_VIEWS,
     viewNa: NA_INSPECT_VIEWS,
+    internalOnlyViews: INTERNAL_ONLY_INSPECT_VIEWS,
+    routedViews: Object.keys(INSPECT_VIEW_RUNNERS),
   })
   failures.push(...coverage.problems)
   const runnerContext = collectRunnerContext()

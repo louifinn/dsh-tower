@@ -49,7 +49,8 @@ import {
 import { BENCH_CASES, BLOCKING_CASES, NA_INSPECT_VIEWS, NA_TOOLS, runBenchmark } from '../scripts/bench/runner.mjs'
 import { benchDeps, createBenchHarness, resetBenchTiming } from '../scripts/bench/harness.mjs'
 import { observationSummary } from '../host/tool-observers.js'
-import { INSPECT_VIEWS } from '../domain/vocabulary.js'
+import { INSPECT_VIEW_RUNNERS } from '../tools/inspect.js'
+import { INSPECT_VIEWS, INTERNAL_ONLY_INSPECT_VIEWS } from '../domain/vocabulary.js'
 import { UsageError } from '../scripts/lib/cli.mjs'
 import { USAGE, parseCli } from '../scripts/bench-tools.mjs'
 import { validateJsonSchema } from './schema-validator.mjs'
@@ -411,8 +412,8 @@ test('coverage: every live facade tool and every tower_script read concern is ac
   }
   assert.deepEqual(live, REGISTERED_TOOLS, 'the shipped surface oracle and the harness registration agree')
 
-  const rows = BENCH_CASES.map((benchCase) => ({ fixture: 'small', tool: benchCase.tool, view: benchCase.view, variant: benchCase.variant }))
-  const blockingRows = BLOCKING_CASES.map((benchCase) => ({ fixture: 'small', tool: benchCase.tool, view: benchCase.view, variant: benchCase.variant }))
+  const rows = BENCH_CASES.map((benchCase) => ({ fixture: 'small', tool: benchCase.tool, method: benchCase.method, view: benchCase.view, variant: benchCase.variant }))
+  const blockingRows = BLOCKING_CASES.map((benchCase) => ({ fixture: 'small', tool: benchCase.tool, method: benchCase.method, view: benchCase.view, variant: benchCase.variant }))
   const input = {
     registeredTools: REGISTERED_TOOLS,
     rows,
@@ -420,6 +421,8 @@ test('coverage: every live facade tool and every tower_script read concern is ac
     naTools: NA_TOOLS,
     registeredViews: INSPECT_VIEWS,
     viewNa: NA_INSPECT_VIEWS,
+    internalOnlyViews: INTERNAL_ONLY_INSPECT_VIEWS,
+    routedViews: Object.keys(INSPECT_VIEW_RUNNERS),
   }
   assert.deepEqual(coverageProblems(input), [])
   const coverage = coverageSummary(input)
@@ -436,7 +439,10 @@ test('coverage: every live facade tool and every tower_script read concern is ac
   assert.deepEqual(coverage.inspectViews.registered, [...INSPECT_VIEWS].sort())
   assert.deepEqual(coverage.inspectViews.measured, [...INSPECT_VIEWS].sort())
   assert.equal(coverage.inspectViews.registered.length, 7)
+  assert.deepEqual(coverage.inspectViews.internalOnly, [], 'every declared view is public today; no internal-only exemption is used')
   assert.deepEqual(coverage.inspectViews.na.map((entry) => entry.view), ['plan'])
+  assert.equal(INSPECT_VIEWS.some((view) => NA_INSPECT_VIEWS.some((entry) => entry.view === view)), false, 'N/A rows explain only undeclared legacy names, never a declared view')
+  assert.deepEqual(Object.keys(INSPECT_VIEW_RUNNERS).sort(), [...INSPECT_VIEWS].sort(), 'the internal inspect handler routes exactly the declared catalog')
   // #406 adds the seventh registered read concern, cleanup, through the real
   // repo.cleanup facade method; it is measured like every other registered view.
   assert.ok(INSPECT_VIEWS.includes('cleanup'))
@@ -460,16 +466,19 @@ test('coverage: every live facade tool and every tower_script read concern is ac
   // Mutation 3: N/A entry without a reason.
   const reasonless = coverageProblems({ ...input, naTools: [...NA_TOOLS, { tool: 'tower_script', reason: ' ' }], rows: rows.filter((row) => row.tool !== 'tower_script') })
   assert.ok(reasonless.some((problem) => /needs a tool name and a non-empty reason/.test(problem)))
-  // Mutation 4: drop the diff concern row — the registered concern is named.
+  // Mutation 4: drop the diff concern row — the production contract names the
+  // view and the missing public route row.
   const missingView = coverageProblems({ ...input, rows: rows.filter((row) => row.view !== 'diff') })
-  assert.ok(missingView.includes('registered tower_script read concern diff is neither measured nor explained as N/A'))
-  // Mutation 5: call a registered view N/A instead of measuring it.
+  assert.ok(missingView.includes('production tower_script read concern diff has no measured benchmark route row (expected via mission.diff)'))
+  // Mutation 5: call a declared view N/A instead of measuring it. A reason can
+  // never exempt a declared view; only the validated internal-only declaration can.
   const naRegisteredView = coverageProblems({
     ...input,
     rows: rows.filter((row) => row.view !== 'diff'),
     viewNa: [...NA_INSPECT_VIEWS, { view: 'diff', reason: 'skipped' }],
   })
-  assert.ok(naRegisteredView.includes('registered tower_script read concern diff is listed N/A; it must be measured or the reason must say it is not registered'))
+  assert.ok(naRegisteredView.includes('declared tower_script read concern diff is listed N/A; only an explicit validated internal-only declaration may exempt a declared view'))
+  assert.ok(naRegisteredView.includes('production tower_script read concern diff has no measured benchmark route row (expected via mission.diff)'))
   // Mutation 6: one tool mistakenly listed in the call SLO as well as blocking.
   const waitInSlo = coverageProblems({
     ...input,
@@ -477,6 +486,64 @@ test('coverage: every live facade tool and every tower_script read concern is ac
     blockingRows: [{ fixture: 'small', tool: 'tower_script', view: null, variant: 'blocking' }],
   })
   assert.ok(waitInSlo.includes('tool tower_script is both measured in the call SLO and reported as blocking-separate'))
+  // #420 mutation 7: omit the declared cleanup view's only row — coverage fails
+  // naming the production route rather than silently shrinking the catalog.
+  const missingCleanupRow = coverageProblems({ ...input, rows: rows.filter((row) => row.view !== 'cleanup') })
+  assert.ok(missingCleanupRow.includes('production tower_script read concern cleanup has no measured benchmark route row (expected via repo.cleanup)'))
+  // Mutation 8: declare a new view with neither a production route nor an
+  // internal-only rationale — coverage cannot pass by ignoring it.
+  const omittedDeclaredView = coverageProblems({ ...input, registeredViews: [...INSPECT_VIEWS, 'ghost'] })
+  assert.ok(omittedDeclaredView.includes('declared inspect view ghost is not reachable from any model-facing tower_script method and is not declared internal-only with a rationale'))
+  assert.equal(omittedDeclaredView.length, 1, 'only the omitted declared view is named')
+  // Mutation 9: the facade ACL still translates cleanup but the real inspect
+  // handler no longer routes it — coverage fails instead of accepting the row.
+  const unroutedCleanup = coverageProblems({
+    ...input,
+    routedViews: Object.keys(INSPECT_VIEW_RUNNERS).filter((view) => view !== 'cleanup'),
+  })
+  assert.ok(unroutedCleanup.includes('declared inspect view cleanup is mapped by tower_script method(s) repo.cleanup but the inspect handler does not route it; add an inspect handler or declare it internal-only with a rationale'))
+  // Mutation 10: a row labeled with a declared view must have invoked a real
+  // production facade route for that view, and must name the method it invoked.
+  const wrongCleanupMethod = coverageProblems({
+    ...input,
+    rows: rows.map((row) => row.view === 'cleanup' ? { ...row, method: 'repo.doctor' } : row),
+  })
+  assert.ok(wrongCleanupMethod.includes('measured tower_script read concern cleanup uses method repo.doctor, which is not a production tower_script route for that view (expected one of repo.cleanup)'))
+  const methodlessCleanupRow = coverageProblems({
+    ...input,
+    rows: rows.map((row) => {
+      if (row.view !== 'cleanup') return row
+      const { method: _method, ...rest } = row
+      return rest
+    }),
+  })
+  assert.ok(methodlessCleanupRow.includes('measured tower_script read concern cleanup row default must record the facade method it invoked'))
+  // The escape hatch is real but narrow: a valid internal-only declaration for
+  // an otherwise unreachable declared view needs no row and passes; invalid or
+  // reachable declarations fail closed.
+  const internalProbe = {
+    ...input,
+    registeredViews: [...INSPECT_VIEWS, 'internal-probe'],
+    internalOnlyViews: [{ view: 'internal-probe', reason: 'kept private for an internal diagnostics only projection' }],
+  }
+  assert.deepEqual(coverageProblems(internalProbe), [])
+  const internalProbeCoverage = coverageSummary(internalProbe)
+  assert.deepEqual(internalProbeCoverage.inspectViews.internalOnly, [{ view: 'internal-probe', reason: 'kept private for an internal diagnostics only projection' }])
+  const reasonlessInternalOnly = coverageProblems({
+    ...internalProbe,
+    internalOnlyViews: [{ view: 'internal-probe', reason: '   ' }],
+  })
+  assert.ok(reasonlessInternalOnly.includes('internal-only inspect view internal-probe needs a non-empty rationale'))
+  const unknownInternalOnly = coverageProblems({
+    ...input,
+    internalOnlyViews: [{ view: 'ghost', reason: 'not declared' }],
+  })
+  assert.ok(unknownInternalOnly.includes('internal-only inspect view ghost is not a declared inspect view'))
+  const reachableListedInternal = coverageProblems({
+    ...input,
+    internalOnlyViews: [{ view: 'cleanup', reason: 'pretending cleanup is private' }],
+  })
+  assert.ok(reachableListedInternal.includes('inspect view cleanup is listed internal-only but is production-reachable via repo.cleanup; remove it from the internal-only declaration'))
 })
 
 test('harness: ctx.effect disposers are retained and run exactly once by idempotent dispose', () => {
@@ -637,6 +704,7 @@ function syntheticReport() {
         buildRow({
           fixture: fixture.id,
           tool: benchCase.tool,
+          method: benchCase.method,
           view: benchCase.view,
           variant: benchCase.variant,
           samplesMs: samples,
@@ -653,6 +721,8 @@ function syntheticReport() {
     naTools: NA_TOOLS,
     registeredViews: INSPECT_VIEWS,
     viewNa: NA_INSPECT_VIEWS,
+    internalOnlyViews: INTERNAL_ONLY_INSPECT_VIEWS,
+    routedViews: Object.keys(INSPECT_VIEW_RUNNERS),
   })
   assert.deepEqual(coverage.problems, [])
   const slowDisk = {
