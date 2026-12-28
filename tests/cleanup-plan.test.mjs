@@ -1416,20 +1416,22 @@ test('real Git view: unavailable Git/catalog evidence keeps merged candidates an
         assert.equal(landedRow.action, 'keep')
         assert.equal(landedRow.reason, 'status-not-merged')
         assert.deepEqual(landedRow.advisories, scenario.advisory, `${scenario.label}: landed advisory reflects only what Git reads proved`)
-        // #421: unavailable evidence carries absolute paths ONLY in the
-        // documented structural path fields (`advisory.root`,
-        // `advisory.items[].path`, `plan.decisions[].path`); every diagnostic
-        // string leaf is scanned on its parsed value, identically on Windows and
-        // POSIX, and raw child-process/Git error text is banned across the whole
-        // result. The oracle never serializes JSON or strips keys by name.
-        assert.equal(path.isAbsolute(parsed.advisory.root), true, `${scenario.label}: documented advisory root stays an absolute path`)
-        assert.equal(parsed.plan.decisions.every((decision) => path.isAbsolute(decision.path)), true, `${scenario.label}: documented decision paths stay absolute`)
-        assertNoDiagnosticLeaks(parsed, {
-          label: `${scenario.label}: unavailable Git/catalog evidence`,
-          allowedPathFields: CLEANUP_DOCUMENTED_PATH_FIELDS,
-          rawErrors: scenario.rawErrors,
-        })
       }
+      // #421 R465 F359-2: run the no-diagnostic/raw-error oracle on EVERY
+      // unavailable branch, including cancelled evidence. The cancelled rows
+      // are kept with reason "cancelled" and no advisories, but they still must
+      // not leak raw child-process error text or absolute paths outside the
+      // documented structural path fields (`advisory.root`,
+      // `advisory.items[].path`, `plan.decisions[].path`). Every diagnostic
+      // string leaf is scanned on its parsed value, identically on Windows and
+      // POSIX. The oracle never serializes JSON or strips keys by name.
+      assert.equal(path.isAbsolute(parsed.advisory.root), true, `${scenario.label}: documented advisory root stays an absolute path`)
+      assert.equal(parsed.plan.decisions.every((decision) => path.isAbsolute(decision.path)), true, `${scenario.label}: documented decision paths stay absolute`)
+      assertNoDiagnosticLeaks(parsed, {
+        label: `${scenario.label}: unavailable Git/catalog evidence`,
+        allowedPathFields: CLEANUP_DOCUMENTED_PATH_FIELDS,
+        rawErrors: scenario.rawErrors,
+      })
       assert.equal(JSON.stringify(parsed).includes('"executable":true'), false)
     }
     hostDeps.vcs = originalVcs

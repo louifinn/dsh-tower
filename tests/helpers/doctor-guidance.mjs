@@ -53,6 +53,22 @@ export const RETIRED_TOOL_NAMES = Object.freeze(
 
 const RETIRED_PATTERN = new RegExp(`\\b(?:${RETIRED_TOOL_NAMES.join('|')})\\b`, 'g')
 
+// Non-`host/doctor*.js` modules that also render doctor rows. Their guidance
+// is either the whole file or the named row-producing functions, so internal
+// handler identifiers such as cancellation `tool: 'tower_interrupt'` fields
+// are not mistaken for operator-facing advice. Every string literal inside
+// the listed guidance scope is checked; there is no retired-name allowance.
+export const DOCTOR_GUIDANCE_CONTRIBUTORS = Object.freeze([
+  Object.freeze({ file: 'tools/views/doctor.js' }),
+  Object.freeze({ file: 'host/tool-observers.js', functions: Object.freeze(['catalogObservationCheck', 'observationTickCheck']) }),
+  Object.freeze({ file: 'domain/integration/liveness.js', functions: Object.freeze(['rosterDoctorFacts']) }),
+  Object.freeze({ file: 'host/compatibility.js' }),
+  Object.freeze({ file: 'host/ralph-stance.js' }),
+  Object.freeze({ file: 'host/inspect-budget.js' }),
+  Object.freeze({ file: 'host/tool-masks.js' }),
+  Object.freeze({ file: 'domain/forge/doctor.js' }),
+])
+
 /** Retired tool ids in `text`, unique and in first-occurrence order. */
 export function retiredToolNamesIn(text) {
   if (typeof text !== 'string' || text.length === 0) return []
@@ -208,11 +224,172 @@ export function stringLiteralTokens(source) {
 }
 
 /**
+ * Skip one string or template literal starting at its opening quote, honouring
+ * escapes and template `${...}` expressions. Used only for locating function
+ * bodies so comments/strings cannot confuse brace matching.
+ */
+function skipLiteralAt(source, start, quote) {
+  const n = source.length
+  let j = start + 1
+  while (j < n) {
+    const char = source[j]
+    if (char === '\\') {
+      j += 2
+      continue
+    }
+    if (char === quote) return j + 1
+    if (quote === '`' && char === '$' && source[j + 1] === '{') {
+      j = skipTemplateExpressionAt(source, j + 2)
+      continue
+    }
+    j += 1
+  }
+  return n
+}
+
+/** Skip a template `${...}` expression, returning the index after its `}`. */
+function skipTemplateExpressionAt(source, start) {
+  const n = source.length
+  let depth = 1
+  let j = start
+  while (j < n) {
+    const char = source[j]
+    if (char === "'" || char === '"' || char === '`') {
+      j = skipLiteralAt(source, j, char)
+      continue
+    }
+    if (char === '/' && source[j + 1] === '/') {
+      const end = source.indexOf('\n', j)
+      j = end === -1 ? n : end
+      continue
+    }
+    if (char === '/' && source[j + 1] === '*') {
+      const end = source.indexOf('*/', j + 2)
+      j = end === -1 ? n : end + 2
+      continue
+    }
+    if (char === '{') depth += 1
+    else if (char === '}') {
+      depth -= 1
+      if (depth === 0) return j + 1
+    }
+    j += 1
+  }
+  return n
+}
+
+/**
+ * Locate the source range of each named function declaration, including its
+ * body. Throws when a listed guidance function is missing or unterminated so a
+ * renamed/removed function cannot silently escape the guard.
+ * @param {string} source
+ * @param {string[]} names
+ * @returns {Array<[number, number]>}
+ */
+export function guidanceFunctionRanges(source, names) {
+  const wanted = new Set(names)
+  const ranges = []
+  const declaration = /(?:^|\n)[ \t]*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g
+  for (const match of source.matchAll(declaration)) {
+    const name = match[1]
+    if (!wanted.has(name)) continue
+    const start = match.index + (match[0][0] === '\n' ? 1 : 0)
+    let i = match.index + match[0].length
+    let parens = 1
+    while (i < source.length && parens > 0) {
+      const char = source[i]
+      if (char === "'" || char === '"' || char === '`') {
+        i = skipLiteralAt(source, i, char)
+        continue
+      }
+      if (char === '/' && source[i + 1] === '/') {
+        const end = source.indexOf('\n', i)
+        i = end === -1 ? source.length : end
+        continue
+      }
+      if (char === '/' && source[i + 1] === '*') {
+        const end = source.indexOf('*/', i + 2)
+        i = end === -1 ? source.length : end + 2
+        continue
+      }
+      if (char === '(') parens += 1
+      else if (char === ')') parens -= 1
+      i += 1
+    }
+    if (parens !== 0) throw new Error(`guidance function "${name}" has an unterminated parameter list`)
+    while (i < source.length && source[i] !== '{') {
+      if (source[i] === '/' && source[i + 1] === '/') {
+        const end = source.indexOf('\n', i)
+        i = end === -1 ? source.length : end
+        continue
+      }
+      if (source[i] === '/' && source[i + 1] === '*') {
+        const end = source.indexOf('*/', i + 2)
+        i = end === -1 ? source.length : end + 2
+        continue
+      }
+      i += 1
+    }
+    if (source[i] !== '{') throw new Error(`guidance function "${name}" has no body`)
+    let depth = 0
+    let closedAt = -1
+    while (i < source.length) {
+      const char = source[i]
+      if (char === "'" || char === '"' || char === '`') {
+        i = skipLiteralAt(source, i, char)
+        continue
+      }
+      if (char === '/' && source[i + 1] === '/') {
+        const end = source.indexOf('\n', i)
+        i = end === -1 ? source.length : end
+        continue
+      }
+      if (char === '/' && source[i + 1] === '*') {
+        const end = source.indexOf('*/', i + 2)
+        i = end === -1 ? source.length : end + 2
+        continue
+      }
+      if (char === '{') depth += 1
+      else if (char === '}') {
+        depth -= 1
+        if (depth === 0) {
+          closedAt = i + 1
+          break
+        }
+      }
+      i += 1
+    }
+    if (closedAt === -1) throw new Error(`guidance function "${name}" has an unterminated body`)
+    ranges.push([start, closedAt])
+    wanted.delete(name)
+  }
+  if (wanted.size > 0) {
+    throw new Error(`doctor guidance function(s) not found: ${[...wanted].join(', ')}`)
+  }
+  return ranges.sort((left, right) => left[0] - right[0])
+}
+
+/** Blank everything outside the function ranges while preserving newlines. */
+function maskOutsideRanges(source, ranges) {
+  const blank = (text) => text.replace(/[^\r\n]/g, ' ')
+  let out = ''
+  let cursor = 0
+  for (const [start, end] of ranges) {
+    out += blank(source.slice(cursor, start))
+    out += source.slice(start, end)
+    cursor = end
+  }
+  return out + blank(source.slice(cursor))
+}
+
+/**
  * @param {string} relative repository-relative file label
  * @param {string} source module source
+ * @param {{ functions?: readonly string[] }} [options] when set, only string
+ *        literals inside those named guidance-producing functions are scanned
  * @returns {Array<{ file: string, line: number, name: string, excerpt: string }>}
  */
-export function doctorGuidanceSourceFindings(relative, source) {
+export function doctorGuidanceSourceFindings(relative, source, options = {}) {
   const lineStarts = [0]
   for (let index = 0; index < source.length; index += 1) {
     if (source[index] === '\n') lineStarts.push(index + 1)
@@ -227,8 +404,12 @@ export function doctorGuidanceSourceFindings(relative, source) {
     }
     return low + 1
   }
+  const scanned =
+    Array.isArray(options.functions) && options.functions.length > 0
+      ? maskOutsideRanges(source, guidanceFunctionRanges(source, options.functions))
+      : source
   const findings = []
-  for (const token of stringLiteralTokens(source)) {
+  for (const token of stringLiteralTokens(scanned)) {
     for (const name of retiredToolNamesIn(token.value)) {
       findings.push({
         file: relative,
@@ -242,22 +423,37 @@ export function doctorGuidanceSourceFindings(relative, source) {
 }
 
 /**
- * Sweep every `host/doctor*.js` module for operator-facing strings that name a
- * retired direct tool. `root` defaults to this repository checkout.
+ * Every doctor guidance source reachable from the doctor entries: all
+ * `host/doctor*.js` modules plus the contributor modules whose row actions are
+ * rendered into the doctor report.
+ * @param {string} [root]
+ * @returns {Array<{ file: string, functions?: readonly string[] }>}
+ */
+export function doctorGuidanceSourceFiles(root = packageRoot) {
+  const hostDir = path.join(root, 'host')
+  const sources = fs
+    .readdirSync(hostDir)
+    .filter((name) => /^doctor.*\.js$/.test(name))
+    .sort()
+    .map((name) => ({ file: `host/${name}` }))
+  for (const contributor of DOCTOR_GUIDANCE_CONTRIBUTORS) {
+    if (fs.existsSync(path.join(root, contributor.file))) sources.push(contributor)
+  }
+  return sources
+}
+
+/**
+ * Zero-tolerance sweep of every reachable doctor guidance source for
+ * operator-facing strings that name a retired direct tool. `root` defaults to
+ * this repository checkout.
  * @param {string} [root]
  * @returns {Array<{ file: string, line: number, name: string, excerpt: string }>}
  */
 export function doctorGuidanceFindings(root = packageRoot) {
-  const hostDir = path.join(root, 'host')
-  const files = fs
-    .readdirSync(hostDir)
-    .filter((name) => /^doctor.*\.js$/.test(name))
-    .sort()
   const findings = []
-  for (const name of files) {
-    const relative = `host/${name}`
-    const source = fs.readFileSync(path.join(hostDir, name), 'utf8')
-    findings.push(...doctorGuidanceSourceFindings(relative, source))
+  for (const source of doctorGuidanceSourceFiles(root)) {
+    const text = fs.readFileSync(path.join(root, source.file), 'utf8')
+    findings.push(...doctorGuidanceSourceFindings(source.file, text, { functions: source.functions }))
   }
   return findings
 }

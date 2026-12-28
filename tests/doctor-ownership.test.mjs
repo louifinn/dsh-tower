@@ -2298,7 +2298,8 @@ test('#249: doctor warns when the recorded base branch is gone but its anchor co
     assert.match(row.detail, new RegExp(`refs/heads/${branch}`))
     assert.ok(row.detail.includes(state.baseCommit), 'the surviving anchor commit is named')
     assert.ok(row.detail.includes(`git branch ${branch} ${state.baseCommit}`))
-    assert.match(row.detail, /tower_init\(\{ base: "release-2\.9\.10", reanchor: true \}\)/)
+    assert.match(row.detail, /run tower\.repo\.init\(\{ base: "release-2\.9\.10", reanchor: true \}\) inside tower_script/)
+    assert.doesNotMatch(row.detail, /\btower_init\b/, 'the base-warning remedy names only the callable 3.0 facade path')
   } finally {
     removeTemp(root)
   }
@@ -2368,8 +2369,9 @@ test('#287 doctor: dead-attempts warns only without a replacement and mission mo
     assert.ok(check, 'doctor reports the dead-attempts check')
     assert.equal(check.status, 'warn', JSON.stringify(check))
     assert.match(check.detail, /worker-m1 \(M1\) died: crash \(attempt attempt-dead-1\)/)
-    assert.match(check.action, /tower_spawn/)
-    assert.match(check.action, /tower_mission/)
+    assert.match(check.action, /tower\.agent\.spawn\(\{ missionId, role: "worker" \}\) inside tower_script/)
+    assert.match(check.action, /tower\.mission\.update\(\{ missionId, status: "completed" \}\)/)
+    assert.doesNotMatch(check.action, /\btower_spawn\b|\btower_mission\b/, 'the dead-attempt remedy names only callable facade methods')
     assert.equal(doctor.ok, true, 'the warning is advisory, not a failure')
     let stopped = doctor.checks.find((entry) => entry.id === 'stopped-attempts')
     assert.ok(stopped, 'doctor always reports the stopped-attempts check')
@@ -2389,7 +2391,8 @@ test('#287 doctor: dead-attempts warns only without a replacement and mission mo
     stopped = doctor.checks.find((entry) => entry.id === 'stopped-attempts')
     assert.equal(stopped.status, 'warn', JSON.stringify(stopped))
     assert.match(stopped.detail, /worker-m1 \(M1\) ended without completing the mission: report \(attempt attempt-dead-1\)/)
-    assert.match(stopped.action, /tower_spawn/)
+    assert.match(stopped.action, /tower\.agent\.spawn\(\{ missionId, role: "worker" \}\) inside tower_script/)
+    assert.doesNotMatch(stopped.action, /\btower_spawn\b|\btower_mission\b/, 'the stopped-attempt remedy names only callable facade methods')
     assert.equal(doctor.ok, true)
 
     // Back to the unexpected cause for the replacement/movement assertions.

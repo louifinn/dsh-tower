@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { removeTemp } from './helpers/cleanup.mjs'
 import {
   doctorGuidanceFindings,
+  doctorGuidanceSourceFiles,
   doctorGuidanceSourceFindings,
   retiredToolNamesIn,
 } from './helpers/doctor-guidance.mjs'
@@ -146,6 +147,23 @@ test('#422 doctor on a real fixture with one empty leftover names only callable 
     // repeat without dryRun.
     assert.equal((check.action.match(/preview/g) ?? []).length >= 1, true)
     assert.equal((check.action.match(/dryRun/g) ?? []).length >= 2, true)
+
+    // Every rendered row of the real production doctor (including the
+    // aggregate row contributed by tools/views/doctor.js) uses only current
+    // 3.0 tool names and facade calls.
+    const rendered = report.checks
+      .flatMap((entry) => [entry.id, entry.detail, entry.action])
+      .filter((value) => typeof value === 'string')
+      .join('\n')
+    assert.deepEqual(retiredToolNamesIn(rendered), [], 'no rendered doctor row names a retired direct tool')
+    const aggregate = report.checks.find((entry) => entry.id === 'aggregate')
+    assert.ok(aggregate, 'the aggregate advisory row is rendered')
+    assert.match(
+      aggregate.action,
+      /tower\.mission\.preflight\(\{ missionId \}\) inside tower_script for each mission before landing a wave/,
+      'the aggregate advice names the callable facade method, not the retired direct inspect tool',
+    )
+    assert.doesNotMatch(aggregate.action, /\btower_inspect\b/)
   } finally {
     configureRuntime({})
     for (const dispose of disposers.reverse()) {
@@ -161,35 +179,28 @@ test('#422 doctor on a real fixture with one empty leftover names only callable 
   }
 })
 
-test('#422 deterministic guard: host/doctor*.js advice never names a retired tower_* identifier', () => {
-  const findings = doctorGuidanceFindings(root)
-  // Pre-existing #422 debt in files outside this mission's source fence
-  // (host/doctor-identity.js, host/doctor-perf.js and host/doctor.js were not
-  // writable for M359; the production doctor view in tools/views/doctor.js also
-  // still carries pre-3.0 advice and is reported in the handoff). The map
-  // freezes the exact maximum occurrences so any new retired name — or any
-  // reappearance in doctor-acceptance.js or doctor-worktrees.js, whose
-  // allowance is zero — fails this guard. Removing the debt keeps passing.
-  const KNOWN_OUT_OF_SCOPE_DEBT = Object.freeze({
-    'host/doctor-identity.js': Object.freeze({ tower_inspect: 2, tower_init: 1 }),
-    'host/doctor-perf.js': Object.freeze({ tower_inspect: 1 }),
-    'host/doctor.js': Object.freeze({ tower_init: 1 }),
-  })
-  const counts = new Map()
-  for (const finding of findings) {
-    const key = `${finding.file}\u0000${finding.name}`
-    counts.set(key, (counts.get(key) ?? 0) + 1)
+test('#422 deterministic guard: every reachable doctor guidance source is zero-tolerance for retired tower_* identifiers', () => {
+  const sources = doctorGuidanceSourceFiles(root).map((source) => source.file)
+  // The sweep covers every host/doctor*.js module and both the production
+  // doctor view and its row-producing contributors.
+  for (const required of [
+    'host/doctor.js',
+    'host/doctor-acceptance.js',
+    'host/doctor-identity.js',
+    'host/doctor-links.js',
+    'host/doctor-locks.js',
+    'host/doctor-model-routing.js',
+    'host/doctor-perf.js',
+    'host/doctor-plan-review.js',
+    'host/doctor-worktrees.js',
+    'tools/views/doctor.js',
+    'host/tool-observers.js',
+    'domain/integration/liveness.js',
+  ]) {
+    assert.ok(sources.includes(required), `${required} is in the reachable doctor guidance sweep`)
   }
-  const unexpected = []
-  for (const [key, count] of counts) {
-    const [file, name] = key.split('\u0000')
-    const allowance = KNOWN_OUT_OF_SCOPE_DEBT[file]?.[name] ?? 0
-    if (count > allowance) unexpected.push(`${file} names retired tool "${name}" ${count} time(s); allowed at most ${allowance}`)
-  }
-  assert.deepEqual(unexpected, [], 'doctor guidance must not add or reintroduce retired tower_* tool names')
-  for (const inScope of ['host/doctor-acceptance.js', 'host/doctor-worktrees.js']) {
-    assert.deepEqual(findings.filter((finding) => finding.file === inScope), [], `${inScope} names no retired direct tool`)
-  }
+  // Zero tolerance: no name allowance, no file allowance.
+  assert.deepEqual(doctorGuidanceFindings(root), [], 'doctor guidance must not name any retired direct tower_* tool')
 })
 
 test('#422 deterministic guard teeth: retired names in advice are rejected while comments, facade calls and live tools are not', () => {
@@ -221,4 +232,35 @@ test('#422 deterministic guard teeth: retired names in advice are rejected while
   )
   assert.deepEqual(retiredToolNamesIn('run tower_teardown then tower_inspect, never tower_script'), ['tower_teardown', 'tower_inspect'])
   assert.deepEqual(retiredToolNamesIn('tower.repo.teardown({ orphans: true }) inside tower_script'), [])
+
+  // The production doctor view and row contributors are covered too.
+  const viewTamper = `${clean}\nexport const staleAction = "re-run tower_inspect({ view: \\"doctor\\" })";\n`
+  assert.deepEqual(
+    doctorGuidanceSourceFindings('tools/views/doctor.js', viewTamper)
+      .filter((finding) => finding.name === 'tower_inspect')
+      .map((finding) => [finding.file, finding.line, finding.name]),
+    [['tools/views/doctor.js', 6, 'tower_inspect']],
+  )
+
+  // Contributor files contain internal handler identifiers beside displayed
+  // row copy. Function-scoped parsing checks every literal in the guidance
+  // function and ignores a non-displayed internal comparison token.
+  const contributor = [
+    "const handler = frame?.tool === 'tower_interrupt' ? 'cancel' : null;",
+    'export function catalogObservationCheck(status) {',
+    "  const note = 're-run tower_inspect view:\"roster\" for the rows in play';",
+    '  return { id: \'catalog-observations\', action: `fallback: ${note} and ${status ? "tower_mission" : "ok"}` };',
+    '}',
+    'export function unrelatedHelper() { return \'tower_teardown\'; }',
+  ].join('\n')
+  const scoped = doctorGuidanceSourceFindings('host/tool-observers.js', contributor, {
+    functions: ['catalogObservationCheck'],
+  })
+  assert.deepEqual(
+    scoped.map((finding) => [finding.file, finding.line, finding.name]),
+    [
+      ['host/tool-observers.js', 3, 'tower_inspect'],
+      ['host/tool-observers.js', 4, 'tower_mission'],
+    ],
+  )
 })
