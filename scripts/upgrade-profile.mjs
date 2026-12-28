@@ -604,6 +604,15 @@ function recoveryFor(output) {
   return null
 }
 
+/**
+ * True only when this bounded retry actually ran with CI=true in the pnpm
+ * child environment. The #308 broken-lockfile retry keeps the inherited
+ * environment (retry.env is empty), so reports must not claim CI=true for it.
+ */
+function retrySetsCI(retry) {
+  return retry !== null && retry !== undefined && retry.env !== null && retry.env !== undefined && retry.env.CI === 'true'
+}
+
 const POLICY_CODES = [
   'ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION',
   'ERR_PNPM_NO_MATURE_MATCHING_VERSION',
@@ -959,9 +968,11 @@ function runInstall(pnpm, directory, { extraArgs = [], envOverrides = {} } = {})
 /**
  * Retry the install at most once when the first failure is a recoverable
  * lockfile/node_modules state (#308 broken lockfile; #416 stale root specifier
- * and non-TTY modules purge). The retry always passes --no-frozen-lockfile
- * explicitly and a CI=true child environment, replays its output, and leaves
- * release-age policy refusals to the non-retried policy path.
+ * and non-TTY modules purge). The #308 broken-lockfile retry keeps
+ * --fix-lockfile with the inherited pnpm environment; the #416 retries pass
+ * --no-frozen-lockfile explicitly with a CI=true child environment. The retry
+ * replays its output and leaves release-age policy refusals to the
+ * non-retried policy path.
  */
 function installWithRecovery(pnpm, directory) {
   const first = runInstall(pnpm, directory)
@@ -1175,7 +1186,7 @@ function reportInstallFailure({ directory, version, status, retry, policy, works
   const suffix = retry === null
     ? ''
     : ' after retrying with ' + retry.args.join(' ') +
-      (retry.env.CI === 'true' ? ' with CI=true in the pnpm child environment' : '')
+      (retrySetsCI(retry) ? ' with CI=true in the pnpm child environment' : '')
   console.error('upgrade-profile: pnpm install failed (' + status + ')' + suffix + ' in ' + directory)
   if (rollback.ok) {
     console.error('  The profile files were restored to their pre-run state; the install did not finish.')
@@ -1190,7 +1201,7 @@ function reportInstallFailure({ directory, version, status, retry, policy, works
   console.error('  not verified: node_modules/' + PACKAGE + '/package.json')
   if (policy !== null) {
     if (retry !== null) {
-      console.error('  The retry with ' + retry.args.join(' ') + (retry.env.CI === 'true' ? ' and child environment CI=true' : '') + ' ran, but the resolver still refused a version; any lockfile repair it made was rolled back with the other profile files.')
+      console.error('  The retry with ' + retry.args.join(' ') + (retrySetsCI(retry) ? ' and child environment CI=true' : '') + ' ran, but the resolver still refused a version; any lockfile repair it made was rolled back with the other profile files.')
     }
     const results = planPolicyExclusions(workspaceFile, originalWorkspaceText, policy.offenders, version)
     for (const entry of results) {
@@ -1225,7 +1236,7 @@ function reportInstallFailure({ directory, version, status, retry, policy, works
       step += 1
     }
     console.error('    ' + step + '. re-run the upgrade: node scripts/upgrade-profile.mjs --profile "' + directory + '" --version ' + version + ' --apply')
-    console.error('       (it re-applies the pin and the ' + PACKAGE + ' exclude, recovers a broken/stale/non-TTY install with one bounded noninteractive retry, and runs the install)')
+    console.error('       (it re-applies the pin and the ' + PACKAGE + ' exclude, recovers a broken/stale/non-TTY install with one bounded recovery retry, and runs the install)')
     step += 1
     console.error('    ' + step + '. verify node_modules/' + PACKAGE + '/package.json reports ' + version)
     step += 1
@@ -1235,15 +1246,17 @@ function reportInstallFailure({ directory, version, status, retry, policy, works
   }
   if (retry !== null) {
     const flags = retry.args.join(' ')
-    const retryEnvironment = retry.env.CI === 'true' ? ' with CI=true in the pnpm child environment' : ''
-    const manualFlags = retry.args.includes('--no-frozen-lockfile') ? flags : flags + ' --no-frozen-lockfile'
+    const ci = retrySetsCI(retry)
+    const retryEnvironment = ci ? ' with CI=true in the pnpm child environment' : ''
+    const powerShellEnv = ci ? "$env:CI = 'true'; " : ''
+    const bashEnv = ci ? 'CI=true ' : ''
     console.error('  automatic recovery exhausted: the one bounded retry already ran pnpm install --prefer-offline ' + flags + retryEnvironment + ' after ' + retry.code + ', and it also failed (status ' + status + ').')
     console.error('  do not rerun this script unchanged as the only next step; the profile edits were rolled back and the same failure is expected until the condition below is fixed.')
     console.error('  manual recovery:')
     console.error('    1. ' + exhaustedRecoveryHint(directory, retry))
-    console.error('    2. in "' + directory + '", run pnpm with the flags the retry needs (including an explicit --no-frozen-lockfile):')
-    console.error("         PowerShell: $env:CI = 'true'; pnpm install --prefer-offline " + manualFlags)
-    console.error('         bash:       CI=true pnpm install --prefer-offline ' + manualFlags)
+    console.error('    2. in "' + directory + '", run pnpm with the flags and environment the retry actually used:')
+    console.error('         PowerShell: ' + powerShellEnv + 'pnpm install --prefer-offline ' + flags)
+    console.error('         bash:       ' + bashEnv + 'pnpm install --prefer-offline ' + flags)
     console.error('       (the profile files were restored to their pre-run state; after a manual install succeeds, rerun this upgrade script to apply the pin and verify the version)')
     console.error('    3. verify node_modules/' + PACKAGE + '/package.json reports ' + version + ', then reload the Host and check tower_mode.pluginVersion')
     if (!rollback.ok) console.error(rollbackHint(directory, backups, version))
@@ -1320,8 +1333,8 @@ function printPlan({
   }
   if (needsInstall) {
     console.log('  4. pnpm install --prefer-offline   (cwd: ' + directory + ')')
-    console.log('     one bounded retry recovers a broken lockfile (--fix-lockfile), a stale/outdated lockfile or a non-TTY')
-    console.log('     node_modules purge: the retry passes --no-frozen-lockfile explicitly and sets CI=true for the child pnpm.')
+    console.log('     one bounded retry recovers a broken lockfile (--fix-lockfile, inherited pnpm environment) or a')
+    console.log('     stale/outdated lockfile / non-TTY node_modules purge (--no-frozen-lockfile, CI=true child pnpm).')
     console.log('     a release-age refusal is never retried or bypassed; it prints the offending package and the exact')
     console.log('     minimumReleaseAgeExclude line (never written for ' + PACKAGE + '). A refused install or failed verification')
     console.log('     restores the pre-run profile files.')
@@ -1507,14 +1520,16 @@ async function main() {
       })
     }
     if (install.retry !== null) {
-      console.log('  install recovery: one bounded retry succeeded with pnpm ' + install.result.argv.join(' ') + ' (child environment CI=true)')
+      const recoveryEnvironment = retrySetsCI(install.retry) ? ' (child environment CI=true)' : ''
+      console.log('  install recovery: one bounded retry succeeded with pnpm ' + install.result.argv.join(' ') + recoveryEnvironment)
     }
 
     verified = waitForInstalledVersion(directory, options.version)
     if (verified !== options.version) {
+      const recoveryEnvironment = retrySetsCI(install.retry) ? ', child environment CI=true' : ''
       const retriedNote = install.retry === null
         ? ''
-        : ' (recovered with pnpm ' + install.result.argv.join(' ') + ', child environment CI=true)'
+        : ' (recovered with pnpm ' + install.result.argv.join(' ') + recoveryEnvironment + ')'
       console.error('upgrade-profile: pnpm install finished' + retriedNote + ', but after waiting up to ' + (VERIFY_TIMEOUT_MS / 1000) + 's node_modules/' + PACKAGE + '/package.json reports ' + (verified ?? 'nothing') + ', expected ' + options.version)
       const rollback = rollbackProfile(snapshots)
       if (rollback.ok) {

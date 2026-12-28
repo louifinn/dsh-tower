@@ -15,6 +15,10 @@ import './helpers/ptc-stub.mjs'
 //     package and prints the exact `minimumReleaseAgeExclude` line as manual
 //     advice. A refused install is rolled back completely, so neither a
 //     foreign line nor a dsh-tower exclude is left written;
+//   - #308/F356: the broken-lockfile retry keeps `--fix-lockfile` with the
+//     inherited pnpm environment; its success summary, verification-failure
+//     note and exhausted-retry manual remedy report only the flags and
+//     environment that actually ran (never CI=true or --no-frozen-lockfile);
 //   - #416: ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY and
 //     ERR_PNPM_OUTDATED_LOCKFILE are recovered by the same one bounded retry
 //     with explicit `--no-frozen-lockfile` and CI=true in the pnpm child
@@ -229,6 +233,9 @@ function makeFixture(t, options = {}) {
       '  code = 1',
       "} else if (mode === 'broken-policy') {",
       '  process.stderr.write(policyRefusal)',
+      '  code = 1',
+      "} else if (mode === 'broken-always') {",
+      '  process.stderr.write(brokenLockfile)',
       '  code = 1',
       "} else if (mode === 'policy') {",
       '  process.stderr.write(policyRefusal)',
@@ -493,6 +500,7 @@ test('#308 a broken lockfile is retried once with --fix-lockfile and the upgrade
         FAKE_PNPM_LOG: fixture.log,
         FAKE_PNPM_FAIL: 'broken-once',
         FAKE_PNPM_WRITE_VERSION: '2.9.13',
+        CI: 'false',
       },
     },
   )
@@ -502,17 +510,101 @@ test('#308 a broken lockfile is retried once with --fix-lockfile and the upgrade
   assert.match(output, /ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY/)
   assert.match(output, /Broken lockfile/)
   assert.match(output, /retrying the install once with --fix-lockfile/)
+  assert.match(output, /^  install recovery: one bounded retry succeeded with pnpm install --prefer-offline --fix-lockfile$/m)
+  const recoveryLine = output.split(/\r?\n/).find((line) => line.startsWith('  install recovery:'))
+  assert.doesNotMatch(recoveryLine, /CI=true|child environment/i, 'the #308 broken-lockfile retry keeps the inherited environment and must not claim CI=true in its success summary')
 
   const recorded = calls(fixture)
   assert.equal(recorded.length, 2, 'one plain install, then one lockfile repair')
   assert.deepEqual(recorded[0].argv, ['install', '--prefer-offline'])
   assert.deepEqual(recorded[1].argv, ['install', '--prefer-offline', '--fix-lockfile'])
+  assert.equal(recorded[1].env.CI, 'false', 'the #308 retry inherits the parent environment unchanged')
   assert.equal(path.resolve(recorded[1].cwd), path.resolve(fixture.profile))
 
   assert.equal(JSON.parse(fs.readFileSync(fixture.manifest, 'utf8')).dependencies['dsh-tower'], '2.9.13')
   assert.match(fs.readFileSync(fixture.workspace, 'utf8'), /dsh-tower@2\.9\.10 \|\| 2\.9\.11 \|\| 2\.9\.13/)
   assert.equal(backupBytes(fixture).workspace.equals(fixture.workspaceBytes), true)
   assert.match(output, /upgrade-profile: applied dsh-tower@2\.9\.13/)
+})
+
+// F356-1: the #308 retry never sets CI=true, so the post-install
+// verification-failure note must name only the command/env it actually used.
+test('#308/F356-1 broken-lockfile retry verification failure reports the actual command without a CI=true claim', (t) => {
+  const fixture = makeFixture(t, { installedVersion: '2.9.12' })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_FAIL: 'broken-once',
+        CI: 'false',
+      },
+    },
+  )
+
+  const output = combined(result)
+  assert.equal(result.status, 1, output)
+  assert.match(output, /^upgrade-profile: pnpm install finished \(recovered with pnpm install --prefer-offline --fix-lockfile\), but after waiting up to 3s node_modules\/dsh-tower\/package\.json reports 2\.9\.12, expected 2\.9\.13$/m)
+  const verificationFailureLine = output.split(/\r?\n/).find((line) => line.startsWith('upgrade-profile: pnpm install finished'))
+  assert.doesNotMatch(verificationFailureLine, /CI=true|child environment/i, 'the verification-failure note must not claim CI=true when the retry kept the inherited environment')
+  assert.doesNotMatch(output, /upgrade-profile: applied|expected tower_mode\.pluginVersion after reload/)
+
+  const recorded = calls(fixture)
+  assert.equal(recorded.length, 2)
+  assert.deepEqual(recorded[1].argv, ['install', '--prefer-offline', '--fix-lockfile'])
+  assert.equal(recorded[1].env.CI, 'false')
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true)
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true)
+})
+
+// F356-2: an exhausted #308 retry must not invent --no-frozen-lockfile or
+// CI=true in its manual recovery: pnpm only ran --fix-lockfile with the
+// inherited environment.
+test('#308/F356-2 an exhausted broken-lockfile retry reports only the flags and environment that actually ran', (t) => {
+  const fixture = makeFixture(t, { installedVersion: '2.9.12', lockfile: LOCKFILE })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_FAIL: 'broken-always',
+        FAKE_PNPM_MUTATE_LOCK_ON_FAIL: '1',
+        CI: 'false',
+      },
+    },
+  )
+
+  const output = combined(result)
+  assert.equal(result.status, 1, output)
+  assert.match(output, /ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY/)
+  assert.match(output, /Broken lockfile/)
+  assert.match(output, /pnpm install failed \(1\) after retrying with --fix-lockfile in /)
+  assert.match(output, /automatic recovery exhausted: the one bounded retry already ran pnpm install --prefer-offline --fix-lockfile after ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY, and it also failed \(status 1\)\./)
+  assert.match(output, /do not rerun this script unchanged as the only next step/)
+  assert.match(output, /manual recovery:/)
+  const exhaustedOutput = output.slice(output.indexOf('automatic recovery exhausted'))
+  assert.ok(exhaustedOutput.length > 0)
+  assert.ok(
+    exhaustedOutput.includes('PowerShell: pnpm install --prefer-offline --fix-lockfile\n'),
+    'PowerShell remedy names only the flag the retry actually used and does not invent a CI assignment',
+  )
+  assert.ok(
+    exhaustedOutput.includes('bash:       pnpm install --prefer-offline --fix-lockfile\n'),
+    'bash remedy names only the flag the retry actually used and does not invent CI=true',
+  )
+  assert.doesNotMatch(exhaustedOutput, /CI=true|child environment/i, 'the exhausted #308 guidance must not claim CI=true was used')
+  assert.doesNotMatch(exhaustedOutput, /--no-frozen-lockfile/, 'the manual remedy must not add a flag the retry never ran')
+  assert.doesNotMatch(output, /^\s*retry: node scripts\/upgrade-profile\.mjs/m)
+  assert.doesNotMatch(output, /upgrade-profile: applied|expected tower_mode\.pluginVersion after reload/)
+
+  const recorded = calls(fixture)
+  assert.equal(recorded.length, 2, 'exactly one bounded retry, never a third install')
+  assert.deepEqual(recorded[0].argv, ['install', '--prefer-offline'])
+  assert.deepEqual(recorded[1].argv, ['install', '--prefer-offline', '--fix-lockfile'])
+  assert.equal(recorded[1].env.CI, 'false')
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true, 'package.json is byte-identical')
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true, 'pnpm-workspace.yaml is byte-identical')
+  assert.equal(fs.readFileSync(fixture.lockfile).equals(fixture.lockfileBytes), true, 'the lockfile rewritten by failures is restored byte for byte')
 })
 
 test('#308 a release-age refusal after the retry names the foreign package, prints its exclude line and rolls everything back', (t) => {

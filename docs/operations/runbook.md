@@ -574,11 +574,12 @@ and exclusion edits, and the command it would run; it writes nothing and does no
    complete new alternative and every earlier alternative and other entry is unchanged;
 4. runs `pnpm install --prefer-offline` in the profile (argv only, `shell: false`). One bounded
    recovery retry is automatic for three known install states: a broken lockfile
-   (`ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`) retries with `--fix-lockfile`, while a stale/outdated
+   (`ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`, #308) keeps its existing retry with `--fix-lockfile`
+   alone in the inherited pnpm environment, while a stale/outdated
    lockfile (`ERR_PNPM_OUTDATED_LOCKFILE`, for example a lockfile that still pins the previous
    `dsh-tower` prerelease) and a non-TTY modules purge refusal
    (`ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY`) retry with `--no-frozen-lockfile` explicitly. Those
-   two retries run with `CI=true` in the pnpm child environment and drop any inherited
+   two #416 retries run with `CI=true` in the pnpm child environment and drop any inherited
    `npm_config_frozen_lockfile` override, so a normal non-TTY Windows terminal can recreate
    `node_modules` and refresh the lockfile without exporting environment variables by hand. There
    is never a third attempt; a release-age/resolution policy refusal is never treated as
@@ -598,15 +599,17 @@ still missing or wrong after the bounded wait — the script restores the pre-ru
 This byte-for-byte rollback also applies when a policy refusal follows the one bounded recovery
 retry (any lockfile rewrite or exclusion attempted by the retry is undone). The output lists what was
 restored, what was not verified, and the manual step that remains; the `.bak-<version>` backups stay in
-the profile. On success the script reports the `pnpm install` flags and the child `CI=true`
-environment actually used when a recovery retry ran; on failure the header names those same flags and
+the profile. On success the script reports the `pnpm install` flags it actually ran, plus the child
+`CI=true` environment only when the retry set it (the #308 broken-lockfile retry keeps the inherited
+environment unchanged); on failure the header and policy report name those same actual flags and
 environment. If the single bounded retry also fails and the failure is not a policy refusal, the script
 does not print the identical script invocation as the only next step: it reports that automatic
 recovery is exhausted, names the condition to fix (for example remove or move aside `node_modules` or
 run pnpm in an interactive terminal after a non-TTY purge refusal; update pnpm, clear
 `npm_config_frozen_lockfile` and/or regenerate the lockfile after a still-outdated lockfile), and prints
-the PowerShell and bash manual `pnpm install --prefer-offline` commands with the flags and `CI=true`
-that were actually used. A policy refusal never leaves an exclude written: the output
+the PowerShell and bash manual `pnpm install --prefer-offline` commands with exactly the flags and
+environment the retry actually used: `CI=true` only when the retry set it, and no extra
+`--no-frozen-lockfile` for the #308 broken-lockfile retry. A policy refusal never leaves an exclude written: the output
 names each offending `package@version`, prints the exact `minimumReleaseAgeExclude` line for a foreign
 dependency as manual advice, and for `dsh-tower` itself prints the full explicit-decision line but never
 leaves a `dsh-tower` exclude added by the run. Add the printed line(s) under `minimumReleaseAgeExclude` by
