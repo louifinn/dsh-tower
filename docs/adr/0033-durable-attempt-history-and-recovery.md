@@ -1,15 +1,15 @@
 # ADR 0033: Durable attempt history, fail-closed recovery and role-separated audit visibility
 
 - Date: 2026-12-28
-- Status: Proposed
-- Deciders: Tower owner (pending acceptance); drafted from wayfinder #434/#440
+- Status: Accepted
+- Deciders: Tower owner (accepted 2026-12-28); drafted from wayfinder #434/#440
 - Refs: #434, #440, #439, #436, #438; baseline evidence #435
 
-> Draft for owner acceptance. Nothing in this record is implemented in Tower
-> 3.0.0-rc.4 (base `e542378`). Field names, schema version and storage layout are
+> Accepted by the Tower owner on 2026-12-28. Nothing in this record is implemented
+> in Tower 3.0.0-rc.4 (base `e542378`). Field names, schema version and storage layout are
 > implementation choices recorded in the
 > [implementation handoff](../architecture/hot-edit-ownership-handoff.md); the
-> evidence model and visibility rules here are the proposed binding contract.
+> evidence model and visibility rules here are the accepted binding contract.
 
 ## Context
 
@@ -37,7 +37,7 @@ that look like execution history are separate, bounded operational ledgers
 #436 and #438 require immutable revision and attempt history and quarantine of
 late fenced results. #437 requires ownership to survive unknown liveness. #439
 fixes the durable evidence model, recovery decisions, legacy treatment, audit
-visibility and redaction. This record is that proposed contract.
+visibility and redaction. This record is that accepted contract.
 
 ## Decision
 

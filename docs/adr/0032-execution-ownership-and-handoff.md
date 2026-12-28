@@ -1,13 +1,13 @@
 # ADR 0032: Durable attempt ownership, explicit manual takeover and return to the scheduler
 
 - Date: 2026-12-28
-- Status: Proposed
-- Deciders: Tower owner (pending acceptance); drafted from wayfinder #434/#440
+- Status: Accepted
+- Deciders: Tower owner (accepted 2026-12-28); drafted from wayfinder #434/#440
 - Refs: #434, #440, #437, #438; baseline evidence #435; #436 edit boundary
 
-> Draft for owner acceptance. Nothing in this record is implemented in Tower
-> 3.0.0-rc.4 (base `e542378`). The states, verbs and records below describe the
-> proposed target contract; exact field names, command names and schema version
+> Accepted by the Tower owner on 2026-12-28. Nothing in this record is implemented
+> in Tower 3.0.0-rc.4 (base `e542378`). The states, verbs and records below describe
+> the accepted target contract; exact field names, command names and schema version
 > are implementation choices recorded in the
 > [implementation handoff](../architecture/hot-edit-ownership-handoff.md).
 
@@ -38,7 +38,7 @@ a durable per-attempt owner (#435 §3.3, §6, §7.2–7.3):
 
 #437 therefore settles node-level ownership and handoff. #438 supplies the
 ordered transition rules for edits, pauses, fences and late results. This
-record is the proposed ownership contract; durable storage, recovery and
+record is the accepted ownership contract; durable storage, recovery and
 visibility are in ADR 0033.
 
 ## Decision

@@ -1,13 +1,13 @@
 # ADR 0031: Hot-edit revisions create future work and attempts consume frozen snapshots
 
 - Date: 2026-12-28
-- Status: Proposed
-- Deciders: Tower owner (pending acceptance); drafted from wayfinder #434/#440
+- Status: Accepted
+- Deciders: Tower owner (accepted 2026-12-28); drafted from wayfinder #434/#440
 - Refs: #434, #440, #436, #438; baseline evidence #435; external boundaries #383, #427
 
-> Draft for owner acceptance. Nothing in this record is implemented in Tower
-> 3.0.0-rc.4 (base `e542378`). "The plan" or "the system" below describes the
-> proposed target contract, not shipped behavior.
+> Accepted by the Tower owner on 2026-12-28. Nothing in this record is implemented
+> in Tower 3.0.0-rc.4 (base `e542378`). "The plan" or "the system" below describes
+> the accepted target contract, not shipped behavior.
 
 ## Context
 
@@ -33,7 +33,7 @@ modifying the past negates completed work, modifying the present interrupts
 live context, and modifying the future is supply. #436 settles plan revisions,
 node mutability, pause/resume and evidence binding. #438 settles how pending
 actions, in-flight attempts, quarantine and idempotent terminal writes behave
-when edits and gates race. This record records those decisions as one proposed
+when edits and gates race. This record records those decisions as one accepted
 contract; #437/#439 ownership and durable history build on it in ADRs 0032 and
 0033 and in the [implementation handoff](../architecture/hot-edit-ownership-handoff.md).
 

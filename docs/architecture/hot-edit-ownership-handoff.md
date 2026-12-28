@@ -1,11 +1,11 @@
 # Hot-edit ownership implementation handoff (#434 / #440)
 
-- Status: Draft implementation handoff accompanying the proposed
+- Status: Implementation handoff accompanying the accepted
   [ADR 0031](../adr/0031-hot-edit-revisions-and-attempt-snapshots.md),
   [ADR 0032](../adr/0032-execution-ownership-and-handoff.md) and
   [ADR 0033](../adr/0033-durable-attempt-history-and-recovery.md). Those ADRs
-  are Proposed pending owner acceptance; this note is not an ADR and changes no
-  product code.
+  were accepted by the Tower owner on 2026-12-28; this note is not an ADR and
+  changes no product code.
 - Baseline: Tower 3.0.0-rc.4 at `e5423780591d850dba07f775de0e2660cbd196a6`.
   **None of the target contracts in ADR 0031–0033 is implemented at this
   baseline.** Statements about "the target" below are design requirements for
@@ -55,7 +55,7 @@ implementation work proposed here:
    pending actions, fences, replacement, quarantine and terminal idempotency)
    and #439 (durable authority, minimum attempt record, recovery table, legacy,
    retention and visibility).
-2. The proposed [ADR 0031](../adr/0031-hot-edit-revisions-and-attempt-snapshots.md),
+2. The accepted [ADR 0031](../adr/0031-hot-edit-revisions-and-attempt-snapshots.md),
    [ADR 0032](../adr/0032-execution-ownership-and-handoff.md) and
    [ADR 0033](../adr/0033-durable-attempt-history-and-recovery.md), then this
    handoff.

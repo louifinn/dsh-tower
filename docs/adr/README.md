@@ -41,9 +41,9 @@ alternatives, Date and Status.
 | [0028](0028-cwd-only-workspace-identity.md) | Tower workspace identity is the canonical session cwd, with a recorded child common-dir exception | 2026-12-20 |
 | [0029](0029-human-authorized-auto-git-init.md) | `autoGitInit` requires an explicit human `userQuestions` approval, a pending marker, and folds the record into optional `state.authorization` | 2026-12-21 |
 | [0030](0030-dsh-go-native-controls-and-settings.md) | Accepted: stage DSH Go native write controls, starting with human-path mode enter/leave and a dedicated Host-settings panel | 2026-12-25 |
-| [0031](0031-hot-edit-revisions-and-attempt-snapshots.md) | Proposed: hot edits create future plan revisions; attempts consume frozen snapshots and evidence stays bound to the executed input | 2026-12-28 |
-| [0032](0032-execution-ownership-and-handoff.md) | Proposed: durable attempt ownership with scheduler default, explicit manual takeover, and explicit return to scheduler | 2026-12-28 |
-| [0033](0033-durable-attempt-history-and-recovery.md) | Proposed: one durable authority for attempt history, fail-closed recovery, and role-separated audit visibility | 2026-12-28 |
+| [0031](0031-hot-edit-revisions-and-attempt-snapshots.md) | Accepted: hot edits create future plan revisions; attempts consume frozen snapshots and evidence stays bound to the executed input | 2026-12-28 |
+| [0032](0032-execution-ownership-and-handoff.md) | Accepted: durable attempt ownership with scheduler default, explicit manual takeover, and explicit return to scheduler | 2026-12-28 |
+| [0033](0033-durable-attempt-history-and-recovery.md) | Accepted: one durable authority for attempt history, fail-closed recovery, and role-separated audit visibility | 2026-12-28 |
 | [0023](0023-dsh-go-native-read-only-adaptation.md) | Read-only DSH Go native adaptation behind an optional bridge | 2026-12-19 |
 | [0024](0024-release-channels-and-issue-delivery.md) | Stable sets, feature-complete release candidates, and issue-bearing releases | 2026-12-20 |
 
