@@ -5,6 +5,7 @@
 // `domain/dsh-go-cards.js`; no I/O, clock, environment or Tower state is read.
 // @ts-check
 
+import { INSPECT_VIEWS as DECLARED_INSPECT_VIEWS } from './vocabulary.js'
 
 /** Published protocol metadata key for a DSH Go tool card. */
 export const DSH_GO_TOOL_CARD_META_KEY = 'dsh-go/view'
@@ -48,7 +49,13 @@ const NODE_KEYS = Object.freeze({
 })
 const LIST_ITEM_KEYS = new Set(['title', 'subtitle', 'trailing', 'icon', 'tone'])
 const KEY_VALUE_KEYS = new Set(['label', 'value', 'tone'])
-export const INSPECT_VIEWS = new Set(['status', 'roster', 'diff', 'preflight', 'findings', 'doctor', 'cleanup'])
+/**
+ * #420: derived from the canonical pure vocabulary, never a second hand list
+ * that can drift. The DSH Go read-only card projection is tool-level (one
+ * generic `tower_script` summary card), not a per-view renderer; this shared
+ * set only mirrors the same declared catalog for validators.
+ */
+export const INSPECT_VIEWS = new Set(DECLARED_INSPECT_VIEWS)
 export const JOB_STATUSES = new Set(['running', 'completed', 'failed', 'cancelled', 'unknown'])
 export const MODE_VALUES = new Set(['on', 'off', 'unknown'])
 export const MODE_ACTIONS = new Set(['enter', 'exit', 'takeover'])

@@ -6,6 +6,7 @@
 import { QUANTILE_METHOD, summarizeSamples } from './stats.mjs'
 import { RUNNER_CLASS_VERSION, validateRunnerContext } from './runner-class.mjs'
 import { REFERENCE_NOMINAL_MS, isValidReferenceRecord } from './reference.mjs'
+import { inspectViewSurface } from '../../domain/facade/input.js'
 
 export const REPORT_SCHEMA = 'dsh-tower.bench-tools.report'
 export const REPORT_VERSION = 1
@@ -59,9 +60,12 @@ export function classifyResultFlags(result) {
 
 /**
  * Build one measured row from envelope durationMs samples and their result flags.
- * @param {{ fixture: string, tool: string, view?: string | null, variant: string, samplesMs: number[], flags: Array<{truncated:boolean,degraded:boolean,budgetExceeded:boolean}> }} input
+ * `method` is the real tower_script facade method the row invoked; view rows
+ * record it so coverage can prove the measured concern went through one of its
+ * production routes (#420).
+ * @param {{ fixture: string, tool: string, method?: string, view?: string | null, variant: string, samplesMs: number[], flags: Array<{truncated:boolean,degraded:boolean,budgetExceeded:boolean}> }} input
  */
-export function buildRow({ fixture, tool, view = null, variant, samplesMs, flags }) {
+export function buildRow({ fixture, tool, method, view = null, variant, samplesMs, flags }) {
   const stats = summarizeSamples(samplesMs)
   if (!Array.isArray(flags) || flags.length !== samplesMs.length) {
     throw new TypeError(`row ${fixture}/${tool}/${variant}: every measured sample needs one result flag record`)
@@ -73,6 +77,7 @@ export function buildRow({ fixture, tool, view = null, variant, samplesMs, flags
   return {
     fixture,
     tool,
+    ...(typeof method === 'string' && method.length > 0 ? { method } : {}),
     view: view ?? null,
     variant,
     calls: stats.calls,
@@ -95,18 +100,28 @@ export function rowKey(row) {
 /**
  * Compute coverage completeness problems for a set of measured rows, blocking
  * rows, N/A entries and registered tools/views. Returns [] only when every
- * registered tool is accounted for exactly once and every registered
- * tower_inspect view is measured or explicitly explained.
+ * registered tool is accounted for exactly once and every declared tower
+ * read view is accounted for through the production-surface contract (#420):
+ *   - a production-reachable declared view needs at least one measured
+ *     `tower_script` row for that view, and every such row must record the real
+ *     facade `method` that production-routes to the view;
+ *   - a declared view is exempt from measurement ONLY through the explicit,
+ *     validated internal-only declaration (`internalOnlyViews`), never through
+ *     the N/A list; an internal-only view must not carry a public benchmark row;
+ *   - `viewNa` may explain only undeclared legacy names (e.g. `plan`), and a
+ *     declared view listed there is always a problem.
  * @param {{
  *   registeredTools: string[],
- *   rows: Array<{tool:string, fixture?:string, view?:string|null, variant?:string}>,
+ *   rows: Array<{tool:string, method?:string, fixture?:string, view?:string|null, variant?:string}>,
  *   blockingRows: Array<{tool:string}>,
  *   naTools: Array<{tool:string, reason:string}>,
  *   registeredViews: string[],
  *   viewNa: Array<{view:string, reason:string}>,
+ *   internalOnlyViews?: readonly {view:string, reason:string}[],
+ *   routedViews?: readonly string[],
  * }} input
  */
-export function coverageProblems({ registeredTools, rows, blockingRows, naTools, registeredViews, viewNa }) {
+export function coverageProblems({ registeredTools, rows, blockingRows, naTools, registeredViews, viewNa, internalOnlyViews, routedViews }) {
   const problems = []
   const registered = new Set(registeredTools)
   const measured = new Set(rows.map((row) => row.tool))
@@ -136,28 +151,63 @@ export function coverageProblems({ registeredTools, rows, blockingRows, naTools,
     if (count > 1) problems.push(`registered tool ${tool} is accounted for ${count} times`)
   }
   if (rows.length === 0) problems.push('no measured rows were recorded')
+
   const registeredViewSet = new Set(registeredViews)
-  const measuredViews = new Set(rows.filter((row) => row.tool === 'tower_script' && row.view).map((row) => row.view))
+  const measuredViewRows = rows.filter((row) => row.tool === 'tower_script' && typeof row.view === 'string' && row.view.length > 0)
+  const measuredViews = new Set(measuredViewRows.map((row) => row.view))
   const naViews = new Set()
   for (const entry of viewNa) {
-    if (!entry || typeof entry.view !== 'string' || typeof entry.reason !== 'string' || entry.reason.trim().length === 0) {
+    if (!entry || typeof entry.view !== 'string' || entry.view.trim().length === 0 || typeof entry.reason !== 'string' || entry.reason.trim().length === 0) {
       problems.push(`N/A view entry needs a view name and a non-empty reason: ${JSON.stringify(entry)}`)
       continue
     }
     if (naViews.has(entry.view)) problems.push(`view ${entry.view} has more than one N/A entry`)
     if (measuredViews.has(entry.view)) problems.push(`view ${entry.view} is both measured and listed N/A`)
+    if (registeredViewSet.has(entry.view)) {
+      problems.push(`declared tower_script read concern ${entry.view} is listed N/A; only an explicit validated internal-only declaration may exempt a declared view`)
+    }
     naViews.add(entry.view)
   }
-  for (const view of measuredViews) {
-    if (!registeredViewSet.has(view)) problems.push(`measured tower_script read concern ${view} is not registered`)
+
+  const surface = inspectViewSurface({ views: registeredViews, routedViews, internalOnly: internalOnlyViews })
+  problems.push(...surface.problems)
+  const routesByView = new Map()
+  const internalByView = new Map()
+  for (const decision of surface.decisions) {
+    if (decision.kind === 'production') routesByView.set(decision.view, decision.routes)
+    else if (decision.kind === 'internal') internalByView.set(decision.view, decision.reason)
   }
-  for (const view of registeredViewSet) {
-    if (!measuredViews.has(view) && !naViews.has(view)) {
-      problems.push(`registered tower_script read concern ${view} is neither measured nor explained as N/A`)
+  for (const row of measuredViewRows) {
+    const view = row.view
+    if (typeof view !== 'string') continue
+    if (!registeredViewSet.has(view)) {
+      problems.push(`measured tower_script read concern ${view} is not registered`)
+      continue
+    }
+    if (internalByView.has(view)) {
+      problems.push(`measured tower_script read concern ${view} is declared internal-only and must not have a public benchmark row`)
+      continue
+    }
+    const routes = routesByView.get(view)
+    // An unreachable/undispatched declared view is already named by surface.problems.
+    if (!routes) continue
+    if (typeof row.method !== 'string' || row.method.trim().length === 0) {
+      problems.push(`measured tower_script read concern ${view} row ${row.variant ?? '?'} must record the facade method it invoked`)
+      continue
+    }
+    if (!routes.some((route) => route.method === row.method)) {
+      problems.push(
+        `measured tower_script read concern ${view} uses method ${row.method}, which is not a production tower_script route for that view (expected one of ${routes.map((route) => route.method).join(', ')})`,
+      )
     }
   }
-  for (const view of naViews) {
-    if (registeredViewSet.has(view)) problems.push(`registered tower_script read concern ${view} is listed N/A; it must be measured or the reason must say it is not registered`)
+  for (const decision of surface.decisions) {
+    if (decision.kind !== 'production') continue
+    if (!measuredViews.has(decision.view)) {
+      problems.push(
+        `production tower_script read concern ${decision.view} has no measured benchmark route row (expected via ${decision.routes.map((route) => route.method).join(' or ')})`,
+      )
+    }
   }
   return problems
 }
@@ -165,11 +215,15 @@ export function coverageProblems({ registeredTools, rows, blockingRows, naTools,
 /**
  * Build the coverage block embedded in the report.
  */
-export function coverageSummary({ registeredTools, rows, blockingRows, naTools, registeredViews, viewNa }) {
-  const problems = coverageProblems({ registeredTools, rows, blockingRows, naTools, registeredViews, viewNa })
+export function coverageSummary({ registeredTools, rows, blockingRows, naTools, registeredViews, viewNa, internalOnlyViews, routedViews }) {
+  const problems = coverageProblems({ registeredTools, rows, blockingRows, naTools, registeredViews, viewNa, internalOnlyViews, routedViews })
   const measuredTools = [...new Set(rows.map((row) => row.tool))].sort()
   const blockingTools = [...new Set(blockingRows.map((row) => row.tool))].sort()
   const measuredViews = [...new Set(rows.filter((row) => row.tool === 'tower_script' && row.view).map((row) => row.view))].sort()
+  const internalOnly = (Array.isArray(internalOnlyViews) ? internalOnlyViews : [])
+    .filter((entry) => entry && typeof entry.view === 'string' && typeof entry.reason === 'string')
+    .map(({ view, reason }) => ({ view, reason }))
+    .sort((a, b) => a.view.localeCompare(b.view))
   return {
     registeredTools: [...new Set(registeredTools)].sort(),
     measuredTools,
@@ -178,6 +232,7 @@ export function coverageSummary({ registeredTools, rows, blockingRows, naTools, 
     inspectViews: {
       registered: [...new Set(registeredViews)].sort(),
       measured: measuredViews,
+      internalOnly,
       na: viewNa.map(({ view, reason }) => ({ view, reason })),
     },
     problems,
@@ -425,15 +480,23 @@ export function renderMarkdown(report) {
   lines.push('### tower_script read concerns')
   lines.push('')
   const views = coverage.inspectViews ?? {}
+  const internalOnlyViews = views.internalOnly ?? []
   lines.push(`- Registered views (${(views.registered ?? []).length}): ${(views.registered ?? []).map((view) => `\`${view}\``).join(', ') || '—'}`)
   lines.push(`- Measured views (${(views.measured ?? []).length}): ${(views.measured ?? []).map((view) => `\`${view}\``).join(', ') || '—'}`)
+  lines.push(`- Internal-only declared views (${internalOnlyViews.length}): ${internalOnlyViews.map((entry) => `\`${entry.view}\` (${entry.reason})`).join('; ') || '—'}`)
   lines.push('')
   lines.push(
     (views.na ?? []).length > 0
       ? table(['View', 'Reason'], views.na.map((entry) => [entry.view, entry.reason]))
-      : '_No registered view is N/A._',
+      : '_No undeclared view is N/A._',
   )
   lines.push('')
+  if (internalOnlyViews.length > 0) {
+    lines.push('### Internal-only declared views')
+    lines.push('')
+    lines.push(table(['View', 'Reason'], internalOnlyViews.map((entry) => [entry.view, entry.reason])))
+    lines.push('')
+  }
   return `${lines.join('\n')}\n`
 }
 

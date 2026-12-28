@@ -157,6 +157,20 @@ export const INSPECT_VIEW = Object.freeze({
 /** @type {readonly string[]} */
 export const INSPECT_VIEWS = Object.freeze(Object.values(INSPECT_VIEW))
 
+/**
+ * #420: the explicit escape hatch for declared read views intentionally not
+ * reachable by any model-facing caller through the production `tower_script`
+ * facade. Every entry must name a declared `INSPECT_VIEWS` member and carry a
+ * non-empty rationale; `inspectViewSurface` (domain/facade/input.js) and the
+ * benchmark coverage contract validate both and fail closed on stale, unknown,
+ * duplicate or reachable entries. Empty today: every declared view routes
+ * through a public read facade method. This declaration is the ONLY exemption
+ * benchmark coverage accepts for a declared view without a measured row; an
+ * N/A list can never exempt one.
+ * @type {readonly { view: string, reason: string }[]}
+ */
+export const INTERNAL_ONLY_INSPECT_VIEWS = Object.freeze([])
+
 /** #163 Phase 4: same-resource operations on the merged tools. */
 export const INIT_OP = Object.freeze({ init: 'init', adopt: 'adopt' })
 /** @type {readonly string[]} */

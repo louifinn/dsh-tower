@@ -61,6 +61,23 @@ async function runFindingsView(args, deps) {
 }
 
 /**
+ * #420: the collected internal handler's real routing table. `execute` dispatches
+ * only through this table, and the production-surface contract derives
+ * reachable views from the facade ACL + toLegacyArgs + these keys together, so
+ * a declared view cannot silently fall through to another runner. Each runner
+ * has the uniform shape (ctx, args, exec, actor, deps).
+ */
+export const INSPECT_VIEW_RUNNERS = Object.freeze({
+  [INSPECT_VIEW.status]: (ctx, args, exec, _actor, deps) => runStatusView(ctx, args, exec, deps),
+  [INSPECT_VIEW.roster]: (ctx, args, exec, _actor, deps) => runRosterView(ctx, args, exec, deps),
+  [INSPECT_VIEW.diff]: (_ctx, args, exec, actor, deps) => runDiffView(args, exec, actor, deps),
+  [INSPECT_VIEW.preflight]: (ctx, args, exec, _actor, deps) => runPreflightView(ctx, args, exec, deps),
+  [INSPECT_VIEW.findings]: (_ctx, args, _exec, _actor, deps) => runFindingsView(args, deps),
+  [INSPECT_VIEW.doctor]: (ctx, args, exec, _actor, deps) => runDoctorView(ctx, args, exec, deps),
+  [INSPECT_VIEW.cleanup]: (ctx, args, exec, _actor, deps) => runCleanupView(args, exec, deps, ctx),
+})
+
+/**
  * @param {any} ctx
  * @param {{
  *   define: import('../types/index.js').DefineTool,
@@ -152,14 +169,11 @@ export function registerInspectTool(ctx, deps) {
     },
     async execute(args, exec, actor) {
       const view = args.view
-      let value
-      if (view === INSPECT_VIEW.status) value = await runStatusView(ctx, args, exec, deps)
-      else if (view === INSPECT_VIEW.roster) value = await runRosterView(ctx, args, exec, deps)
-      else if (view === INSPECT_VIEW.diff) value = await runDiffView(args, exec, actor, deps)
-      else if (view === INSPECT_VIEW.preflight) value = await runPreflightView(ctx, args, exec, deps)
-      else if (view === INSPECT_VIEW.findings) value = await runFindingsView(args, deps)
-      else if (view === INSPECT_VIEW.cleanup) value = await runCleanupView(args, exec, deps, ctx)
-      else value = await runDoctorView(ctx, args, exec, deps)
+      const runView = /** @type {Record<string, any>} */ (INSPECT_VIEW_RUNNERS)[view]
+      if (typeof runView !== 'function') {
+        throw new TowerToolError('invalid-argument', `tower_inspect view "${String(view)}" has no routed handler`)
+      }
+      const value = await runView(ctx, args, exec, actor, deps)
       return { ...(value && typeof value === 'object' ? value : {}), view }
     },
   })
