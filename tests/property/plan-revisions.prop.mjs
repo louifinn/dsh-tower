@@ -91,13 +91,13 @@ test('property: canonical plan snapshots and digests are deterministic for equiv
 test('property: accepted hot edits append one linked immutable record and refusals append none', () => {
   const wordArb = fc.string({ minLength: 1, maxLength: 16 }).filter((text) => text.trim().length > 0 && /^[a-zA-Z0-9 _-]+$/.test(text))
   fc.assert(fc.property(wordArb, wordArb, wordArb, (t1, t2, note) => {
-    const first = applyHotEdit(baseState(), { expectedRevision: 0, operations: [{ op: 'add', mission: { title: t1, scope: ['src/a.js'], tasks: [t1] } }] }, { now: 100, actor: { name: 'tower', role: 'tower' } })
+    const first = applyHotEdit(baseState(), { expectedRevision: 0, operations: [{ op: 'add', mission: { title: `T ${t1}`, scope: ['src/a.js'], tasks: [t1] } }] }, { now: 100, actor: { name: 'tower', role: 'tower' } })
     const s1 = first.state
     assert.equal(first.planRevision, 1)
     assert.equal(s1.plan.revisionLog.length, 1)
     const rec1 = JSON.stringify(s1.plan.revisionLog[0])
     assert.equal(s1.plan.revisionLog[0].digest, planSnapshotDigest(s1.plan.revisionLog[0].snapshot))
-    const second = applyHotEdit(s1, { expectedRevision: 1, operations: [{ op: 'retitle', missionId: 'M1', title: t2 }], note }, { now: 200, actor: { name: 'tower', role: 'tower' } })
+    const second = applyHotEdit(s1, { expectedRevision: 1, operations: [{ op: 'retitle', missionId: 'M1', title: `R ${t2}` }], note }, { now: 200, actor: { name: 'tower', role: 'tower' } })
     const s2 = second.state
     assert.equal(second.planRevision, 2)
     assert.equal(s2.plan.revisionLog.length, 2)

@@ -15,9 +15,10 @@ import { __testResetComponentRegistry } from '../host/capability-registry.js'
 import { openTower } from '../host/tool-runtime.js'
 import { configureRuntime } from '../host/config.js'
 import { validateState } from '../domain/state.js'
-import { hotEditPlan } from '../app/plan-control.js'
+import { hotEditPlan, readPlanDag } from '../app/plan-control.js'
 import { runPlanReviewRound, resolveHumanPlanDecision } from '../app/plan-review.js'
-import { createPlanTower } from './helpers/plan-harness.mjs'
+import { tickScheduler } from '../app/scheduler.js'
+import { createPlanTower, createFakeSchedulerRuntime } from './helpers/plan-harness.mjs'
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -673,6 +674,66 @@ test('human revise boundary: resolveHumanPlanDecision revise appends exactly one
   state = await tower.load({ persist: false })
   assert.equal(state.plan.revision, 2)
   assert.equal(state.plan.revisionLog.length, 2)
+})
+
+test('authority is never trimmed by metadata display caps: more than a default page of accepted revisions stays complete and replayable', async () => {
+  const { tower } = await createPlanTower()
+  await tower.plan({ missions: [{ title: 'Long history', scope: ['src/a.js'], tasks: ['a'] }] })
+  let state = await tower.load({ persist: false })
+  const rev1 = structuredClone(state.plan.revisionLog[0])
+  const rev1Text = JSON.stringify(rev1)
+  for (let index = 1; index <= 24; index += 1) {
+    const edited = await hotEditPlan(tower, { expectedRevision: index, operations: [{ op: 'annotate', missionId: 'M1', note: `annotation ${index}` }], note: `edit ${index}` })
+    assert.equal(edited.planRevision, index + 1)
+  }
+  state = await tower.load({ persist: false })
+  assert.equal(state.plan.revision, 25)
+  assert.equal(state.plan.revisionLog.length, 25, 'the authoritative ledger retains every accepted revision beyond any display cap')
+  assert.equal(JSON.stringify(state.plan.revisionLog[0]), rev1Text, 'revision 1 stays byte-identical after 24 later accepted edits')
+  for (let index = 0; index < state.plan.revisionLog.length; index += 1) {
+    const record = state.plan.revisionLog[index]
+    assert.equal(record.revision, index + 1)
+    assert.equal(record.previousRevision, index)
+    assert.equal(record.digest, digestOf(record.snapshot))
+  }
+  const view = await readPlanDag(tower, { includeGraph: false })
+  assert.equal(view.planRevisions.total, 25)
+  assert.equal(view.planRevisions.entries.length, 20, 'the metadata display page defaults to 20')
+  assert.equal(view.planRevisions.truncated, true)
+  assert.equal(view.planRevisions.nextOffset, 20)
+  assert.equal(view.planRevisions.complete, true)
+  assert.equal(view.planRevisions.unretainedEarlierRevisions, 0)
+  assert.deepEqual(view.planRevisions.entries.map((entry) => entry.revision), Array.from({ length: 20 }, (_, i) => i + 1))
+  const next = await readPlanDag(tower, { includeGraph: false, revisionOffset: 20, revisionLimit: 20 })
+  assert.equal(next.planRevisions.total, 25)
+  assert.deepEqual(next.planRevisions.entries.map((entry) => entry.revision), [21, 22, 23, 24, 25])
+  assert.equal(next.planRevisions.truncated, false)
+  assert.equal(next.planRevisions.nextOffset, null)
+  const earliest = await readPlanDag(tower, { includeGraph: false, revision: 1 })
+  assert.equal(earliest.planReplay.available, true)
+  assert.equal(JSON.stringify(earliest.planReplay.snapshot), JSON.stringify(rev1.snapshot))
+})
+
+test('execution attempts, roster rows and runtime observations never append revision records', async () => {
+  const { tower } = await createPlanTower({ scheduler: { enabled: true, autoMerge: false, fallbackIntervalMs: 30000 } })
+  tower.schedulerRuntime = createFakeSchedulerRuntime()
+  await tower.plan({ missions: [{ title: 'Attempt is not a revision', scope: ['src/a.js'], tasks: ['a'] }] })
+  const before = await tower.load({ persist: false })
+  assert.equal(before.plan.revision, 1)
+  assert.equal(before.plan.revisionLog.length, 1)
+  const rev1Text = JSON.stringify(before.plan.revisionLog[0])
+  const tick = await tickScheduler(tower, { now: 2000 })
+  assert.deepEqual(tick.actions.map((action) => action.missionId), ['M1'])
+  const after = await tower.load({ persist: false })
+  assert.equal(after.roster.some((row) => row.missionId === 'M1' && row.role === 'worker'), true, 'the tick created a real worker attempt/roster projection')
+  assert.equal(after.attempts.length > 0 || after.roster.length > 0, true)
+  assert.equal(after.plan.revision, 1, 'execution activity never advances the plan revision')
+  assert.equal(after.plan.revisionLog.length, 1, 'execution activity never appends a revision')
+  assert.equal(JSON.stringify(after.plan.revisionLog[0]), rev1Text)
+  assert.equal(after.scheduler.attempts.length > 0, true, 'the scheduler attempt display row exists outside the ledger')
+  const view = await readPlanDag(tower, { includeGraph: false })
+  assert.equal(view.planRevisions.total, 1)
+  assert.deepEqual(view.planRevisions.entries.map((entry) => entry.revision), [1])
 })
 
 // hotEditPlan is imported for the atomic persistence test above.
