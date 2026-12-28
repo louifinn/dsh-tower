@@ -18,7 +18,7 @@ const DOCTOR_ACTION_COPY = Object.freeze({
     'the human accepts through the approval channel; no agent may self-accept and the merge gate refuses without it',
   // #187: an allowed checkout becomes visible here; the copy names the explicit sweep, never a tool id.
   orphanWorktrees:
-    'run the worktree teardown step with its orphan option; it removes only clean checkouts inside the worktree root, never the main checkout or a path outside it, and nothing is removed automatically',
+    'in the orchestration script, run tower.repo.teardown({ orphans: true, dryRun: true }) to preview the orphan sweep, then repeat without dryRun to remove only clean checkouts and empty or link-only leftover directories inside the worktree root; it never touches the main checkout or a path outside it, and nothing is removed automatically',
   // #188/#189: doctor reports the stance and never denies or removes a capability.
   foreignCapabilities:
     'keep the capability available and land changes through one path at a time, or turn its plugin row off for a run that must land changes through Tower; doctor only reports the stance and never denies or removes a capability',
@@ -45,7 +45,7 @@ export function diskSpaceCheck(reading) {
 // #214: no directory enumeration means an empty shell cannot be proven empty, so the
 // limitation is a warning, never a clean pass.
 const SHELL_SCAN_UNSUPPORTED =
-  'the store implementation does not expose directory enumeration, so empty leftover directories cannot be scanned and tower_teardown cannot clean empty review-checkout shells with this store'
+  'the store implementation does not expose directory enumeration, so empty leftover directories cannot be scanned and tower.repo.teardown({ orphans: true }) inside tower_script cannot clean empty review-checkout shells with this store'
 
 /**
  * One `artifact-acceptance` doctor check over the loaded state.
@@ -119,7 +119,7 @@ export async function orphanWorktreeCheck(tower, state, budget = null) {
     return {
       id: 'worktrees-orphans',
       status: 'warn',
-      detail: `${leftoverText}; run tower_teardown with its orphan option to remove empty or link-only unrecorded directories${foreignNote}${inflightNote}`,
+      detail: `${leftoverText}; in tower_script, run tower.repo.teardown({ orphans: true, dryRun: true }) to preview the orphan sweep, then repeat without dryRun to remove only empty or link-only unrecorded directories${foreignNote}${inflightNote}`,
       action: DOCTOR_ACTION_COPY.orphanWorktrees,
     }
   }
@@ -133,7 +133,7 @@ export async function orphanWorktreeCheck(tower, state, budget = null) {
   return {
     id: 'worktrees-orphans',
     status: 'warn',
-    detail: `${inventory.orphans.length} unrecorded worktree(s) under the worktree root (${parts.join(', ')})${leftoverText ? `; ${leftoverText}` : ''}${inflightNote}${capabilityNote ? `; ${capabilityNote}` : ''}; run the worktree teardown step with its orphan option`,
+    detail: `${inventory.orphans.length} unrecorded worktree(s) under the worktree root (${parts.join(', ')})${leftoverText ? `; ${leftoverText}` : ''}${inflightNote}${capabilityNote ? `; ${capabilityNote}` : ''}; in tower_script, run tower.repo.teardown({ orphans: true, dryRun: true }) to preview, then repeat without dryRun to sweep them`,
     action: DOCTOR_ACTION_COPY.orphanWorktrees,
   }
 }

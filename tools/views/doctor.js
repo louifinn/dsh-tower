@@ -59,7 +59,7 @@ function configFailureChecks(checks, detail) {
     id: 'config',
     status: DOCTOR_STATUS.fail,
     detail,
-    action: 'repair the config named in the detail (profile config or <git-common-dir>/dsh-tower/config.json), then re-run tower_inspect with view: "doctor"',
+    action: 'repair the config named in the detail (profile config or <git-common-dir>/dsh-tower/config.json), then re-run tower.repo.doctor({}) inside tower_script',
   }
   const list = Array.isArray(checks) ? checks.slice() : []
   const at = list.findIndex((entry) => entry?.id === 'config')
@@ -93,7 +93,7 @@ async function withReviewNotes(report, tower) {
           id: 'review-notes',
           status: DOCTOR_STATUS.warn,
           detail: `${total} open review note${total === 1 ? '' : 's'} on ${missions.join(', ')} (${sample}); notes never block a merge`,
-          action: 'fold them at release prep with tower_mission fold_notes:true (single-mission form), or address them in a later round',
+          action: 'fold them at release prep with tower.mission.foldNotes({ missionId }) inside tower_script for each affected mission, or address them in a later round',
         }
   const checks = Array.isArray(report?.checks) ? report.checks : []
   const at = checks.findIndex((entry) => entry?.id === 'state')
@@ -131,7 +131,7 @@ async function withFindingAdvisory(report, tower) {
             )
             .join('; ')}${advisory.total > 5 ? `; +${advisory.total - 5} more` : ''} (threshold ${FINDING_STALE_DAYS} days)`,
           action:
-            'advisory only: backfill the record with tower_finding({ op: "update", id, status: "fixed", fixCommit, resolvedBy }), or declare resolves on the fixing mission; nothing here blocks a merge',
+            'advisory only: backfill the record with tower.finding.update({ id, status: "fixed", fixCommit, resolvedBy }) inside tower_script, or declare resolves on the fixing mission; nothing here blocks a merge',
         }
   const checks = Array.isArray(report?.checks) ? report.checks : []
   const anchorAt = checks.findIndex((entry) => entry?.id === 'review-notes')
@@ -204,7 +204,7 @@ async function withDeathRecovery(report, tower) {
             .slice(0, 3)
             .map((attempt) => `${attempt.rosterName} on ${attempt.missionId}: ${attempt.cause ?? 'open'}`)
             .join('; ')})`,
-          action: 'spawn a replacement with tower_spawn (the replacement clears the worker-died blocker), clear the blocker after deciding no replacement is needed, or settle the mission with tower_mission status completed/abandoned',
+          action: 'spawn a replacement with tower.agent.spawn({ missionId, role: "worker" }) inside tower_script (the replacement clears the worker-died blocker), clear the blocker with tower.mission.update({ missionId, clearBlockers: true }) after deciding no replacement is needed, or settle the mission with tower.mission.update({ missionId, status: "completed" }) or tower.mission.update({ missionId, status: "abandoned" }) inside tower_script',
         }
   const checks = Array.isArray(report?.checks) ? report.checks : []
   const anchor = checks.findIndex((entry) => entry?.id === 'dead-attempts')
@@ -268,7 +268,7 @@ async function aggregateGateCheck(tower) {
     status: DOCTOR_STATUS.warn,
     detail: 'aggregate: no recorded full gate',
     action:
-      'advisory only: run tower_inspect({ view: "preflight" }) before landing a wave; nothing waits for this row',
+      'advisory only: run tower.mission.preflight({ missionId }) inside tower_script for each mission before landing a wave; nothing waits for this row',
   })
   let state
   let entries
@@ -323,7 +323,7 @@ async function aggregateGateCheck(tower) {
     status: DOCTOR_STATUS.warn,
     detail: `aggregate: last full gate ${recordedOk ? 'passed' : 'completed with blockers'} at ${recorded}; ${merged} mission(s) merged since`,
     action:
-      'advisory only: this row reports the last complete preflight and gates nothing; re-run tower_inspect({ view: "preflight" }) after the wave for a fresh read',
+      'advisory only: this row reports the last complete preflight and gates nothing; re-run tower.mission.preflight({ missionId }) inside tower_script for each mission after the wave for a fresh read',
   }
 }
 

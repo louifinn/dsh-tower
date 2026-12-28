@@ -60,7 +60,7 @@ export async function perfLatencyCheck(tower, config = {}) {
     return advisoryRow(
       'warn',
       `no benchmark result recorded yet: the Tower state directory is unavailable, so ${PERF_LATEST_FILENAME} cannot be located`,
-      'advisory only: run tower_inspect({ view: "doctor" }) for a repository with initialised Tower state; this row never gates health',
+      'advisory only: run tower.repo.doctor({}) inside tower_script for a repository with initialised Tower state; this row never gates health',
     )
   }
   const reportPath = path.join(stateDir, PERF_LATEST_FILENAME)

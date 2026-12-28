@@ -161,10 +161,19 @@ disabled row.
 `tower-leases`, `tower-tests`, `tower-hmr`) as `{id, enabled, tool, enable}`; each
 row's tool stays in the 23 all-on surface. The `components` check detail names each
 row as off, not deleted, with its enable step. A `deprecated-tool-names` check scans
-`mode.denyTools` for names that #163 merged or removed (`tower_control`, `tower_adopt`,
+`mode.denyTools` for the ten legacy names that #163 merged or removed (`tower_control`, `tower_adopt`,
 `tower_findings`, `tower_import_legacy`, `tower_legacy_map`, `tower_status`,
-`tower_roster`, `tower_diff`, `tower_preflight`, `tower_doctor`) and reports
-`<old> -> <replacement>` instead of silently ignoring them. `npm run surface:check` is what fails when a count grew without an
+`tower_roster`, `tower_diff`, `tower_preflight`, `tower_doctor`). For each legacy entry it
+reports the offending config index and the callable 3.0 replacement instead of silently ignoring
+it or repeating the retired config value as advice: `mode.denyTools[<index>] -> tower_mode` for the
+mode control, or the exact `tower_script` facade call such as `tower.repo.status({})`,
+`tower.repo.doctor({})`, `tower.repo.adopt({})`, `tower.agent.roster({})`,
+`tower.finding.list({})`, `tower.mission.diff({ missionId: "M1" })`,
+`tower.mission.preflight({ missionId: "M1" })`,
+`tower.import.snapshot({ sourcePath: "/path/to/legacy-state.json" })` or
+`tower.import.map({ oldId: "M1", newMissionId: "M2" })` for the remaining legacy entries. The
+detail and action both name the callable replacement, and the removed entry denies nothing.
+`npm run surface:check` is what fails when a count grew without an
 ADR, a matching deletion or a recorded measurement correction. See
 [surface-budget.md](surface-budget.md) for the classification table.
 
@@ -417,20 +426,27 @@ snapshots, batches, leases, the Ralph stance, and the stance for non-Tower capab
 orchestrate agents or land changes. Missions intentionally cleaned up by `tower.repo.teardown` are skipped (the
 check notes the removed count) instead of being reported as missing. A **terminal** mission
 (merged/abandoned) whose checkout directory no longer exists is likewise advisory: the `worktrees`
-check is a `warn` naming the count and pointing at `tower.repo.teardown` as the repair, so a merged mission
+check is a `warn` naming the count (`N terminal mission worktree(s) are no longer on disk; in
+tower_script, run tower.repo.teardown({}) to repair the stale registration and record the removal`)
+and naming `run tower.repo.teardown({}) inside tower_script` as the repair action, so a merged mission
 never fails the check merely because its directory was deleted. A missing or invalid worktree on a
-**non-terminal** mission still fails: a live worker cannot work in it. `tower.repo.teardown` repairs the
-terminal case by pruning any surviving registration, deleting the branch when it still exists, and
-stamping `worktreeRemovedAt`; the removal decision carries `repaired: true`.
+**non-terminal** mission still fails: a live worker cannot work in it. `tower.repo.teardown({})` inside
+`tower_script` repairs the terminal case by pruning any surviving registration, deleting the branch
+when it still exists, and stamping `worktreeRemovedAt`; the removal decision carries `repaired: true`,
+and nothing is lost.
 
 A terminal mission that still owns its checkout while no live roster row names it is also a prompt
 rather than a fault: the `worktrees` check reports `N terminal mission worktree(s) awaiting
-teardown; run tower.repo.teardown` and names the teardown step as the action. That keeps a finished
-mission from sitting hot forever without a hook (#182). Two limits are deliberate: doctor never
-removes a worktree itself, and there is no automatic teardown policy or config key — the operator
-runs the teardown step when the finished mission's checkout can go. A mission whose roster row is
-still live is never counted, and a checkout already removed by teardown is reported by the removed
-count instead.
+teardown; in tower_script, run tower.repo.teardown({ dryRun: true }) to preview, then
+tower.repo.teardown({}) to remove them`, and its action names the same current call path (`in
+tower_script, run tower.repo.teardown({ dryRun: true }) to preview the worktree teardown for the
+finished mission, then tower.repo.teardown({}) to remove the finished checkout; nothing is removed
+automatically`). That keeps a finished mission from sitting hot forever without a hook (#182). Two
+limits are deliberate: doctor never removes a worktree itself, and there is no automatic teardown
+policy or config key — the operator runs the `tower.repo.teardown({ dryRun: true })` preview inside
+`tower_script`, then the real `tower.repo.teardown({})` call, when the finished mission's checkout
+can go. A mission whose roster row is still live is never counted, and a checkout already removed by
+teardown is reported by the removed count instead.
 
 A child that ends without a report is recorded in the attempt ledger (`state.attempts`), and doctor
 reads it as two checks (#265, #287/R248). The `dead-attempts` check covers unexpected deaths
@@ -488,20 +504,26 @@ not claimed by that mission; its declaration stays pending until `tower.mission.
 [tools.md](tools.md#finding-closure-at-merge-343).
 
 Git registrations that no state record owns are reported separately by the `worktrees-orphans`
-check (#185): a `warn` names the count and the remedy — the teardown step's `orphans` option — while
-zero is a `pass` reading `no unrecorded worktrees`. The check splits clean checkouts (removable),
-dirty ones (kept) and registrations whose directory is gone (prunable), and it never removes
-anything itself; only the explicit `orphans` option does, and only for clean paths inside the
-worktree root. The main checkout, every path state references (mission worktree, sandbox, review
-checkout) and every path outside the root are hard exclusions, so a checkout can be listed without
-being removable.
+check (#185): a `warn` names the count and the remedy — in `tower_script`, run
+`tower.repo.teardown({ orphans: true, dryRun: true })` to preview, then repeat without `dryRun` to
+sweep them — while zero is a `pass` reading `no unrecorded worktrees`. The check splits clean
+checkouts (removable), dirty ones (kept) and registrations whose directory is gone (prunable), and
+it never removes anything itself; only the explicit `orphans: true` option does, and only for clean
+paths inside the worktree root. The main checkout, every path state references (mission worktree,
+sandbox, review checkout) and every path outside the root are hard exclusions, so a checkout can be
+listed without being removable.
 
 The same check also counts leftover directories (#214, #227): a review checkout whose contents were
 removed can leave an ordinary directory directly under the worktree root, and because git no longer
 registers it, no worktree row shows it. Such a shell is a `warn` that names the count and up to five
-directory names and points at `tower.repo.teardown` with `orphans: true`; that sweep removes only
-directories strictly inside the root that are empty or hold nothing but dependency links (the
-`node_modules` junction `spawn.nodeModules:"link"` creates, whose target must resolve inside the
+directory names and points at the current preview-then-sweep route: in `tower_script`, run
+`tower.repo.teardown({ orphans: true, dryRun: true })` to preview the orphan sweep, then repeat
+without `dryRun` to remove only empty or link-only unrecorded directories. Its action tells the
+operator to run `tower.repo.teardown({ orphans: true, dryRun: true })` in the orchestration script
+to preview, then repeat without `dryRun`; it never touches the main checkout or a path outside the
+worktree root, and nothing is removed automatically. That sweep removes only directories strictly
+inside the root that are empty or hold nothing but dependency links (the `node_modules` junction
+`spawn.nodeModules:"link"` creates, whose target must resolve inside the
 repository or the root). Any other entry keeps the directory and is named in the reason, and doctor
 still removes nothing itself. The review checkout cleanup removes its own shell as soon as the
 checkout is gone, so this warning is for shells left by an interrupted or out-of-band cleanup.
@@ -515,8 +537,9 @@ for a scan that never looked.
 
 Directory enumeration is an optional store capability (#214). When the configured store does not
 expose it, the check cannot tell whether a directory is an empty shell, so it reports a `warn` naming
-that limitation instead of a `pass`: the sweep cannot clean those shells and an unsupported store is
-never mistaken for a clean worktree root.
+that limitation (`tower.repo.teardown({ orphans: true })` inside `tower_script` cannot clean empty
+review-checkout shells with this store) instead of a `pass`: the sweep cannot clean those shells and
+an unsupported store is never mistaken for a clean worktree root.
 
 A checkout git records **outside** the worktree root belongs to another tool, not to Tower (#214).
 It is named in the same check but on a `pass` row: it is not managed by Tower, is not counted with

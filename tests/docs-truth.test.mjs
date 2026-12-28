@@ -191,7 +191,7 @@ test('F56: a retired tool name in a current page fails the docs check', async (t
   assert.ok(
     problems.some(
       (problem) =>
-        problem.includes('retired tool name "tower_doctor"') && problem.includes('tower_inspect'),
+        problem.includes('retired tool name "tower_doctor"') && problem.includes('tower_script tower.repo.doctor({})'),
     ),
     problems.join('\n'),
   )

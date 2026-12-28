@@ -503,7 +503,7 @@ export async function teardown(tower, input, options = {}) {
   const warnings = [...reviews.notes]
   if (orphans && !orphans.leftoverScanAvailable) {
     warnings.push(
-      `empty leftover directory sweep is unavailable: ${orphans.leftoverScanReason}; tower_teardown cannot clean review-checkout shells with this store`,
+      `empty leftover directory sweep is unavailable: ${orphans.leftoverScanReason}; tower.repo.teardown({ orphans: true }) inside tower_script cannot clean review-checkout shells with this store`,
     )
   }
   if (prepared.dryRun) {

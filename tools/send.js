@@ -130,7 +130,7 @@ export function registerSendTool(ctx, deps) {
           }
           // #243 R224: refuse a wake the catalog cannot prove stopped, before sendMessage starts an unrecordable turn.
           if (!interrupted && wake && state === ACTIVITY.unknown && ROSTER_INACTIVE_STATES.includes(entry.state)) {
-            results.push(fail(targetName, `${unknownReason(entry)}; the message is persisted in its inbox, but wake:true was refused because the catalog cannot observe this agent, so a turn started for this row could not be recorded; run tower_inspect view:"roster" to check the row, and retry wake:true once the catalog answers`))
+            results.push(fail(targetName, `${unknownReason(entry)}; the message is persisted in its inbox, but wake:true was refused because the catalog cannot observe this agent, so a turn started for this row could not be recorded; run tower.agent.roster({}) inside tower_script to check the row, and retry wake:true once the catalog answers`))
             continue
           }
           // Known running => steer; known stopped => only an explicit wake; unknown => only when wake/interrupt was explicit.
@@ -180,7 +180,7 @@ export function registerSendTool(ctx, deps) {
               await reconcileWokenTurnOrFail(tower, { agentId: entry.agentId, target: targetName, messageId: message.id })
             } catch (error) {
               // #243 R224: one target's failed repair must not throw out of the loop.
-              const nextStep = String(error?.nextAction ?? 'inspect the target row with tower_inspect view:"roster"')
+              const nextStep = String(error?.nextAction ?? 'inspect the target row with tower.agent.roster({}) inside tower_script')
               results.push(fail(targetName, `${String(error?.message ?? error)}; ${nextStep}`, interrupted, true))
               continue
             }

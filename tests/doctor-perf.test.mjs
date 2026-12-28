@@ -101,6 +101,8 @@ test('missing state dir and non-file report path are honest warns', async () => 
   const noDir = await perfLatencyCheck({ paths: {} }, {})
   assert.equal(noDir.status, 'warn')
   assert.match(noDir.detail, /no benchmark result recorded yet/)
+  assert.match(noDir.action, /run tower\.repo\.doctor\(\{\}\) inside tower_script for a repository with initialised Tower state/)
+  assert.doesNotMatch(noDir.action, /\btower_inspect\b/, 'the missing-state advisory names only the callable 3.0 doctor path')
 
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'tower-doctor-perf-dir-'))
   try {

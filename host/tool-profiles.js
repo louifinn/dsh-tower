@@ -617,18 +617,24 @@ export function isRoleOwnedTool(name) {
   return Object.hasOwn(ROLE_TOOLS, name)
 }
 
-/** Removed tool names and the merged tool that replaced them. */
+/**
+ * Removed direct tool names and the callable 3.0 surface that replaced each
+ * one. Values are operator guidance: a registered direct tool (`tower_mode`)
+ * or `tower_script` followed by an exact facade call whose method and arguments
+ * exist in domain/facade/acl.js and docs/reference/tower-script.generated.md.
+ * Never put a retired `tower_*` direct tool id in a value (#422, R470).
+ */
 export const LEGACY_TOOL_REPLACEMENTS = Object.freeze({
   tower_control: 'tower_mode',
-  tower_adopt: 'tower_init({ op: "adopt" })',
-  tower_findings: 'tower_finding({ op: "list" })',
-  tower_import_legacy: 'tower_import({ op: "snapshot" })',
-  tower_legacy_map: 'tower_import({ op: "map" })',
-  tower_status: 'tower_inspect({ view: "status" })',
-  tower_roster: 'tower_inspect({ view: "roster" })',
-  tower_diff: 'tower_inspect({ view: "diff" })',
-  tower_preflight: 'tower_inspect({ view: "preflight" })',
-  tower_doctor: 'tower_inspect({ view: "doctor" })',
+  tower_adopt: 'tower_script tower.repo.adopt({})',
+  tower_findings: 'tower_script tower.finding.list({})',
+  tower_import_legacy: 'tower_script tower.import.snapshot({ sourcePath: "/path/to/legacy-state.json" })',
+  tower_legacy_map: 'tower_script tower.import.map({ oldId: "M1", newMissionId: "M2" })',
+  tower_status: 'tower_script tower.repo.status({})',
+  tower_roster: 'tower_script tower.agent.roster({})',
+  tower_diff: 'tower_script tower.mission.diff({ missionId: "M1" })',
+  tower_preflight: 'tower_script tower.mission.preflight({ missionId: "M1" })',
+  tower_doctor: 'tower_script tower.repo.doctor({})',
 })
 
 /** Component rows that ship disabled by default (#163 Phase 5). */
