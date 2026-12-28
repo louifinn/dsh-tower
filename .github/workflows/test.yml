@@ -161,21 +161,28 @@ jobs:
         run: npm run smoke:fixtures -- --host-dir "$HOME/.cache/dsh-tower/mount-host"
         timeout-minutes: 6
 
-  # #348: the dual performance gate is a separate, bounded job. The heavy #347
+  # #348/#417: the dual performance gate is a separate, bounded job. The heavy #347
   # benchmark stays out of `npm run check` and out of the required canonical
   # contexts. On shared runners this job never asserts the precise sync p99 SLO:
   # it enforces only the coarse absolute ceiling plus the baseline-regression
-  # tolerance from the resolved perf config. A breach fails unless a maintainer
+  # tolerance from the resolved perf config. The baseline is runner-class aware:
+  # the job declares its runner label so the harness records the same class
+  # (github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24) as the committed
+  # Linux CI capture; a report from another class is an explicit cross-class
+  # error, never a silent comparison. A breach fails unless a maintainer
   # explicitly references an existing dated waiver id through the repository
   # variable PERF_WAIVER_IDS (comma-separated); nothing auto-waives, and an
   # unknown, malformed or expired id fails the gate. Scheduled/manual runs whose
   # bounded bench and gate succeed then record a precision report at the
   # default repetitions for advisory tracking (the step has no always(), so a
-  # failing earlier step skips it). No gate reads it; push/PR runs stay on the bounded 5-repetition sample
-  # that matches the committed baseline's measurement configuration.
+  # failing earlier step skips it). No gate reads it; push/PR runs stay on the
+  # bounded 15-repetition sample that matches the committed baseline's
+  # measurement configuration.
   perf:
     name: perf
     runs-on: ubuntu-latest
+    env:
+      DSH_PERF_RUNNER_LABEL: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -234,7 +241,7 @@ jobs:
       fail-fast: false
       matrix:
         dsh:
-          - '0.3.0-rc.4'
+          - '0.4.0-rc.1'
     env:
       DSH_LIVE: '1'
       DSH_HOST_VERSION: ${{ matrix.dsh }}

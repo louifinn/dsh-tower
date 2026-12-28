@@ -448,7 +448,11 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // instance, independent of the scheduler and its owner-live gate. Tests and
   // embedders may inject clock/timers/log/round seams through
   // `options.cleanupRuntime`; production uses the real clock and unref'ed timers.
-  const cleanupRuntime = createCleanupRuntime(ctx, options.cleanupRuntime ?? {})
+  // #418: `cleanup: false` is the supported ordinary-host cleanup-off seam: no
+  // runtime object is created, no timer/effect is installed, and no state-write
+  // hook arms anything. `cleanupRuntime` remains the internal runtime-options
+  // seam for cleanup's own tests and never needs to be a partial mock.
+  const cleanupRuntime = options.cleanup === false ? null : createCleanupRuntime(ctx, options.cleanupRuntime ?? {})
   runtimeState.cleanupRuntime = cleanupRuntime
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {
@@ -457,10 +461,12 @@ export function registerCoreTowerTools(ctx, options = {}) {
     })
     // HMR/plugin teardown cancels every future cleanup timer and aborts safe
     // in-flight work; the runtime is idempotent under repeated disposal.
-    ctx.effect(() => () => {
-      cleanupRuntime.dispose()
-      if (runtimeState.cleanupRuntime === cleanupRuntime) runtimeState.cleanupRuntime = null
-    })
+    if (cleanupRuntime) {
+      ctx.effect(() => () => {
+        cleanupRuntime.dispose()
+        if (runtimeState.cleanupRuntime === cleanupRuntime) runtimeState.cleanupRuntime = null
+      })
+    }
   }
   // #121/#122: capability tools are part of this build even while their
   // component row is off. A row's entry point only runs when the row is on, so
@@ -709,6 +715,14 @@ export function registerAllCapabilities(ctx, options = {}) {
  * capability.
  */
 export function registerTowerTools(ctx, options = {}) {
-  registerCoreTowerTools(ctx, options)
-  registerAllCapabilities(ctx, options)
+  // #418: this backwards-compatible aggregate is the ordinary host-test and
+  // embedder entry. It defaults background cleanup OFF so unrelated host tests
+  // never start a real background state writer competing with the measured
+  // call. Production composes `registerCoreTowerTools` directly (default-on),
+  // and a test opts back in explicitly with `cleanup: true` or the supported
+  // runtime options `cleanupRuntime: { now, timers, ... }`.
+  const opts = /** @type {Record<string, any>} */ (options && typeof options === 'object' ? options : {})
+  const optIn = opts.cleanup === true || (opts.cleanup !== false && opts.cleanupRuntime !== undefined && opts.cleanupRuntime !== null)
+  registerCoreTowerTools(ctx, { ...opts, cleanup: optIn })
+  registerAllCapabilities(ctx, opts)
 }

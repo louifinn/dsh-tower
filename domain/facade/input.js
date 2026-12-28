@@ -7,6 +7,7 @@
 // compatibility alias.
 // @ts-check
 import { TowerToolError } from '../errors.js'
+import { INSPECT_VIEWS, INTERNAL_ONLY_INSPECT_VIEWS } from '../vocabulary.js'
 import { FACADE_ACL } from './acl.js'
 
 /** @param {unknown} value @returns {value is Record<string, any>} */
@@ -340,4 +341,151 @@ export function toLegacyArgs(method, input) {
     default:
       return rename(input)
   }
+}
+
+/**
+ * #420: derive the production-surface contract for declared read views from the
+ * real routing tables instead of a second hand-maintained route list. A declared
+ * view is production-reachable only when all three links agree:
+ *   1. it is declared in `views` (INSPECT_VIEWS by default);
+ *   2. at least one real `FACADE_ACL` method resolves to the collected internal
+ *      `tower_inspect` handler (`resolveAs`), accepts valid facade input and
+ *      its `toLegacyArgs` translation names that view;
+ *   3. the inspect router's actual handler table (`routedViews`, the keys of
+ *      tools/inspect.js INSPECT_VIEW_RUNNERS) dispatches that view.
+ * Every declared view gets exactly one decision: `production` with its real
+ * route targets (method, ACL access and documented roles), or `internal` only
+ * when an explicit `internalOnly` declaration names the view and a non-empty
+ * rationale. Anything else is `unreachable` and a problem, so deleting the
+ * `repo.cleanup` ACL row or its translation while INSPECT_VIEWS.cleanup stays
+ * declared reddens this contract. The declaration itself is validated both
+ * ways: unknown/duplicate/reasonless entries and entries for views that are
+ * actually reachable are all problems. Pure and I/O-free.
+ *
+ * @param {{
+ *   views?: readonly string[],
+ *   routedViews?: readonly string[],
+ *   internalOnly?: readonly { view: string, reason: string }[],
+ *   acl?: Record<string, any>,
+ *   legacyArgs?: (method: string, input: Record<string, any>) => Record<string, any>,
+ * }} [options]
+ * @returns {{
+ *   decisions: Array<
+ *     | { view: string, kind: 'production', routes: Array<{ method: string, access: string, roles: string[] }> }
+ *     | { view: string, kind: 'internal', reason: string }
+ *     | { view: string, kind: 'unreachable', routes: [] }
+ *   >,
+ *   problems: string[],
+ * }}
+ */
+export function inspectViewSurface(options = {}) {
+  /** @type {string[]} */
+  const problems = []
+  const views = options.views ?? INSPECT_VIEWS
+  const routedViews = options.routedViews ?? []
+  const internalOnly = options.internalOnly ?? INTERNAL_ONLY_INSPECT_VIEWS
+  const acl = options.acl ?? FACADE_ACL
+  const legacyArgs = options.legacyArgs ?? toLegacyArgs
+
+  const declared = new Set()
+  const orderedViews = []
+  for (const view of Array.isArray(views) ? views : []) {
+    if (typeof view !== 'string' || view.trim().length === 0) {
+      problems.push(`declared inspect view must be a non-empty string: ${JSON.stringify(view)}`)
+      continue
+    }
+    if (declared.has(view)) {
+      problems.push(`declared inspect view ${view} is listed more than once`)
+      continue
+    }
+    declared.add(view)
+    orderedViews.push(view)
+  }
+  if (orderedViews.length === 0) problems.push('no declared inspect view was provided')
+  if (!Array.isArray(views)) problems.push('declared inspect views must be an array')
+
+  /** @type {Map<string, string>} */
+  const internalByView = new Map()
+  if (!Array.isArray(internalOnly)) {
+    problems.push('internal-only inspect view declaration must be an array')
+  } else {
+    for (const entry of internalOnly) {
+      if (!entry || typeof entry.view !== 'string' || entry.view.trim().length === 0) {
+        problems.push(`internal-only inspect view entry needs a declared view name and a non-empty rationale: ${JSON.stringify(entry)}`)
+        continue
+      }
+      const view = entry.view
+      if (internalByView.has(view)) {
+        problems.push(`internal-only inspect view ${view} is listed more than once`)
+        continue
+      }
+      if (!declared.has(view)) {
+        problems.push(`internal-only inspect view ${view} is not a declared inspect view`)
+      }
+      const reason = typeof entry.reason === 'string' ? entry.reason.trim() : ''
+      if (reason.length === 0) problems.push(`internal-only inspect view ${view} needs a non-empty rationale`)
+      internalByView.set(view, reason)
+    }
+  }
+
+  if (!acl || typeof acl !== 'object') {
+    problems.push('facade ACL is required to derive production inspect routes')
+  }
+  if (!Array.isArray(routedViews)) {
+    problems.push('routed inspect views (the actual inspect handler table) must be an array')
+  }
+  const routed = new Set(Array.isArray(routedViews) ? routedViews : [])
+  /** @type {Map<string, Array<{ method: string, access: string, roles: string[] }>>} */
+  const routesByView = new Map(orderedViews.map((view) => [view, []]))
+  if (acl && typeof acl === 'object') {
+    for (const [method, row] of Object.entries(acl)) {
+      if (!row || typeof row !== 'object' || row.resolveAs !== 'tower_inspect') continue
+      let legacy
+      try {
+        legacy = legacyArgs(method, {})
+      } catch (error) {
+        problems.push(`facade routing for ${method} could not be translated: ${error?.message ?? error}`)
+        continue
+      }
+      const view = legacy && typeof legacy.view === 'string' ? legacy.view : null
+      const routes = view === null ? undefined : routesByView.get(view)
+      if (!routes) continue
+      routes.push({
+        method,
+        access: typeof row.access === 'string' ? row.access : '',
+        roles: Array.isArray(row.roles) ? [...row.roles] : [],
+      })
+    }
+  }
+
+  /** @type {Array<any>} */
+  const decisions = []
+  for (const view of orderedViews) {
+    const routes = routesByView.get(view) ?? []
+    const isRouted = routed.has(view)
+    if (routes.length > 0 && isRouted) {
+      if (internalByView.has(view)) {
+        problems.push(
+          `inspect view ${view} is listed internal-only but is production-reachable via ${routes.map((route) => route.method).join(', ')}; remove it from the internal-only declaration`,
+        )
+        decisions.push({ view, kind: 'internal', reason: internalByView.get(view) ?? '' })
+        continue
+      }
+      decisions.push({ view, kind: 'production', routes })
+      continue
+    }
+    if (internalByView.has(view)) {
+      decisions.push({ view, kind: 'internal', reason: internalByView.get(view) ?? '' })
+      continue
+    }
+    if (routes.length === 0) {
+      problems.push(`declared inspect view ${view} is not reachable from any model-facing tower_script method and is not declared internal-only with a rationale`)
+    } else {
+      problems.push(
+        `declared inspect view ${view} is mapped by tower_script method(s) ${routes.map((route) => route.method).join(', ')} but the inspect handler does not route it; add an inspect handler or declare it internal-only with a rationale`,
+      )
+    }
+    decisions.push({ view, kind: 'unreachable', routes: [] })
+  }
+  return { decisions, problems }
 }

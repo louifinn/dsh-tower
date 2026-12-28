@@ -28,13 +28,13 @@ import {
   applyLandedMerge,
   applyMergeSuccess,
   buildMergeIntent,
-  classifyCommitOutcome,
+  classifyMergeCommit,
   gateTipDrift,
-  intentMatches,
   isExpectedMergeShape,
   landedMergeCandidate,
   landedMergeEvidence,
   landedMergeNote,
+  landedMergeRecordingResult,
   landedMergeResult,
   landedRecordDecision,
   landedStaleBaseResult,
@@ -601,28 +601,30 @@ async function commitMerge(tower, plan, recorded, outcome, signal) {
     const state = await tower.load()
     const mission = state.missions.find((entry) => entry.id === plan.missionId)
     if (!mission) return missionMissingResult(plan.missionId)
-    // State revision policy: another writer changed the state while Git was
-    // running. Do not overwrite their update and do not guess: keep the merge
-    // intent (the pending marker) so the next tower_merge/preflight reconciles
-    // the landed commit. Nothing has been written by this call yet.
-    if (state.revision !== recorded.intentRevision) {
-      return staleBaseResult(
-        plan.missionId,
-        `tower state changed while the merge was running (${recorded.intentRevision} -> ${state.revision}); the merge intent is retained — retry tower_merge to reconcile`,
-      )
+    // #419: the parents were read from HEAD immediately after the merge while
+    // the git mutex was held; a verified landed merge is truth even when the
+    // state revision advanced during Git. A non-merged outcome with a lost CAS
+    // still fails closed with no state write and the intent retained.
+    const decision = classifyMergeCommit({ state, mission, recorded, outcome })
+    const kind = decision.outcome
+    const intentActive = decision.intentActive
+    if (decision.revisionChanged && kind !== 'merged') {
+      return {
+        ...staleBaseResult(plan.missionId, `tower state changed while the merge was running (${recorded.intentRevision} -> ${state.revision}); the merge intent is retained — retry tower_merge to reconcile`),
+        ...(kind === 'merge-conflict' || kind === 'merge-hook-failed' ? { mergeLanded: false } : {}),
+      }
     }
-    const intentActive = intentMatches(state.mergeIntent, recorded.intent)
-    // The parents were read from HEAD immediately after the merge while the git
-    // mutex was still held. Re-verify them here: recording a "merged" mission is
-    // only safe when HEAD is [intent.baseTip, intent.branchTip].
-    const kind = classifyCommitOutcome(
-      outcome.kind,
-      outcome.parents,
-      recorded.intent.baseTip,
-      recorded.intent.branchTip,
-    )
 
     if (kind === 'merged') {
+      if (decision.reconcile === 'already-recorded') {
+        return { ok: true, alreadyMerged: true, reconciled: true, mergedCommit: outcome.newTip, baseTip: recorded.intent.baseTip, branchTip: recorded.intent.branchTip, parents: outcome.parents }
+      }
+      if (decision.reconcile === 'retry-landed') {
+        const why = mission.status === 'merged'
+          ? `the fresh state already records a different merge commit ${String(mission.mergedCommit ?? '').slice(0, 12)} for ${mission.id}`
+          : `the recorded merge intent for ${mission.id} is no longer present in the fresh state (state revision ${recorded.intentRevision} -> ${state.revision})`
+        return landedMergeRecordingResult({ missionId: mission.id, mergedCommit: outcome.newTip, baseTip: recorded.intent.baseTip, branchTip: recorded.intent.branchTip, detail: why })
+      }
       const now = Date.now()
       if (intentActive) delete state.mergeIntent
       const applied = applyMergeSuccess({
@@ -654,6 +656,7 @@ async function commitMerge(tower, plan, recorded, outcome, signal) {
       // added only when prepare had to fall back to the recorded anchor (#249).
       const warnings = [
         ...outcome.warnings,
+        ...(decision.reconciled ? [`tower state advanced while the merge was running (${recorded.intentRevision} -> ${state.revision}); the landed merge ${outcome.newTip.slice(0, 7)} matches the recorded base/branch parents and was recorded on the current state`] : []),
         ...(plan.baseSource ? [baseFallbackWarning(plan.baseSource)] : []),
       ]
       return {
@@ -662,6 +665,7 @@ async function commitMerge(tower, plan, recorded, outcome, signal) {
         baseTip: recorded.intent.baseTip,
         branchTip: recorded.intent.branchTip,
         parents: outcome.parents,
+        ...(decision.reconciled ? { reconciled: true } : {}),
         ...(resolvedFindings ? { resolvedFindings } : {}),
         ...(warnings.length > 0 ? { warnings, ...(outcome.warnings.length > 0 ? { recoveredFromFailure: true } : {}) } : {}),
       }

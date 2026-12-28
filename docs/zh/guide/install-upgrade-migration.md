@@ -4,7 +4,7 @@
 
 ## 环境要求
 
-- DSH **`0.3.0-rc.2`+ 且提供 `ctx.ptcRuntime`**（3.0.0 硬性宿主下限；已验证安装版本 `0.3.0-rc.4`）。缺失或不支持时启动以 `host-unsupported` 失败、doctor 的 `ptc-runtime` 行失败并给出升级 remedy，没有旧工具回退。每个版本实际验证过的 host 构建见
+- DSH **`0.3.0-rc.2`+ 且提供 `ctx.ptcRuntime`**（3.0.0 硬性宿主下限；已验证安装版本 `0.4.0-rc.1`）。缺失或不支持时启动以 `host-unsupported` 失败、doctor 的 `ptc-runtime` 行失败并给出升级 remedy，没有旧工具回退。每个版本实际验证过的 host 构建见
   [COMPATIBILITY.md](../../../COMPATIBILITY.md)
 - Node.js 24.9+
 - Git（本地 worktree；不需要网络访问）

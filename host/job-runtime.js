@@ -270,9 +270,27 @@ export function createJobRuntime(ctx, options = {}) {
       let freshTower = null
       /** @type {{ status: 'completed'|'failed'|'cancelled'|'unknown', result?: any, error?: any } | null} */
       let outcome = null
+      // #418: a background durable job is Tower's own writer, never an external
+      // actor. Its repository holds a foreground cleanup section from before the
+      // run reads state through job settlement, so enabled auto cleanup cannot
+      // commit a competing revision mid-merge/mid-completion. Disposal still
+      // leaves the section normally; cleanup is advisory.
+      const cleanup = runtimeState.cleanupRuntime
+      let foregroundTower = null
+      let foregroundHeld = false
       try {
+        try {
         freshTower = await openTower(repoRoot)
         if (controller.signal.aborted) throw abortReason(controller.signal)
+        foregroundTower = freshTower
+        if (cleanup && typeof cleanup.beginForeground === 'function') {
+          try {
+            await cleanup.beginForeground(freshTower)
+            foregroundHeld = true
+          } catch {
+            foregroundHeld = false
+          }
+        }
         const result = await run(freshTower, { signal: controller.signal })
         // #260/F298-1/F298-2: a successful return is never blanket-converted to
         // cancelled after the fact. The run's own cancellation boundaries stop
@@ -303,6 +321,15 @@ export function createJobRuntime(ctx, options = {}) {
         }
       }
       await settleOutcome(freshTower, job, outcome)
+      } finally {
+        if (foregroundHeld && cleanup && typeof cleanup.endForeground === 'function') {
+          try {
+            cleanup.endForeground(foregroundTower)
+          } catch {
+            // leaving the foreground section is advisory; the job outcome is already final
+          }
+        }
+      }
     })
     const guarded = task.catch(() => {}).finally(() => {
       // Settlement (or disposal suppression) is final for this runner: the

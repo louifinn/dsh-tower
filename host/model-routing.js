@@ -1,7 +1,8 @@
 // ADR 0027 (#359): Host adapters for model routing.
 //
-// - readHostModelSelection(ctx) reads the installed Host 0.3.0-rc.4
-//   `subagentModelSelection` service. `allowedRoutes()` is the only policy
+// - readHostModelSelection(ctx) reads the installed Host 0.4.0-rc.1
+//   `subagentModelSelection` service (measured identical to 0.3.0-rc.4 in
+//   @deepseek-ai/dsh-tool-subagent). `allowedRoutes()` is the only policy
 //   source; `defaultRoute()` / `defaultModel` is deliberately never read.
 // - inspectHostModelCatalog(ctx, routes) is the best-effort advisory catalog
 //   probe used by doctor. It calls `ctx.llm.listProviders()` when present and
@@ -47,10 +48,14 @@ function invalidSelection(reason, code, error) {
  * Fail-closed boundary (F324-4): only a genuinely absent service (unavailable,
  * no installed setting to enforce) or a valid disabled setting (allowedRoutes()
  * returns undefined / enabled:false) is unrestricted. A present service whose
- * live `allowedRoutes()` throws — installed DSH 0.3.0-rc.4 throws
- * `INVALID_MODEL_SELECTION_SETTINGS` for empty, malformed or duplicate
- * allowedModels — or that returns a malformed/empty/duplicate list is
- * `mode:"invalid"` and every consumer refuses explicit model routing.
+ * live `allowedRoutes()` throws — installed DSH 0.4.0-rc.1 still throws
+ * `SubagentError` code `INVALID_MODEL_SELECTION_SETTINGS` from
+ * `SubagentModelSelectionConfig.allowedRoutes()` for enabled empty, malformed
+ * or repeated allowedModels, and still returns `undefined` first when the
+ * setting is disabled — or that returns a malformed/empty/duplicate list is
+ * `mode:"invalid"` and every consumer refuses explicit model routing. A
+ * reshaped service without a callable `allowedRoutes()` and without a valid
+ * enabled state is invalid, never guessed unrestricted.
  * @param {any} ctx
  * @returns {HostModelSelectionRead}
  */
@@ -105,9 +110,9 @@ export function readHostModelSelection(ctx) {
 
 /**
  * Validate a live allowed-route list. Contract violations are invalid
- * (fail-closed), not an unrestricted policy: installed rc.4 rejects empty,
- * malformed and duplicate arrays itself, and `allowedRoutes()` never returns an
- * empty array for a valid enabled setting.
+ * (fail-closed), not an unrestricted policy: installed 0.4.0-rc.1 (like
+ * 0.3.0-rc.4) rejects empty, malformed and duplicate arrays itself, and
+ * `allowedRoutes()` never returns an empty array for a valid enabled setting.
  * @param {unknown} routes
  * @returns {HostModelSelectionRead}
  */

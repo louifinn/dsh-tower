@@ -261,9 +261,11 @@ test('one merge finalizer: app/tower.js carries no duplicate reconciler', () => 
   for (const symbol of ['findLandedMerge', 'reconcileMergeIntent', 'reconcileLandedMerge']) {
     assert.equal(source.includes(symbol), false, `${symbol} must not come back to app/tower.js`)
   }
+  // #418 foreground coordination wraps the same single app/merge.js delegation
+  // in withCleanupForeground; the finalizer is still the only merge writer.
   assert.match(
     source,
-    /return merge\(this, input, \{ describeGitFailure, mergeTimeoutMs, commitParents, removeStaleGitLocks, MERGE_MAX_BUFFER \}\)/,
-    'the one merge entry point delegates to app/merge.js',
+    /return this\.withCleanupForeground\(\(\) => merge\(this, input, \{ describeGitFailure, mergeTimeoutMs, commitParents, removeStaleGitLocks, MERGE_MAX_BUFFER \}\)\)/,
+    'the one merge entry point delegates to app/merge.js inside the cleanup foreground guard',
   )
 })

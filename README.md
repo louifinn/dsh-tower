@@ -75,7 +75,7 @@ Tower 模式会拒绝 Team/Workflow/Ralph/普通 subagent 工具并清除 plan m
 
 ## 环境要求
 
-- DeepSeek Harness **`0.3.0-rc.2` 或更新**——3.0.0 硬性宿主下限，且组合必须提供 `ctx.ptcRuntime`（已验证安装版本为 `0.3.0-rc.4`，见 [COMPATIBILITY.md](COMPATIBILITY.md)）。缺失或不支持时启动报 `host-unsupported`，doctor 的 `ptc-runtime` 行失败并给出 remedy；不会回退到旧 Tower 工具。
+- DeepSeek Harness **`0.3.0-rc.2` 或更新**——3.0.0 硬性宿主下限，且组合必须提供 `ctx.ptcRuntime`（已验证安装版本为 `0.4.0-rc.1`，见 [COMPATIBILITY.md](COMPATIBILITY.md)）。缺失或不支持时启动报 `host-unsupported`，doctor 的 `ptc-runtime` 行失败并给出 remedy；不会回退到旧 Tower 工具。
 - 在 `0.3.x` host 上，第二个 `{ when }` 参数被忽略，暴露改为每个 agent 一个
   `tools.restrict({ deny })` 掩码（ADR 0016），按能力检测、失败开放；tower、worker、reviewer、survey、survey-sandbox 五种角色都看到同一个 `tower_script` 工具，只有主塔会话另有直接 `tower_mode` 与（仅 `tower-hmr` 开启时的）`tower_reload`
 - Node.js 24.9+

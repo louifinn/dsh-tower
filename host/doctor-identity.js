@@ -46,7 +46,7 @@ export async function workspaceIdentityCheck({ tower, state, agent = null, lockC
     return row(
       'warn',
       `Tower state is not loaded, so workspace identity could not be verified against ${towerRoot ?? 'the repository root'}`,
-      'restore or initialize Tower state in this repository, then re-run tower_inspect with view:"doctor"',
+      'restore or initialize Tower state in this repository, then re-run tower.repo.doctor({}) inside tower_script',
     )
   }
   if (stateRepoRoot === null || stateCommonDir === null) {
@@ -78,7 +78,7 @@ export async function workspaceIdentityCheck({ tower, state, agent = null, lockC
     return row(
       'warn',
       `session cwd is unavailable; expected the Tower repository root ${stateRootCanonical} (commonDir ${stateCommonCanonical})`,
-      `call tower_inspect with view:"doctor" from a session whose cwd is the Tower repository root ${stateRootCanonical}`,
+      `run tower.repo.doctor({}) inside tower_script from a session whose cwd is the Tower repository root ${stateRootCanonical}`,
     )
   }
   const cwd = await existingCanonicalDirectory(rawCwd)
@@ -99,7 +99,7 @@ export async function workspaceIdentityCheck({ tower, state, agent = null, lockC
     return row(
       'fail',
       `session cwd ${cwd} cannot be the Tower repository root ${stateRootCanonical}: ${reason}`,
-      `start a session whose cwd is the Tower repository root ${stateRootCanonical} (for a non-Git directory run tower_init there first)`,
+      `start a session whose cwd is the Tower repository root ${stateRootCanonical} (for a non-Git directory run tower.repo.init({}) inside tower_script there first)`,
     )
   }
   // A sanctioned spawned worker/reviewer may run in its mission worktree,

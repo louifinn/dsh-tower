@@ -161,8 +161,8 @@ export async function inspectDoctorWorktrees({ tower, state, liveMissionIds, bud
     budget.skip('worktree-links')
   }
   const removedNote = removedWorktrees > 0 ? ` (${removedWorktrees} removed by teardown)` : ''
-  const terminalSummary = `${terminalMissingWorktrees} terminal mission worktree(s) are no longer on disk; run the mission teardown step to record the removal`
-  const awaitingSummary = `${awaitingTeardown} terminal mission worktree(s) awaiting teardown; run tower_teardown`
+  const terminalSummary = `${terminalMissingWorktrees} terminal mission worktree(s) are no longer on disk; in tower_script, run tower.repo.teardown({}) to repair the stale registration and record the removal`
+  const awaitingSummary = `${awaitingTeardown} terminal mission worktree(s) awaiting teardown; in tower_script, run tower.repo.teardown({ dryRun: true }) to preview, then tower.repo.teardown({}) to remove them`
   const problems = [
     missingWorktrees > 0 ? `${missingWorktrees} mission worktree(s) are missing or invalid` : null,
     terminalMissingWorktrees > 0 ? terminalSummary : null,
@@ -170,7 +170,7 @@ export async function inspectDoctorWorktrees({ tower, state, liveMissionIds, bud
     dirtyWorktrees > 0 ? `${dirtyWorktrees} worktree(s) have uncommitted changes` : null,
   ].filter((entry) => entry !== null)
   const problem = problems.length > 0 ? problems.join('; ') : null
-  const action = missingWorktrees > 0 ? 'inspect the mission status, restore the worktree/branch, then re-run the environment health check' : terminalMissingWorktrees > 0 ? 'run the mission teardown step; a terminal mission whose checkout is already gone is repaired by recording the removal, and nothing is lost' : awaitingTeardown > 0 ? 'run the worktree teardown step for the finished mission; nothing is removed automatically' : undefined
+  const action = missingWorktrees > 0 ? 'inspect the mission status, restore the worktree/branch, then re-run the environment health check' : terminalMissingWorktrees > 0 ? 'run tower.repo.teardown({}) inside tower_script; a terminal mission whose checkout is already gone is repaired by recording the removal, and nothing is lost' : awaitingTeardown > 0 ? 'in tower_script, run tower.repo.teardown({ dryRun: true }) to preview the worktree teardown for the finished mission, then tower.repo.teardown({}) to remove the finished checkout; nothing is removed automatically' : undefined
   const worktreesCheck = truncated
     ? check(
         'worktrees',

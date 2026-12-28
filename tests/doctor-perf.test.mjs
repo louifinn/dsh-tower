@@ -101,6 +101,8 @@ test('missing state dir and non-file report path are honest warns', async () => 
   const noDir = await perfLatencyCheck({ paths: {} }, {})
   assert.equal(noDir.status, 'warn')
   assert.match(noDir.detail, /no benchmark result recorded yet/)
+  assert.match(noDir.action, /run tower\.repo\.doctor\(\{\}\) inside tower_script for a repository with initialised Tower state/)
+  assert.doesNotMatch(noDir.action, /\btower_inspect\b/, 'the missing-state advisory names only the callable 3.0 doctor path')
 
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'tower-doctor-perf-dir-'))
   try {
@@ -306,4 +308,42 @@ test('#348 R369 F292-1: a report without usable source tip/time provenance is su
     assert.match(result.action, /re-run the #347 harness/, label)
     assert.match(result.action, /advisory only/, label)
   }
+})
+
+test('#417: the advisory row surfaces runner-class provenance and treats a malformed runner object as unprovenanced', async (t) => {
+  const { tower, reportPath } = tempState(t)
+  const runner = {
+    runnerClass: 'github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24',
+    provider: 'github-actions',
+    label: 'ubuntu-latest',
+    os: 'linux',
+    arch: 'x64',
+    node: 'v24.9.0',
+    image: { id: 'ubuntu-26', label: 'ubuntu-26.04', version: '20261214.36.1' },
+  }
+  const doc = report([row({ p99: 100 })])
+  doc.meta.runner = runner
+  doc.meta.runnerClass = runner.runnerClass
+  const summary = summarizeBenchReport(doc, { syncP99TargetMs: 1000, asyncAcceptanceP99TargetMs: 200 })
+  assert.equal(summary.runnerClass, runner.runnerClass)
+  assert.deepEqual(summary.runner, runner)
+  assert.equal(summary.provenance.runnerClass, runner.runnerClass)
+  assert.deepEqual(summary.provenance.runner, runner)
+  fs.writeFileSync(reportPath, JSON.stringify(doc))
+  const pass = await perfLatencyCheck(tower, tower.config)
+  assert.equal(pass.status, 'pass')
+  assert.match(pass.detail, /runner class github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24 \(label ubuntu-latest, os linux, image ubuntu-26\)/)
+  assert.ok(pass.detail.length <= PERF_DETAIL_MAX_CHARS)
+
+  const malformed = report([row({ p99: 10 })])
+  malformed.meta.runner = { runnerClass: '' }
+  const badSummary = summarizeBenchReport(malformed, { syncP99TargetMs: 1000, asyncAcceptanceP99TargetMs: 200 })
+  assert.equal(badSummary.provenance.ok, false)
+  assert.match(badSummary.provenance.problems.join('; '), /meta\.runner\.runnerClass/)
+  assert.equal(badSummary.sync.status, 'warn')
+  fs.writeFileSync(reportPath, JSON.stringify(malformed))
+  const warned = await perfLatencyCheck(tower, tower.config)
+  assert.equal(warned.status, 'warn')
+  assert.match(warned.detail, /lacks usable provenance/)
+  assert.match(warned.detail, /meta\.runner\.runnerClass/)
 })

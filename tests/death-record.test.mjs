@@ -665,7 +665,8 @@ test('tower_inspect projects attempt history and doctor warns about unrecovered 
     assert.ok(recovery, 'doctor must report the dead-without-recovery check')
     assert.equal(recovery.status, 'warn')
     assert.match(recovery.detail, /worker-m1 on M1: provider/)
-    assert.match(recovery.action, /tower_spawn/)
+    assert.match(recovery.action, /tower\.agent\.spawn\(\{ missionId, role: "worker" \}\) inside tower_script/)
+    assert.doesNotMatch(recovery.action, /\btower_spawn\b|\btower_mission\b/, 'the recovery row names only callable 3.0 facade paths')
   } finally {
     __testResetComponentRegistry()
     removeTemp(root)

@@ -204,7 +204,7 @@ export const ERROR_CODES = {
   },
   'model-selection-invalid': {
     description: 'The mounted Host subagent model selection setting is enabled but invalid or unreadable, so Tower fails closed and refuses explicit model routes instead of treating the restriction as unrestricted.',
-    trigger: 'the live Host `subagentModelSelection.allowedRoutes()` throws `INVALID_MODEL_SELECTION_SETTINGS` for an enabled empty/malformed/duplicate `allowedModels` setting (installed DSH 0.3.0-rc.4), or a present service exposes a malformed/empty/duplicate route list; checked at config load, repository open, spawn and doctor',
+    trigger: 'the live Host `subagentModelSelection.allowedRoutes()` throws `INVALID_MODEL_SELECTION_SETTINGS` for an enabled empty/malformed/duplicate `allowedModels` setting (installed DSH 0.4.0-rc.1), or a present service exposes a malformed/empty/duplicate route list; checked at config load, repository open, spawn and doctor',
     retryable: false,
     nextAction: 'fix the Host subagentModelSelection setting: provide a non-empty list of valid unique provider/model entries in allowedModels so allowedRoutes() returns them, or disable enabled model selection; Tower accepts no explicit model route while the selection configuration is invalid',
   },

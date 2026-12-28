@@ -49,13 +49,14 @@ edit and emits `tower.plan.revised`, never a fake verdict.
 - `plan.autoReview.enabled` (default `false`): when off, plan/spawn behaviour is
   unchanged (no pending review, gate, reviewer round or review event).
 - `plan.autoReview.reviewerPreset` (default `tower-reviewer`): must resolve to
-  the verified built-in read-only Tower reviewer composition. Host 0.3.0-rc.4's
-  `agentPresets.list()` exposes only `{id, name?, description?, order?, broken?}`
+  the verified built-in read-only Tower reviewer composition. Host 0.4.0-rc.1's
+  `agentPresets.list()` still exposes only `{id, name?, description?, order?, broken?}`
   (no tool, permission or read-only metadata), so arbitrary/custom presets
   cannot be proven read-only and are refused. The active
-  `agentPresets.compositionInventory()` rows must include enabled
-  `dsh-tower/reviewer` (which installs the read-only allow-list) and only the
-  reviewed read-only file tool modules. Missing/broken/unreadable/extra-module
+  `agentPresets.compositionInventory()` rows (`{entryId, moduleName, enabled,
+  condition?, fiberState?}`, `enabled` boolean or `'conditional'`) must include
+  literally enabled `dsh-tower/reviewer` (which installs the read-only allow-list)
+  and only the reviewed read-only file tool modules. Missing/broken/unreadable/extra-module
   definitions fail closed to `needs-human`.
 - `plan.autoReview.reviewerModel` (default `""`): **must be explicitly set when
   auto-review is enabled** to a `spawn.models` alias. Empty, `"inherit"`,
@@ -73,7 +74,8 @@ edit and emits `tower.plan.revised`, never a fake verdict.
 - `plan.autoReview.timeoutMs` (default `120000`): one reviewer round timeout;
   timeout fails closed.
 - `plan.autoReview.onReviewerError` (only `needs-human`): errors/timeouts/
-  malformed output/missing or ambiguous reviewer configuration fail closed.
+  malformed, refused or truncated output/missing or ambiguous reviewer
+  configuration fail closed.
 
 Surface baseline: the scheduler and plan.autoReview keys added four tuning keys
 in two sections (74 config keys / 22 sections at that step); the later
@@ -413,9 +415,25 @@ Reviewer independence and safety:
 - One fresh child agent through `ctx.subagents.startActivation` with the
   verified read-only built-in preset `tower-reviewer` (never `tower`; see the
   configuration rules above for why arbitrary presets cannot be proven
-  read-only under Host 0.3.0-rc.4), an explicit `plan.autoReview.reviewerModel`
-  alias, `maxDepth: 1`, and structured output schema
+  read-only under Host 0.4.0-rc.1), an explicit `plan.autoReview.reviewerModel`
+  alias and `maxDepth: 1`. DSH 0.4.0-rc.1 removed
+  `SubagentStartRequest.outputSchema` and `SubagentResult.structured`, so the
+  request sends no `outputSchema`; the prompt asks for one raw JSON object
+  (no prose or code fence) as the reviewer's final assistant text:
   `{verdict: "pass"|"needs-human", findings[], reviseSuggestions[], risks[], questions[]}`.
+- The reviewer's `SubagentResult.output` is read as final assistant
+  ContentBlocks: only `type:"text"` blocks with string text contribute (joined
+  in order); reasoning/tool/image blocks are ignored, and a malformed block,
+  non-string text, missing output or output with no text is
+  `reviewer-invalid-verdict`. `stopReason` is checked before parsing: only
+  `completed` may carry a verdict; `refusal` -> `reviewer-refused`, `error` ->
+  `reviewer-error`, `max-tokens` -> `reviewer-truncated`, and aborted or any
+  other/missing value -> `reviewer-incomplete`. A legacy `structured` field is
+  ignored completely. Every non-pass outcome is recorded needs-human, never an
+  automatic pass. `needs-human` is the reviewer's verdict for requesting a
+  revision or recommending rejection; literal out-of-contract values such as
+  `revise` or `reject` are invalid text and fail closed. Human pass/revise/
+  reject remain the audited human decision channel below.
 - The planner route is read from the live tower owner Agent. The configured
   alias's planned `{provider, model}` must differ. After activation the live
   child Agent's actual resolved route is read from `ctx.get('agents')`; it must
@@ -549,9 +567,10 @@ model-facing observability surface is `mission.planDag`.
 ## Limits, migration and known boundaries
 
 - The Host live reviewer activation path (`host/scheduler-runtime.js`) uses
-  `ctx.subagents.startActivation` with `outputSchema`, checks the installed
-  Host preset registry/composition inventory and the actual child route, and
-  requires a live tower owner in `ctx.get('agents')`. Automated tests cover the
+  `ctx.subagents.startActivation` without `outputSchema` (text verdict in the
+  prompt; final assistant ContentBlocks read after `stopReason`), checks the
+  installed Host preset registry/composition inventory and the actual child
+  route, and requires a live tower owner in `ctx.get('agents')`. Automated tests cover the
   runner contract, policy refusals, route recording, timers, liveness
   observation and the detached dialog with fakes/injected runners. A live-model
   reviewer smoke and a real connected-UI dialog smoke remain release-environment

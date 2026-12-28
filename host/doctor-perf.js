@@ -60,7 +60,7 @@ export async function perfLatencyCheck(tower, config = {}) {
     return advisoryRow(
       'warn',
       `no benchmark result recorded yet: the Tower state directory is unavailable, so ${PERF_LATEST_FILENAME} cannot be located`,
-      'advisory only: run tower_inspect({ view: "doctor" }) for a repository with initialised Tower state; this row never gates health',
+      'advisory only: run tower.repo.doctor({}) inside tower_script for a repository with initialised Tower state; this row never gates health',
     )
   }
   const reportPath = path.join(stateDir, PERF_LATEST_FILENAME)
@@ -153,7 +153,10 @@ export async function perfLatencyCheck(tower, config = {}) {
     ? `${summary.sourceCommit.slice(0, 12)}${summary.sourceDirty === true ? ' (dirty)' : ''}`
     : 'unknown tip'
   const recorded = summary.recordedAt ?? 'unknown time'
-  const provenanceLine = `latest recorded benchmark run: tip ${commit}, recorded at ${recorded}`
+  const runnerLabel = summary.runnerClass
+    ? `, runner class ${summary.runnerClass}${summary.runner?.label ? ` (label ${summary.runner.label}, os ${summary.runner.os ?? 'unknown'}${summary.runner.image?.id ? `, image ${summary.runner.image.id}` : ''})` : ''}`
+    : ''
+  const provenanceLine = `latest recorded benchmark run: tip ${commit}, recorded at ${recorded}${runnerLabel}`
   const asyncNote = `async acceptance target ${summary.async.targetMs}ms not applicable (no async tool measured)`
   if (summary.sync.status === 'pass') {
     const worst = summary.sync.worstRow

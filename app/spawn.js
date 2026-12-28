@@ -399,7 +399,7 @@ export async function reconcileWokenTurnOrFail(tower, input) {
       {
         details: { target: input.target, messageId: input.messageId },
         nextAction:
-          'inspect the target row with tower_inspect view:"roster"; the turn is running but the roster does not record it as active, so do not treat the row as a stopped worker',
+          'inspect the target row with tower.agent.roster({}) inside tower_script; the turn is running but the roster does not record it as active, so do not treat the row as a stopped worker',
       },
     )
   }
@@ -491,7 +491,7 @@ export function notResumableFailure(targets, messageId) {
     {
       details: { targets, messageId },
       nextAction:
-        'the message is persisted in the target\'s inbox but will not be read until that agent can be resumed; choose a running agent or a resumable direct child (tower_inspect view:"roster")',
+        'the message is persisted in the target\'s inbox but will not be read until that agent can be resumed; choose a running agent or a resumable direct child (inspect with tower.agent.roster({}) inside tower_script)',
     },
   )
 }

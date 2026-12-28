@@ -30,6 +30,7 @@ import { createDefaultDeps } from '../adapters/default.js'
 import { fs } from '../adapters/store-fs.js'
 export { ensureRepository } from './repo-init.js'
 import { attachDshGoCard } from '../domain/dsh-go-cards.js'
+import { withForegroundCleanup } from './cleanup-runtime.js'
 // Mutable composition state is grouped in one const object: the registration
 // aggregator is the composition root, not an ambient module-level binding.
 /**
@@ -126,7 +127,6 @@ export function normalizeToolArgs(args, aliases = {}) {
   }
   return out
 }
-
 // #230: an undeclared top-level input key is refused, never silently dropped.
 // 2.9.7 sent `task_add` to tower_plan, lost every task and still returned
 // `ok: true`; this is the seam where that becomes an `invalid-argument` call.
@@ -733,7 +733,7 @@ export function define(ctx, definition) {
               // signal, so tools that never thread `signal` by hand are cancellable
               // too. The context ends with this call: concurrent calls each get
               // their own AsyncLocalStorage frame.
-              return withHandlerFrame(callFrame, exec, async () => {
+              return withForegroundCleanup(tower, readsOnly ? null : runtimeState.cleanupRuntime, async () => withHandlerFrame(callFrame, exec, async () => {
                 // #259/F297-1: reconcile only authorized, non-cancelled mutating calls inside the handler frame; pure reads/pre-auth opens never reach here.
                 const jobs = /** @type {any} */ (runtimeState).jobsRuntime
                 if (!readsOnly && skipReconcile !== true && !degraded && tower && !isCancelled(exec?.signal) && typeof jobs?.reconcileAuthorizedMutation === 'function') {
@@ -747,7 +747,7 @@ export function define(ctx, definition) {
                   try { await flushPendingAutomaticWakes(ctx, tower, { disposed: /** @type {any} */ (runtimeState).jobsRuntime?.disposed === true }) } catch { /* best effort */ }
                 }
                 return handlerValue
-              })
+              }))
             })
           } catch (error) { throw await classifyAndRecordCancellation(error, { tool: rest.name, args: normalized, exec, repoRoot: validatedRepoRoot, open: openTower }) }
           if (typeof validatedRepoRoot === 'string') watchRepo(validatedRepoRoot)

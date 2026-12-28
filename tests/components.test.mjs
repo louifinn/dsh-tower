@@ -542,9 +542,10 @@ test('every shipped cordis.patch.yml is discovered and accounted for (#138)', ()
 })
 
 // F59: a shipped patch is read by users on the plugin page, so its comments are
-// copy, not internal history. #163 folded five read-only view tools into
-// `tower_inspect`, and a stale name teaches the reader to call a tool that no
-// longer exists. The retired-name list is not restated here: it comes from
+// copy, not internal history. #163 folded legacy direct tools into then-live
+// names, and 3.0 replaced those with registered direct tools or tower_script
+// facade calls; a stale name teaches the reader to call a tool that no longer
+// exists. The retired-name list is not restated here: it comes from
 // LEGACY_TOOL_REPLACEMENTS, the same table the docs gate (`scripts/check-docs.mjs`)
 // reads, so the two checks cannot drift into two lists.
 const RETIRED_TOOL_NAMES = Object.keys(LEGACY_TOOL_REPLACEMENTS)
@@ -571,6 +572,16 @@ test('F59: no shipped cordis.patch.yml names a retired tool, not even in a comme
   const stale = `${read('cordis.patch.yml')}# tower_doctor and tower_status list every disabled row.\n`
   assert.deepEqual(retiredToolNamesIn(stale), ['tower_status', 'tower_doctor'])
   assert.equal(retiredToolNamesIn('tower_inspect with view: doctor\n').length, 0)
+})
+
+test('F59/R470: every retired-name suggestion names a callable 3.0 surface, never a retired direct tool', () => {
+  for (const [retired, replacement] of Object.entries(LEGACY_TOOL_REPLACEMENTS)) {
+    assert.match(
+      replacement,
+      /^(?:tower_mode|tower_reload)$|^tower_script tower\.[A-Za-z][A-Za-z0-9]*\.[A-Za-z][A-Za-z0-9]*\(\{.*\}\)$/,
+      `${retired} replacement must be tower_mode/tower_reload or an exact tower_script facade call, got ${replacement}`,
+    )
+  }
 })
 
 test('a shipped row or a live config key without a classification fails', () => {

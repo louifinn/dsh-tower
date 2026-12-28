@@ -145,9 +145,11 @@ the R424 hardening round.
   includes `dsh-tower/reviewer` (the read-only allow-list policy) and only the
   reviewed read-only file tool modules; writable/extra-module/broken/unreadable
   registries map to `reviewer-preset-not-read-only` / `-missing` /
-  `-not-verified` and needs-human. The reviewer uses a fresh child via
-  `ctx.subagents.startActivation` with `outputSchema`, `maxDepth: 1`, and an
-  explicit `reviewerModel` alias. The live owner Agent's planner route
+  `-not-verified` and needs-human. (Original 2026-12-21 rc.4 implementation;
+  the structured-output request described in this bullet is superseded for DSH
+  0.4.0-rc.1 by the 2026-12-28 amendment at the end of this record.) The
+  reviewer used a fresh child via `ctx.subagents.startActivation` with
+  `outputSchema`, `maxDepth: 1`, and an explicit `reviewerModel` alias. The live owner Agent's planner route
   (`model.current()`, `options` fallback) is read; the configured alias must
   resolve to a distinct provider/model. After activation the actual live child
   is looked up in `ctx.get('agents')`; its resolved route must equal the planned
@@ -243,3 +245,69 @@ explicit audited human decision; no exhaustion state is left without an open
 request. Tests: `tests/plan-r424-runtime.test.mjs` (natural passed-drift and
 `requestPlanReview` exhaustion each open one dialog) and
 `tests/plan-review.test.mjs` (refused revise parks with an open request).
+
+### Amendment 2026-12-28 (#442, M361): DSH 0.4.0-rc.1 text verdict replaces subagent structured output
+
+**Context.** DSH 0.4.0-rc.1 removes `SubagentStartRequest.outputSchema`,
+`SubagentCapabilities.outputSchema`, `SubagentResult.structured`,
+`STRUCTURED_OUTPUT_TOOL` and the child's `structured_output` tool. Measured in
+the installed `@deepseek-ai/dsh-subagent` 0.4.0-rc.1 package,
+`SubagentResult.output` is the child's final assistant `ContentBlock[]` and
+`stopReason` remains one of `completed`, `aborted`, `error`, `max-tokens`,
+`refusal` (merge-extensible). Plan auto-review was the only Tower path sending
+`outputSchema` or reading `structured`; mission worker/reviewer spawn requests
+never carried it and are unchanged. Normal mission review verdicts (#282)
+through `tower_review` are unchanged.
+
+**Decision.** `host/scheduler-runtime.js` sends no `outputSchema` or
+`verdictSchema` in the reviewer activation request and returns `{ok, output,
+reviewer}` with no `structured` field. The reviewer prompt in
+`domain/plan/review.js` asks for the verdict as ONE raw JSON object in the
+final assistant text (no prose, no Markdown fence); the verdict contract stays
+`pass` or `needs-human` with the same findings/reviseSuggestions/risks/
+questions shape. `app/plan-review.js` reads only explicit direct-seam verdicts
+or the final text output; a legacy `structured` property is ignored even when
+present and even if it would have produced a pass.
+
+**Fail-closed text reading.** `planReviewOutputText` accepts only a plain
+object `ContentBlock[]`: `type:"text"` blocks with string `text` concatenate in
+order, non-text blocks are ignored, and malformed blocks, non-string text,
+missing output or no text become `reviewer-invalid-verdict` (needs-human).
+`planReviewStopReasonFailure` runs before parsing in both the Host runtime and
+the app normalizer: only `completed` may carry a verdict; `refusal` records
+`reviewer-refused`, `error` records `reviewer-error`, `max-tokens` records
+`reviewer-truncated`, and `aborted`, missing or any unknown reason record
+`reviewer-incomplete`. All become durable needs-human rows with a blocking
+finding and suggestion, and the mission stays unspawned. A literal `reject` or
+`revise` reviewer verdict is invalid text, not a decision; human pass/revise/
+reject remain the audited `userQuestions` channel.
+
+**Guarded reads re-measured on 0.4.0-rc.1.** `@deepseek-ai/dsh-ptc-runtime`
+still registers `ctx.ptcRuntime` with the `language`/`resolve`/`run` seam;
+`@deepseek-ai/dsh-llm-retry` still registers `llmRetry` (stateVersion 1,
+`{retry:int>=0,retryId:string}`, init `{}`, reset on `step/start`/`turn/end`)
+and `sessionProjections.stateOf(session,"llmRetry")` still reads it (or
+returns `undefined`); `SubagentModelSelectionConfig.allowedRoutes()` still
+returns `undefined` first when disabled and throws `SubagentError`
+`INVALID_MODEL_SELECTION_SETTINGS` for enabled empty/malformed/repeated
+routes; `Agent.model.current()`/`options` and `AgentRegistry.get`/`list` are
+unchanged; `agentPresets.list()` still exposes only metadata and
+`compositionInventory()` rows still carry `moduleName`/`enabled`
+(boolean or `'conditional'`). Missing or reshaped services continue to degrade
+with bounded codes (`host-unsupported`, health `unknown` reasons,
+`mode:"invalid"`/`reviewer-preset-not-verified`) rather than guessing. The
+0.4 Typert Gateway SRC rules (version-1 prototype descriptor, original-service
+binding validation, declared resource readers, ambiguous-exporter refusal and
+JSON/signature argument validation) are mirrored in the `tower-ui-service`
+fake Gateway test.
+
+**Evidence.** `tests/plan-review.test.mjs` (pure ContentBlock and stopReason
+classification plus host-shaped app outcomes), `tests/plan-r424-runtime.test.mjs`
+(fake-subagent text pass / needs-human revise / reject-recommendation and
+malformed, refusal, error, max-tokens, aborted and legacy `structured` cases;
+request omits `outputSchema`), and `tests/tower-ui-service.test.mjs` (0.4
+Gateway rules). Real `node scripts/mount-smoke.mjs` passed on
+`@deepseek-ai/dsh@0.4.0-rc.1`; the newest `COMPATIBILITY.md` row records the
+measured surface facts. A real Web-shell session-panel render and live-model
+reviewer activation were not run locally and remain release-environment
+verification.

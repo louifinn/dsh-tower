@@ -1,6 +1,6 @@
 # 快速开始
 
-前提：DSH **`0.3.0-rc.2+` 且提供 `ctx.ptcRuntime`**（已验证 `0.3.0-rc.4`）、Node.js 24.9+、Git。安装 `dsh-tower` 后重启 DSH（见[安装与升级](install-upgrade-migration.md)）。缺少 `ctx.ptcRuntime` 时启动报 `host-unsupported`，doctor 的 `ptc-runtime` 行失败并给出升级 remedy；没有旧工具回退。
+前提：DSH **`0.3.0-rc.2+` 且提供 `ctx.ptcRuntime`**（已验证 `0.4.0-rc.1`）、Node.js 24.9+、Git。安装 `dsh-tower` 后重启 DSH（见[安装与升级](install-upgrade-migration.md)）。缺少 `ctx.ptcRuntime` 时启动报 `host-unsupported`，doctor 的 `ptc-runtime` 行失败并给出升级 remedy；没有旧工具回退。
 
 请在仓库根目录（拥有 `<git-common-dir>/dsh-tower/state.json` 的主 checkout）启动 DSH。会话 cwd 是唯一仓库身份：子目录、作为主会话的 linked worktree、外来仓库、损坏 `.git` 或任何 `repoRoot` 输入都会以 `invalid-argument`/`repo-invalid` 拒绝。派生的 worker/reviewer 可在共享父仓库 common dir 的 mission worktree 中运行。
 

@@ -6,8 +6,9 @@ completion evidence. Discovery is **opt-in by configuration**: a worktree with n
 
 ## Supported runtime
 
-Tower publishes one support floor: Node.js 24.9 or newer and DeepSeek Harness `0.3.0-rc.4` (the host
-declares `engines.node >=24.9.0`). `scripts/support.json` is the single manifest; `npm run
+Tower publishes one support floor: Node.js 24.9 or newer and DeepSeek Harness `0.4.0-rc.1` (the
+host package declares `engines.node ^24.22.3 || >=26.13.1`, identical to 0.3.0-rc.4; Tower's
+published Node floor stays `>=24.9`). `scripts/support.json` is the single manifest; `npm run
 support:check` fails when the package engines, the lock root engines, the mount-smoke host pin, the
 live CI matrix or the newest [COMPATIBILITY.md](../../COMPATIBILITY.md) row disagrees with it. The
 offline suite is plain `node --test`; jobs that boot the pinned host run Node 24.
@@ -235,11 +236,15 @@ measured per-tool and per-view latency distributions from the **real registered 
 deterministic fixture shapes. It is opt-in locally: `npm run bench:tools` is not part of `npm test`,
 `npm run check`, the required CI contexts or any release gate. Since #348 the separate CI `perf` job
 runs a bounded benchmark and the dual performance gate, and the doctor `perf-latency` row reports the
-latest recorded run (see [Dual performance gate (#348)](#dual-performance-gate-348)). The committed
-gate baseline was originally measured on a shared Windows host, not in a quiet lab (its six cleanup rows now come from the Linux CI runner), so the gate policy matches the
-environment it actually runs in; the #347 harness is the measurement oracle that produces the report.
-Precise SLO tracking on a noise-controlled or scheduled precision bench remains later work and is not
-the committed baseline. #349's Phase-1 synchronous fast path is
+latest recorded run (see [Dual performance gate (#348)](#dual-performance-gate-348)). Since #417 the
+committed gate baseline is runner-class aware and coherent: its primary capture is the complete
+84-row Linux CI measurement (`github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24`), and a
+separate complete local Windows capture (`local:local:windows-10:windows-x64:node24`) is kept as its
+own class instead of splicing rows from different hosts. The gate only compares a report with the
+baseline capture of the same runner class and surfaces runner provenance (OS, label, image, CPU and
+load context when recorded) in the report and gate output; the #347 harness is the measurement oracle
+that produces the report. Precise SLO tracking on a noise-controlled or scheduled precision bench
+remains later work and is not the committed baseline. #349's Phase-1 synchronous fast path is
 implemented and measured on this matrix — see [Sync fast path measurements (#349)](#sync-fast-path-measurements-349-historical-direct-tool-measurements)
 and [performance report #349](../operations/perf-349.md). Its deterministic unit tests
 (`tests/bench-tools.test.mjs`) do run in the offline suite; they contain no wall-clock assertions.
@@ -423,13 +428,19 @@ The full report JSON has schema `dsh-tower.bench-tools.report`, version `1`:
 
 - `meta` — clearly metadata, not baseline data: `generatedAt` (volatile ISO timestamp), `harness`,
   `harnessVersion`, `fixtureVersion`, `source` (`commit`/`dirty` of the benchmark checkout), `environment`
-  (`node`/`platform`/`arch`) and `parameters` (`fixtures`, `repetitions`, `warmup`, `slowDiskDelayMs`,
-  `quantileMethod`, `timingEnvelope`, `sample`).
+  (`node`/`platform`/`arch`), `runner`/`runnerClass` (#417: provider, runner label, normalised image
+  family and image version, OS family, architecture, Node major, CPU model/count/memory and load
+  average when the OS exposes one), `calibration` (the in-job timer reference sample: workload,
+  configured delay, nominal healthy delay, per-row reference values, median and max) and `parameters`
+  (`fixtures`, `repetitions`, `warmup`, `slowDiskDelayMs`, `quantileMethod`, `timingEnvelope`, `sample`).
 - `fixtures[]` — `{ id, shape, actual }` with the exact declared shape and the actual built sizes above.
 - `rows[]` — one entry per `(fixture, tool, view, variant)`: `calls` (measured calls only; warm-ups are
   discarded), `stats` (`p50`, `p95`, `p99`, `min`, `max` in milliseconds), `samplesMs` (the raw measured
   `durationMs` samples in call order), `flags` (`truncated`, `degraded`, `budgetExceeded`: true when **any**
-  measured call in the row returned that condition) and `flagCounts` (how many of the `calls` did).
+  measured call in the row returned that condition), `flagCounts` (how many of the `calls` did),
+  `runnerClass` (the class stamped from `meta.runner`) and `referenceMs` (#417: the row's in-job timer
+  reference sample, measured immediately before and after the row; the gate uses it to scale
+  positive-tolerance allowances explicitly when the runner is loaded).
 - `blocking[]` — historically the same row shape for intentionally blocking tools; always empty in 3.0.0 and onward because none is registered.
 - `slowDisk` — the self-check result (or `null` when `injected-slow-disk` was not selected): `ok`, `reason`,
   `delayMs`, `hits`, `minHitsPerProbe`, `measuredDelayMs`, `nominalDelayMs`, `requiredMeasuredDelayMs`,
@@ -455,7 +466,7 @@ object, so every number, flag count, self-check value and N/A reason in it match
 <!-- r417-historical:begin: #349 direct-tool measurements, superseded by the 84-row facade baseline above -->
 ### Sync fast path measurements #349 (historical direct-tool measurements)
 
-> **Historical only.** The before/after numbers in this subsection were measured on the removed 2.x direct tools. They are retained as optimization history and are not live tool names or the current baseline; see the 84-row #406/R446 facade recapture above.
+> **Historical only.** The before/after numbers in this subsection were measured on the removed 2.x direct tools. They are retained as optimization history and are not live tool names or the current baseline; see the #417 runner-class facade captures above.
 
 The measured before/after table is in [performance report #349](../operations/perf-349.md). Before numbers
 were the full six-fixture matrix at harness defaults (`--reps 15 --warmup 2`, base `d91b72a`); after numbers
@@ -474,32 +485,71 @@ budget tests live in `tests/sync-cache.test.mjs`, `tests/sync-read-path.test.mjs
 ### Committed baseline format
 
 `--baseline <path>` (or the pure `toBaseline(report)` / `serializeBaseline(report)`) emits the stable
-committed format the #348 gate consumes: schema `dsh-tower.bench-tools.baseline`, version `1`, with keys
-`schema`, `version`, `provenance` (`harnessVersion`, `fixtureVersion`, `sourceCommit`, `sourceDirty`),
-`measurement` (`repetitions`, `warmup`, `slowDiskDelayMs`, `quantileMethod`, `timingEnvelope`, `sample`,
-`fixtures`), `fixtures`, `rows`, `blocking`, `slowDisk`, `coverage`. The baseline contains the comparable
-measurement data only: volatile `generatedAt` timestamps and `environment` (`node`/`platform`/`arch`) stay in
-the full report's metadata and never enter the baseline; `parseBaseline(text)` validates schema, version and
-row shape and rejects volatile timestamp injection. The committed baseline is
-[`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), generated with the harness as the
-measurement oracle: the original rows came from a **shared Windows host** (not a quiet lab) and the
-six `repo.cleanup` rows were later recaptured from the Linux CI report. #406/R446 recaptured it for the
-3.0 facade with the harness defaults `--reps 15 --warmup 2` on clean commit
-`15a23d2fbb27fae64b3738b53c64aa0e3383eada` (`sourceDirty:false`): 14 real `tower_script` call-SLO rows
-per fixture across the six fixtures, **84 rows total**, including the new measured `repo.cleanup` row.
-Every measured row invokes the registered `tower_script` tool and awaits a generated `tower.*` method;
-removed 2.x tool names are not live rows. The seven read concerns (status, roster, diff, preflight,
-findings, doctor, cleanup) keep their concern labels. `tower_mode` and optional `tower_reload` are the
-two explicit N/A tools. After the six `repo.cleanup` rows were recaptured from the Linux CI perf report, the baseline's worst row is
-`many-worktree/tower_script[cleanup]` at p99 **276 ms**; the slow-disk self-check passed with
-hits 33, nominal 330 ms and measured in-shim delay **483 ms**; all sample values and flags are in
-[`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), and `npm run perf:gate` round-trips it.
-The previous M323 recapture (78 rows from clean `c3ef7d5361d04b6f973e707da57301df5e8c49ca` at the same
-flags, worst p99 389 ms) is history only; earlier #349 numbers (90 rows from `dad096a` at
-`--reps 5 --warmup 1`, worst 252 ms) and the 72-row `8d5eed3` baseline remain history recorded in the
-#349 performance report. They are not the live baseline. Regenerate a changed baseline row only deliberately,
-with documented flags on the host that runs the gate (or a comparable shared host), in the same change
-that updates the documented measurement configuration.
+committed format the #348/#417 gate consumes: schema `dsh-tower.bench-tools.baseline`, version `2`, with
+keys `schema`, `version`, `provenance` (`harnessVersion`, `fixtureVersion`, `sourceCommit`, `sourceDirty`,
+`runnerClass`, `runner`), `measurement` (`repetitions`, `warmup`, `slowDiskDelayMs`, `quantileMethod`,
+`timingEnvelope`, `sample`, `fixtures`, `reference`), `fixtures`, `rows`, `blocking`, `slowDisk`,
+`coverage`, plus an optional `additionalCaptures` array for other runner classes. Each capture is one
+coherent measurement environment: `provenance.runner` records provider, runner label, normalised image
+family/version, OS family, architecture, Node major and CPU/load context when recorded; every row carries
+`runnerClass` equal to that provenance, and fresh harness rows also carry their measured `referenceMs`.
+Volatile `generatedAt` timestamps and the raw report `environment` stay in the full report's metadata;
+`parseBaseline(text)` validates schema, version, row shape, runner provenance and every row/capture class,
+and explicitly rejects volatile timestamp injection, missing runner provenance and any row whose
+`runnerClass` differs from its capture (`mixed-host baseline rows cannot be silently committed`).
+A capture that mixes rows from two hosts cannot be produced by `toBaseline` or accepted by `parseBaseline`;
+different classes are stored only as separate explicit captures (`captureFromBaseline` preserves the
+complete capture including its `measurement`, and `withAdditionalCaptures` refuses a duplicate class).
+Every capture, primary or additional, carries and is validated for its own complete `measurement`
+block: positive-integer `repetitions`, non-negative-integer `warmup`, finite non-negative
+`slowDiskDelayMs`, non-empty `quantileMethod`/`timingEnvelope`/`sample`, a non-empty duplicate-free
+`fixtures` list and a required `reference` key that is either `null` or a valid measured reference
+record. `parseBaseline` throws structured `baseline additionalCaptures[i] ...` errors for a missing
+or malformed extra-capture measurement; it never falls back to the primary capture's block. The gate
+validates an incoming report's parameters and fixture set against the **matched** capture's
+`measurement` (for example the Windows report against the Windows 15/2/10 block, the Linux report
+against the Linux block).
+
+A committed baseline is captured on the runner class that runs the gate, never by splicing rows from a
+development machine. The committed baseline is [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json),
+generated with the harness as the measurement oracle at the harness defaults `--reps 15 --warmup 2`:
+14 real `tower_script` call-SLO rows per fixture across the six fixtures, **84 rows per runner class**,
+including the measured `repo.cleanup` read concern. Every measured row invokes the registered
+`tower_script` tool and awaits a generated `tower.*` method; removed 2.x tool names are not live rows. The
+seven read concerns (status, roster, diff, preflight, findings, doctor, cleanup) keep their concern
+labels; `tower_mode` and optional `tower_reload` are the two explicit N/A tools. #417 recaptured it as
+two coherent captures (168 row measurements in total):
+
+- **Primary Linux CI capture** (`provenance.sourceCommit` `7e321da12787474b661bfe645cb2c3aab4c04579`,
+  `sourceDirty:false`, class `github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24`): the complete
+  84-row report emitted by the `perf` job on the GitHub-hosted `ubuntu-latest` image (runner image
+  `ubuntu-26.04`, version `20261214.36.1`, Node v24.9.0, linux/x64; CI logs recorded no CPU model or
+  POSIX load average, so those context fields are honestly `null`). Worst row is
+  `many-worktree/tower_script[cleanup]` at p99 **276 ms**, so default `perf.ciCoarseCeilingMs` 30,000 ms
+  is about **108×** that worst row. The slow-disk self-check passed with hits 33, nominal 330 ms and
+  measured in-shim delay **334 ms**. This capture predates per-row reference samples, so its
+  `measurement.reference` is `null`; the gate conservatively uses the timer workload's nominal healthy
+  10 ms delay as its reference fallback.
+- **Additional local Windows capture** (`additionalCaptures[0]`, class
+  `local:local:windows-10:windows-x64:node24`, clean source commit recorded in its own provenance):
+  another complete coherent 84-row capture from the real harness on a Windows host, with OS/label/image
+  (`windows-10` / `10.0.26200`), Node v24.22.3, CPU model/count/memory recorded, load honestly `null`
+  (Windows exposes no POSIX load average), its own complete measured `measurement` block
+  (`--reps 15 --warmup 2 --slow-disk-ms 10`; run only through the real harness, never hand-filled) and
+  per-row `referenceMs` plus the measured `measurement.reference` (`node-timer-median`, the real
+  observed median and the 84 per-row reference values) from the in-job timer workload. Its slowest
+  clean capture row is the Windows `many-worktree` cleanup row (well under the same 30,000 ms
+  ceiling); it is an explicit separate class, never compared with the Linux capture or spliced into
+  it. All sample values, flags, artifacts, measurement and provenance are in
+  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), and `npm run perf:gate` round-trips it.
+
+The previous mixed-host baseline (84 rows from clean Windows `15a23d2` with six Linux cleanup rows
+recaptured separately), the M323 recapture (78 rows from clean `c3ef7d5361d04b6f973e707da57301df5e8c49ca` at the same
+flags, worst p99 389 ms), earlier #349 numbers (90 rows from `dad096a` at `--reps 5 --warmup 1`, worst
+252 ms) and the 72-row `8d5eed3` baseline are history only; they are not the live baseline. Regenerate a
+changed baseline capture deliberately on the CI runner class that runs the gate, with the documented
+flags and the same runner label/image, in the same change that updates the documented measurement
+configuration; never copy individual rows from another host.
 
 ## Dual performance gate (#348)
 
@@ -521,24 +571,40 @@ synchronous-only and this section describes its sync measurements.
   Shared runners never assert these targets as hard targets.
 - **The CI dual gate** describes when a shared runner fails: the coarse absolute ceiling
   `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about **108×** the 276 ms worst
-  row of the committed 84-row facade baseline from clean `15a23d2`, with its six `repo.cleanup` rows recaptured on the Linux CI runner and the other rows on a shared Windows host) plus
-  the baseline regression rule driven by `perf.baselineRegressionTolerancePct` (natural `0..1000`,
-  default `200` %). For a positive tolerance a row regresses only on a **sustained** slowdown: its
-  measured p99 **and** its measured median p50 must each exceed the allowance computed from the
-  matching baseline statistic, `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`, so
-  the fixed **50 ms absolute noise floor** still guards sub-noise baselines (`allowed p99 = baseline
-  p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`). At the default 200% a 4 ms row allows 54 ms
-  (4 ms → 18 ms passes; 4 ms → 54 ms is the exact boundary and passes; 4 ms → 55 ms breaches), while
-  a 400 ms row still allows 1200 ms. The floor is a noise guard for single-digit-millisecond
-  shared-runner scheduling hiccups, never a licence to drift: a genuine jump beyond the floor still
-  breaches. The median bound exists because p99 from five samples is the row maximum: one scheduling
-  hiccup in a shared-runner row (measured in CI as `[5, 5, 362, 5, 5]` against a 28 ms baseline)
-  would otherwise fail as a 13× regression. Such a row passes and is reported by name as an ignored
-  `[tail-spike]` note, so the gate never hides what it skipped; a slowdown that also moves the median
-  still fails. Tolerance `0` keeps strict any-increase semantics on p99 and does not use the floor; a
-  zero baseline with any positive measurement is an unbounded regression. The gate never reads
-  `perf.syncP99TargetMs` and does **not** enforce the 300 ms Phase-1 target or the 1000 ms sync
-  target: it checks only the coarse ceiling and the baseline regression rule.
+  row of the committed primary Linux CI capture: 84 coherent rows on
+  `github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24` from clean `7e321da`, `--reps 15 --warmup 2`)
+  plus the baseline regression rule driven by `perf.baselineRegressionTolerancePct` (natural `0..1000`,
+  default `200` %), compared **only with the baseline capture of the same runner class**. A report
+  from any other class is an explicit cross-class error; wall-clock timings from another OS, runner
+  label/image or unsupported host are never silently compared. For a positive tolerance a row regresses
+  only on a **sustained** slowdown: its measured p99 **and** its measured median p50 must each exceed
+  the allowance computed from the matching baseline statistic,
+  `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`, so the fixed **50 ms absolute
+  noise floor** still guards sub-noise baselines (`allowed p99 = baseline p99 + max(baseline p99 ×
+  tolerancePct / 100, 50 ms)`). At the default 200% a 4 ms row allows 54 ms (4 ms → 18 ms passes;
+  4 ms → 54 ms is the exact boundary and passes; 4 ms → 55 ms breaches), while a 400 ms row still
+  allows 1200 ms. The floor is a noise guard for single-digit-millisecond shared-runner scheduling
+  hiccups, never a licence to drift: a genuine jump beyond the floor still breaches. The median bound
+  exists because p99 from five samples is the row maximum: one scheduling hiccup in a shared-runner
+  row (measured in CI as `[5, 5, 362, 5, 5]` against a 28 ms baseline) would otherwise fail as a 13×
+  regression. Such a row passes and is reported by name as an ignored `[tail-spike]` note, so the gate
+  never hides what it skipped; a slowdown that also moves the median still fails.
+  **In-job reference sample (#417):** the harness measures a tiny code-independent 10 ms timer
+  workload immediately before and after every measured row (`referenceMs`; the report also records the
+  `calibration` summary). For a positive tolerance, when that measured reference is at least the
+  documented 1.25× load threshold above the baseline reference for the same runner class, the gate
+  scales the baseline p99 and p50 by the measured ratio (capped at 8×) before applying the relative
+  tolerance and 50 ms floor. This is not a silent tolerance increase: every affected row is listed in
+  the JSON `loadAdjustments` array and as a `[runner-load]` note with the measured/baseline reference
+  and effective baselines, and any breach text carries the factor. The absolute ceiling is never
+  scaled, and a code regression does not slow the reference workload, so a sustained regression still
+  fails at normal load. Baseline rows captured before per-row references existed (the primary Linux CI
+  capture) fall back to the workload's nominal healthy 10 ms delay; a legacy synthetic baseline with
+  no real runner provenance stays fully static. Tolerance `0` keeps strict any-increase semantics on
+  p99, does not use the floor and does not apply load scaling; a zero baseline with any positive
+  measurement is an unbounded regression. The gate never reads `perf.syncP99TargetMs` and does
+  **not** enforce the 300 ms Phase-1 target or the 1000 ms sync target: it checks only the coarse
+  ceiling and the baseline regression rule on the matching runner class.
 - **Async admission** stays ADR 0013's separate gate: synchronous p95 > 120 s, more than 5% of calls
   approaching their declared deadline, or git-mutex wait > 60 s in more than 10% of merges, after a
   dossier and an independent `fully-optimized` verdict. Those numbers are not `perf` knobs and no
@@ -570,7 +636,8 @@ node scripts/perf-gate.mjs --report perf-report.json --json
 | Flag | Meaning |
 |---|---|
 | `--report <path>` | Full report JSON. Default: `<state dir>/perf-latest.json`, the per-repository Tower state path `<git-common-dir>/dsh-tower/perf-latest.json`. |
-| `--baseline <path>` | Baseline in the #347 baseline format. Default: `scripts/perf-baseline.json`. |
+| `--reports <paths>` | Determinism mode (#417, wired in R467): two or more independently measured real report files, given by repeating `--reports <path>` or comma-separated. Each file is evaluated by the same production gate, matched same-class baseline, thresholds and waivers. The command prints/returns a `stable-pass`, `stable-fail` or `flipped` summary with per-run verdicts, errors, breaches and `determinism.flips`, and exits `0` only when every independent run passes, `1` on a stable failure or a verdict flip, `2` for usage errors (fewer than two paths, duplicate paths, or combined with `--report`/`--record-latest`). It never runs the benchmark itself and cannot be combined with `--record-latest`. |
+| `--baseline <path>` | Baseline in the #347/#417 baseline v2 format (runner-class captures). Default: `scripts/perf-baseline.json`. |
 | `--waiver <id>` | Reference one waiver record by id; repeatable or comma-separated (`--waiver W-1,W-2`). Without it no waiver suppresses anything. |
 | `--waivers <path>` | Waiver records file. Default: `scripts/perf-waivers.json`. |
 | `--record-latest` | After the report parses as a JSON object with the expected report schema and version, copy it verbatim to `<state dir>/perf-latest.json` (creates the state directory if needed). A breaching run is recorded too so the doctor row can warn; a report with malformed rows or missing/unusable provenance is copied too, but the doctor row reports it as an honest `warn` and never a pass. Never rewrites the input report. |
@@ -604,20 +671,35 @@ back to defaults. The gate never runs the benchmark itself.
   while its median stays inside is reported as an ignored `[tail-spike]` note (passing), because p99
   from five samples is the row maximum and a lone shared-runner hiccup is noise rather than drift.
   `perf.baselineRegressionTolerancePct: 0` preserves strict semantics: any increase over the baseline
-  p99 fails, the noise floor is inactive, and no median bound applies. A zero baseline p99 with any
-  positive measured p99 is an unbounded regression. Both the committed baseline and the gate are
-  measured/run on shared Windows hosts; the #347 harness remains the measurement oracle.
+  p99 fails, the noise floor is inactive, no median bound applies, and no load factor is applied. A
+  zero baseline p99 with any positive measured p99 is an unbounded regression. For a positive
+  tolerance, a measured in-job reference at least 1.25× the same-class baseline reference scales the
+  baseline p99 and p50 explicitly and reports `[runner-load]`/`loadAdjustments`; the absolute ceiling
+  is never scaled. The #347 harness remains the measurement oracle.
+- **Runner-class provenance:** the report's `meta.runner` (or row tags) names one runner class; the
+  baseline capture with that exact class is the only one compared. A report with no runner-class
+  provenance, a report whose rows mix classes or disagree with `meta.runner`, a report class absent
+  from the baseline captures, or a baseline row/capture with missing or mismatched `runnerClass` is an
+  explicit error. A cross-class error produces no breach comparison against foreign timings; the gate
+  prints a `perf gate: provenance — ...` line naming both sides (label, image, Node, CPU/load context
+  where recorded) and says `no cross-class comparison applied`. A same-class run prints
+  `same-class comparison`.
 - **Independent classes:** both classes are evaluated for every row, so one row can carry both
   breaches. Only `rows` (the call-SLO rows) are compared; `blocking` is empty and stays outside the
   call SLO by contract.
 - **Explicit errors, never silent passes:** the report must be schema
   `dsh-tower.bench-tools.report` v1 with a non-empty `rows` array and numeric `stats.p99` per row;
-  the baseline must parse as `dsh-tower.bench-tools.baseline` v1. Duplicate rows, a report row absent
-  from the baseline, a baseline row absent from the report, and a report whose measurement
-  parameters (`repetitions`, `warmup`, `slowDiskDelayMs`, fixture set) differ from the baseline
-  measurement are all errors. A passing summary is one `perf gate: PASS` line with the row count,
-  thresholds (ceiling, relative tolerance and, for a positive tolerance, the baseline noise floor),
-  waived count, ignored tail-spike count and slowest measured p99.
+  the baseline must parse as `dsh-tower.bench-tools.baseline` v2 with runner provenance and one
+  coherent runner class per capture. Duplicate rows, a report row absent from the same-class
+  baseline, a baseline row absent from the report, a report whose measurement parameters
+  (`repetitions`, `warmup`, `slowDiskDelayMs`, fixture set) differ from the **matched capture's**
+  measurement, a missing or malformed measurement on any primary/additional capture, mixed-host rows,
+  missing runner provenance and cross-class reports are all errors. A passing
+  summary is one `perf gate: PASS` line with the row count, same runner class, thresholds (ceiling,
+  relative tolerance and, for a positive tolerance, the baseline noise floor), explicit load-scaled
+  row count when any, waived count, ignored tail-spike count and slowest measured p99; it is followed
+  by the provenance line. `--json` exposes the same facts plus `reportRunner`, `baselineRunner`,
+  `baselineRunnerClasses`, `loadAdjustments` and `sameRunnerClass`.
 
 ### Waiver records
 
@@ -688,7 +770,12 @@ a pass there).
 
 [`.github/workflows/test.yml`](../../.github/workflows/test.yml) has a separate `perf` job (context
 `perf`, `ubuntu-latest`, Node 24.9, `timeout-minutes: 45`, `cache: npm`). It is not one of the four
-required canonical contexts and runs outside `npm run check` and `npm test`. On every push, pull
+required canonical contexts and runs outside `npm run check` and `npm test`. Since #417 the job
+declares its runner class with job-level `DSH_PERF_RUNNER_LABEL: ubuntu-latest`; the harness combines
+that label with the GitHub-hosted image (`ImageOS`/`ImageVersion`), OS, architecture and Node major,
+so the report class matches the committed primary capture
+(`github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24`) instead of silently comparing against a
+foreign host. On every push, pull
 request and scheduled/manual run it installs dependencies with `npm ci`, runs the bounded benchmark
 (`node scripts/bench-tools.mjs --reps 15 --warmup 2 --json "$RUNNER_TEMP/perf-report.json" ...`) and then
 the gate (`node scripts/perf-gate.mjs --report "$RUNNER_TEMP/perf-report.json" --record-latest`). Waiver ids reach the
@@ -701,9 +788,10 @@ runs stay on the bounded sample that matches the committed baseline. Reports are
 artifact with 7-day retention. The shared-runner job enforces only the coarse ceiling plus baseline
 regression tolerance; it never mentions or asserts `perf.syncP99TargetMs`. The nightly failure
 reporter also watches `perf`. `scripts/check-workflow.mjs` and `tests/workflow-contract.test.mjs`
-pin the job's existence, step order, measurement flags, opt-in waiver variable and the absence of
-the benchmark/gate from `npm run check` and canonical legs; `evaluatePackageWire` rejects adding the
-heavy benchmark or gate to `check`/`test`.
+pin the job's existence, step order, measurement flags, opt-in waiver variable, recorded runner
+class (`runs-on: ubuntu-latest` plus `DSH_PERF_RUNNER_LABEL: ubuntu-latest`), no hard-coded gate
+tolerance override, and the absence of the benchmark/gate from `npm run check` and canonical legs;
+`evaluatePackageWire` rejects adding the heavy benchmark or gate to `check`/`test`.
 
 ### Deterministic tests
 
@@ -712,9 +800,22 @@ generated-reference coverage; `tests/perf-gate.test.mjs` drives the pure gate wi
 baselines and waivers and an explicit `today` (absolute, relative, both classes, boundaries,
 waiver scope/match, unreferenced/unknown/expired/malformed/blanket records, missing or mismatched
 rows, parameter drift, malformed inputs) plus CLI round-trips against the committed baseline;
-`tests/doctor-perf.test.mjs` covers missing, malformed, oversized, passing and breaching runs, the
-bounded output and advisory-only behaviour; `tests/workflow-contract.test.mjs` covers the CI job.
-None asserts a wall-clock latency.
+`tests/perf-runner-class.test.mjs` (#417) pins portable runner-class derivation on Linux/Windows/macOS
+inputs, per-row baseline provenance and mixed-host rejection (including a real temporary Git CLI
+round-trip), same-class-only comparison, injected sustained regressions failing on every host class,
+explicit reference-load scaling without hiding large regressions or scaling the ceiling, per-capture
+measurement preservation/validation and matched-class parameter checks, and the committed capture
+coherence. Its R467 production-integration test writes real report JSON files in a temporary Git
+repository and spawns the production `scripts/perf-gate.mjs --reports ...` CLI: one passing and one
+failing report produces a detected PASS/FAIL flip with nonzero exit and published
+`stable/flipped/verdicts/runs` output, two passing reports give `stable-pass` (exit 0), two failing
+reports give `stable-fail` (exit 1, not a flip), and usage errors exit 2. The pure
+`checkVerdictDeterminism` calibration-workload cases remain supplementary unit coverage;
+`tests/perf-runner-class.test.mjs` and `tests/bench-tools.test.mjs` use fake timers/injected contexts
+only and do not assert wall-clock latency. `tests/doctor-perf.test.mjs` covers missing, malformed, oversized, passing and breaching runs,
+the bounded output, runner-class provenance display and advisory-only behaviour;
+`tests/workflow-contract.test.mjs` covers the CI job, including tamper tests for removing or changing
+the perf job's runner class. None asserts a wall-clock latency.
 
 ## Review findings in fixtures
 

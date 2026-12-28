@@ -127,7 +127,7 @@ Doctor 新增只读 `model-routing` 行：配置的池/默认/fallback/规则形
 `onReviewerError: "needs-human"`。任何审查者错误、超时、畸形输出、非独立身份、无法验证的 preset 或含糊
 路由都失败关闭为 needs-human；审查者只能返回 `pass` 或 `needs-human`，通过结果绑定到计划修订号**与申明
 摘要**（同修订旧式漂移会丢弃结论）。`reviewerPreset` 只接受经已安装 Host registry 名册与组合清单验证的内置
-只读 `tower-reviewer` 组合（Host 0.3.0-rc.4 不为任意 preset 发布工具/只读元数据）。`reviewerModel` 必须显式
+只读 `tower-reviewer` 组合（Host 0.4.0-rc.1 不为任意 preset 发布工具/只读元数据）。`reviewerModel` 必须显式
 命名 profile `spawn.models` 别名；空/`inherit` 不再回退到 `spawn.defaults.reviewer`，配置的 provider/model
 与真实 child 解析路由都必须不同于存活控制塔/规划者路由。真实解析路由记录在审查/状态/事件上。兜底定时器在
 attach 时武装，每次触发后重新武装。needs-human/exhausted 提交后，若属主会话存活且 `userQuestions` 可用，
@@ -383,17 +383,24 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
   **受理 SLO 目标**。2.13.0 起已有可选异步工具，但 #347 基准框架只记录同步调用行，不测量异步受理延迟，因此
   doctor 行会校验该键并如实报告为 `not applicable (no async tool measured)`；没有代码拿实测行与它比较，
   它也不是异步准入开关，异步执行由 [ADR 0013](../../adr/0013-durable-jobs-and-wakeups.md) 管。
-- `perf.ciCoarseCeilingMs`（自然数，`1..600000`，默认 `30000`）：双轨 CI 门禁执行的**粗粒度绝对上限**。已提交基线为
-  [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，已由 #406/R446 针对 3.0 facade 以真实框架默认参数
-  `--reps 15 --warmup 2` 在共享 Windows 主机上从干净提交 `15a23d2fbb27fae64b3738b53c64aa0e3383eada` 重新采集：
-  共 **84 条调用 SLO 行**，每个 fixture 14 条真实 `tower_script` 行（含实测只读 `repo.cleanup` 清理基线），覆盖
-  六个 fixture；六个 `repo.cleanup` 行依 Linux CI 性能报告重采后，基线最差行为 `many-worktree/tower_script[cleanup]`，
-  p99 **276 ms**。默认 30,000 ms 约为该最差行的 **108 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是 300 ms 的 Phase-1 热点目标；
-  门禁不强制执行 300 ms。此前的 M323 重采（`c3ef7d5` 的 78 行，最差 p99 389 ms）、#349 时期 90 行 `dad096a`
-  基线（最差 `injected-slow-disk/tower_script operational read[doctor]` 252 ms，测的是已移除的直接工具）与 #348
-  时期 72 行 `8d5eed3` 基线（11,150 ms）仅属历史，保留在[#349 性能报告](../../operations/perf-349.md)。
-- `perf.baselineRegressionTolerancePct`（自然数，`0..1000`，默认 `200`）：相对已提交基线的**相对回归容差**。容差为正
-  时，只有**持续性**变慢才算基线回归：实测 p99 **与**实测中位数 p50 都必须超过按对应基线统计量算出的余量，
+- `perf.ciCoarseCeilingMs`（自然数，`1..600000`，默认 `30000`）：双轨 CI 门禁在报告自身 runner class 上执行的
+  **粗粒度绝对上限**。已提交基线 [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json) 是基线 v2（#417）：
+  每次采集对应一个一致的测量环境，每一行带 `runnerClass` 标签，混合主机的行不能提交。主采集是真实框架默认参数
+  `--reps 15 --warmup 2` 在 GitHub 托管 `ubuntu-latest` 上测得的完整 **84 条调用 SLO 行**
+  （`github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24`，runner image `ubuntu-26.04` 版本 `20261214.36.1`，
+  linux/x64，Node v24.9.0，干净源码 `7e321da12787474b661bfe645cb2c3aab4c04579`）：每个 fixture 14 条真实
+  `tower_script` 行（含实测只读 `repo.cleanup` 清理行），覆盖六个 fixture；最差行为
+  `many-worktree/tower_script[cleanup]`，p99 **276 ms**，默认 30,000 ms 约为该最差行的 **108 倍**。另有一份独立的完整
+  本地 Windows 采集（`local:local:windows-10:windows-x64:node24`，其自身出处记录干净源码提交、CPU/load 上下文与逐行
+  参考样本）保存在 `additionalCaptures` 中，作为自己的类别，绝不与 Linux 行比较或被拼接进去；跨类报告是显式门禁错误。
+  它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是 300 ms 的 Phase-1 热点目标；门禁不强制执行
+  300 ms，也绝不按 runner 负载缩放该绝对上限。此前的混合主机 84 行基线（Windows `15a23d2` 加单独重采的 Linux cleanup
+  行）、M323 重采（`c3ef7d5` 的 78 行，最差 p99 389 ms）、#349 时期 90 行 `dad096a` 基线（最差
+  `injected-slow-disk/tower_script operational read[doctor]` 252 ms，测的是已移除的直接工具）与 #348 时期 72 行
+  `8d5eed3` 基线（11,150 ms）仅属历史，保留在[#349 性能报告](../../operations/perf-349.md)。
+- `perf.baselineRegressionTolerancePct`（自然数，`0..1000`，默认 `200`）：相对**同一 runner class** 已提交基线的
+  **相对回归容差**。容差为正时，只有**持续性**变慢才算基线回归：实测 p99 **与**实测中位数 p50 都必须超过按对应基线
+  统计量算出的余量，
 
   `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`
 
@@ -402,10 +409,15 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
   精确百分比边界不会因为浮点舍入变成违规。中位数约束来自 lead 发现的 F199：五个实测样本的 p99 就是该行最大值，
   首次 `perf` CI 运行因此把采样 `[5, 5, 362, 5, 5]` 与 `[7, 7, 8, 229, 7]` 的两行对 28 ms 与 46 ms 基线判成
   1192.86% 与 397.83% 的回归，而其余每一行都比 Windows 基线快三到四倍。这类行现在会通过，并被具名写进被忽略的
-  `[tail-spike]` 提示，门禁绝不隐藏自己跳过的内容。`0` 保持严格语义：p99 任何增长都失败，噪声底不生效，也不应用
-  中位数约束。基线 p99 为 0 且实测 p99 为正数仍是无界回归。默认相对余量允许最多三倍：五个样本的 p99 抖动在共享
-  runner 噪声下可能翻倍（#312 的教训），这段余量避免门禁变成负载抖动，同时真正的漂移仍会失败。噪声底是 #349 返工
-  （lead 发现 F197）在独立干净 tip 运行测得 18 ms 对 4 ms 基线之后加入的；两道防护都不会放宽大基线的相对余量。
+  `[tail-spike]` 提示，门禁绝不隐藏自己跳过的内容。**作业内参考样本（#417）：** 框架在每行前后都会测量与代码无关的
+  10 ms 计时器 workload（`referenceMs`；早于它的基线采集回退到名义健康 10 ms）。容差为正时，若实测参考值至少为同一
+  class 基线参考值的 1.25 倍，门禁先按实测比值缩放基线 p99/p50（上限 8 倍）再应用相对余量与噪声底。这绝不是静默行为：
+  每个受影响行都进入 JSON `loadAdjustments` 并打印为 `[runner-load]` 提示，列出两个参考值与生效基线，违规文本也带系数。
+  代码回归不会拖慢计时器参考，因此正常负载下的持续性回归仍会失败；绝对上限绝不缩放。`0` 保持严格语义：p99 任何增长
+  都失败，噪声底不生效，也不应用中位数约束与负载缩放。基线 p99 为 0 且实测 p99 为正数仍是无界回归。默认相对余量允许
+  最多三倍：五个样本的 p99 抖动在共享 runner 噪声下可能翻倍（#312 的教训），这段余量避免门禁变成负载抖动，同时真正
+  的漂移仍会失败。噪声底是 #349 返工（lead 发现 F197）在独立干净 tip 运行测得 18 ms 对 4 ms 基线之后加入的；两道
+  防护都不会放宽大基线的相对余量。
 
 ### 三套阈值彼此独立
 
@@ -413,29 +425,37 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
    受理 p99 ≤ 200 ms，加上按任务种类的 job SLO。2.13.0 起已有可选异步工具（#259、#260、#262），但 #347
    基准框架只记录同步行的实测 p99，不测量异步受理延迟；提示性 doctor 行据此只比较同步目标，并将异步目标报告为
    不适用。CI 门禁绝不在共享 runner 上把实测行与这些目标比较；同步路径的准入由 ADR 0013 的独立阈值决定。
-2. **CI 双轨门禁** 描述共享 runner 何时让构建失败：粗粒度绝对上限（`perf.ciCoarseCeilingMs`）加上相对已提交
-   基线的比较（`perf.baselineRegressionTolerancePct`，正容差时附带上述 50 ms 噪声底与中位数约束）。已提交基线是在共享 Windows
-   主机上从干净提交 `15a23d2`（#406/R446 重采 84 行，含 `repo.cleanup`）以框架默认 `--reps 15 --warmup 2` 测得，而不是在安静实验室里测得；#347 框架是测量的预言机。精确 SLO
-   跟踪属于基准报告以及噪声受控或定时的精度基准，绝不属于单次嘈杂共享 runner 的 p99。`perf:gate` 只检查粗粒度
-   上限与基线回归规则，**不**强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标。
+2. **CI 双轨门禁** 描述共享 runner 何时让构建失败：粗粒度绝对上限（`perf.ciCoarseCeilingMs`）加上相对**同一 runner
+   class** 已提交采集的比较（`perf.baselineRegressionTolerancePct`，正容差时附带上述 50 ms 噪声底、中位数约束与显式
+   作业内参考负载缩放）。主采集是在 `github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24` 上从干净 `7e321da` 以
+   框架默认 `--reps 15 --warmup 2` 测得的 84 行 Linux CI 采集；独立的本地 Windows 采集是另一个显式类别，绝不拼接行；
+   两者都是维护的 artifact，而不是安静实验室测量；#347 框架是测量的预言机。精确 SLO 跟踪属于基准报告以及噪声受控或
+   定时的精度基准，绝不属于单次嘈杂共享 runner 的 p99。`perf:gate` 只在匹配的 class 上检查粗粒度上限与基线回归规则，
+   **不**强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标。
 3. **异步准入** 仍由 ADR 0013 的门禁管理，本任务不改动：同步 p95 > 120 秒，或超过 5% 的调用接近其声明截止时间，
    或超过 10% 的合并中 git 互斥锁等待 > 60 秒；并且只在优化档案、残余下界论证与独立 `fully-optimized` 裁定之后。
    这些数字是该门禁的策略阈值，不是 `perf` 键；满足 `perf` SLO 也绝不会让工具获得异步准入。
 
 ### 双轨门禁、基线与豁免
 
-`node scripts/perf-gate.mjs --report <report.json>` 将完整框架报告与已提交基线 `scripts/perf-baseline.json`
-（schema `dsh-tower.bench-tools.baseline` v1，由
-`node scripts/bench-tools.mjs --reps 15 --warmup 2 --baseline scripts/perf-baseline.json` 生成）比较。
-它从 schema 默认值与仓库层 `<git-common-dir>/dsh-tower/config.json`（存在时）叠加解析 `perf` 小节
-（`resolveTowerConfig`），与 Tower 解析其他仓库级调优的方式一致；没有仓库配置文件时采用 schema 默认值，无效的仓库层
-（包括显式写为 `null` 的阈值）是显式错误，绝不静默回退默认值。通过时退出码为 `0`，失败或输入无效时为 `1`，并打印简洁的 `perf gate:`
-行；`--json` 输出机器可读结果。实测 p99 > `perf.ciCoarseCeilingMs` 时该行触发**绝对上限**违规；实测 p99 与中位数
-都超过上面定义的允许值（正容差时须同时超过相对余量 `perf.baselineRegressionTolerancePct` 与 50 ms 噪声底；容差为 `0`
-时 p99 任何增长都违规且不应用中位数约束）时触发**基线回归**违规；只有 p99 越界而中位数仍在余量内的行会通过并记一条
-被忽略的 `[tail-spike]` 提示。失败信息会给出工具、视图（如有）、
-fixture、variant、实测与基线 p99、容差、计算出的回归百分比、生效的噪声底、允许的 p99 以及同样四个中位数字段。两类违规独立判定，同一行可以同时触发两类。报告、基线或豁免文件缺失/格式错误、
-行集合不匹配、schema 或版本不符、重复或缺少行，以及与基线不同的测量配置，都是显式错误，绝不会静默通过。
+`node scripts/perf-gate.mjs --report <report.json>` 将完整框架报告与 `scripts/perf-baseline.json` 中**同一 runner
+class** 的基线采集比较（schema `dsh-tower.bench-tools.baseline` v2，由 `node scripts/bench-tools.mjs --reps 15 --warmup 2
+--baseline scripts/perf-baseline.json` 在该 class 上生成；其它 class 显式保存在 `additionalCaptures`）。它从 schema 默认值
+与仓库层 `<git-common-dir>/dsh-tower/config.json`（存在时）叠加解析 `perf` 小节（`resolveTowerConfig`），与 Tower 解析
+其他仓库级调优的方式一致；没有仓库配置文件时采用 schema 默认值，无效的仓库层（包括显式写为 `null` 的阈值）是显式错误，
+绝不静默回退默认值。通过时退出码为 `0`，失败或输入无效时为 `1`，并打印简洁的 `perf gate:` 行，其中 provenance 行
+命名双方的 runner class、label、image 以及记录到的 CPU/load 上下文；`--json` 输出机器可读结果，包含 `reportRunner`、
+`baselineRunner`、`baselineRunnerClasses`、`loadAdjustments` 与 `sameRunnerClass`。实测 p99 > `perf.ciCoarseCeilingMs` 时
+该行触发**绝对上限**违规；实测 p99 与中位数都超过上面定义的允许值（正容差时须同时超过相对余量
+`perf.baselineRegressionTolerancePct`、50 ms 噪声底与显式 runner 负载缩放；容差为 `0` 时 p99 任何增长都违规且不应用中位数
+约束）时触发**基线回归**违规；只有 p99 越界而中位数仍在余量内的行会通过并记一条被忽略的 `[tail-spike]` 提示。失败信息会
+给出工具、视图（如有）、fixture、variant、实测与基线 p99、容差、计算出的回归百分比、生效的噪声底、允许的 p99，以及
+缩放时的参考值/系数/生效基线。两类违规独立判定，同一行可以同时触发两类。报告、基线或豁免文件缺失/格式错误、行集合
+不匹配、schema 或版本不符、重复或缺少行、缺少 runner 出处、混合主机的行、跨类报告（没有与报告 runner class 匹配的
+基线采集），以及与基线不同的测量配置，都是显式错误，绝不会静默通过或进行外来主机比较。每个主采集或附加采集都必须带有
+其自己的有效完整 `measurement` 块（R467）；报告参数与匹配的采集比较。`node scripts/perf-gate.mjs --reports <run1>,<run2>,...`
+（重复 `--reports` 或逗号分隔）通过同一个生产门禁评估来自独立实测的真实报告文件，并发布
+`stable-pass`/`stable-fail`/`flipped` 确定性摘要；判定翻转是非零失败。
 
 违规默认失败，除非调用方用 `--waiver <id>`（可重复或用逗号分隔）**显式引用** `scripts/perf-waivers.json`（或
 `--waivers <path>` 指定的文件）中一条具名、带日期的豁免记录。每条记录必须给出 owner、`date`（授予日期）与

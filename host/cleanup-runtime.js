@@ -39,6 +39,22 @@
 //  - clock (`now`), timers, log and the round runner are injectable; explicit
 //    `tick`/`drain` run pending work deterministically without sleeping.
 //
+// #418 foreground coordination:
+//  - host tool calls, facade calls, background job runners and the direct Tower
+//    merge/teardown entry points call `beginForeground(tower)` before they read
+//    a state revision and `endForeground(tower)` when they settle;
+//  - `beginForeground` waits for a cleanup round already running for that repo
+//    to finish (including its bounded queued rerun), so foreground work always
+//    prepares from the state that round committed;
+//  - while any foreground section is active for a repo, a timer that fires,
+//    an explicit tick/drain, or a queued rerun never starts cleanup work: the
+//    notification only sets one per-repo `deferred` flag (coalesced);
+//  - when the last foreground section ends, one deferred round is re-armed at
+//    the same fixed debounce window; nothing is lost and nothing runs twice;
+//  - this only serializes Tower's own cleanup. External state writers are not
+//    deferred, so a genuine concurrent change still loses the foreground CAS
+//    and fails closed exactly as before.
+//
 // Timers are unref'ed where the platform supports it so a pending 250 ms window
 // never keeps the Node process alive unnecessarily.
 // @ts-check
@@ -110,6 +126,8 @@ function isMainCheckoutTower(tower) {
  * @property {boolean} running
  * @property {boolean} again
  * @property {boolean} initialScheduled whether any automatic (non-passive) round was ever scheduled
+ * @property {number} foreground active foreground operations deferring this repo's cleanup
+ * @property {boolean} deferred an armed or queued round was deferred by foreground work
  * @property {Promise<any> | null} promise
  * @property {number} rounds
  * @property {any} last
@@ -231,6 +249,8 @@ export function createCleanupRuntime(ctx, options = {}) {
         running: false,
         again: false,
         initialScheduled: false,
+        foreground: 0,
+        deferred: false,
         promise: null,
         rounds: 0,
         last: null,
@@ -276,6 +296,13 @@ export function createCleanupRuntime(ctx, options = {}) {
       const id = timers.setTimeout(() => {
         repo.timer = null
         if (disposed) return
+        // #418: an interactive/background Tower operation is preparing or
+        // committing state for this repo. Do not start a competing round;
+        // coalesce this fired window into one deferred round.
+        if (repo.foreground > 0) {
+          repo.deferred = true
+          return
+        }
         void startDrain(repo).catch((error) => warn(log, 'cleanup runtime round failed', error))
       }, CLEANUP_DEBOUNCE_MS)
       repo.timer = id === undefined ? null : id
@@ -305,6 +332,14 @@ export function createCleanupRuntime(ctx, options = {}) {
       try {
         do {
           if (disposed || controller.signal.aborted) break
+          // #418: a foreground section began while a round or its queued rerun
+          // was between iterations. Never start another round beside it; keep
+          // at most one deferred flag and let endForeground re-arm the window.
+          if (repo.foreground > 0) {
+            if (repo.again) repo.deferred = true
+            repo.again = false
+            break
+          }
           repo.again = false
           repo.rounds += 1
           const tower = repo.tower
@@ -370,6 +405,21 @@ export function createCleanupRuntime(ctx, options = {}) {
     const results = []
     for (const repo of chosen) {
       if (disposed) break
+      // #418: never fire an armed window or queued rerun beside foreground
+      // work; coalesce it into deferred work and only await an already-running
+      // round so callers never observe a half-settled foreground overlap.
+      if (repo.foreground > 0) {
+        if (repo.timer !== null) {
+          clearTimer(repo)
+          repo.deferred = true
+        } else if (repo.again) {
+          repo.deferred = true
+          repo.again = false
+        }
+        if (repo.promise) await repo.promise.catch(() => null)
+        results.push(repo.last ?? null)
+        continue
+      }
       const hadTimer = repo.timer !== null
       clearTimer(repo)
       if (repo.promise) {
@@ -409,6 +459,18 @@ export function createCleanupRuntime(ctx, options = {}) {
     const results = []
     for (const repo of chosen) {
       if (disposed) break
+      if (repo.foreground > 0) {
+        if (repo.timer !== null) {
+          clearTimer(repo)
+          repo.deferred = true
+        } else if (repo.again) {
+          repo.deferred = true
+          repo.again = false
+        }
+        if (repo.promise) await repo.promise.catch(() => null)
+        results.push(repo.last ?? null)
+        continue
+      }
       if (repo.timer !== null) {
         clearTimer(repo)
         if (!repo.promise) startDrain(repo)
@@ -417,6 +479,54 @@ export function createCleanupRuntime(ctx, options = {}) {
       results.push(repo.last ?? null)
     }
     return target === undefined ? results : (results[0] ?? null)
+  }
+
+  /**
+   * #418: enter one foreground section for the repo behind `tower`. The count
+   * goes up synchronously, so no timer callback, explicit tick/drain or queued
+   * rerun can start cleanup for this repo from this point on. If a round was
+   * already running when the section began, wait for it (and its bounded queued
+   * rerun) to settle before the foreground caller reads a state revision. Never
+   * throws: coordination is advisory to a tool, never a failure source.
+   * @param {any} tower
+   * @returns {Promise<void>}
+   */
+  async function beginForeground(tower) {
+    if (!tower) return
+    let repo
+    try {
+      repo = entryFor(tower)
+      if (!repo.tower) adoptExecutionTower(repo, tower)
+    } catch (error) {
+      warn(log, 'cleanup runtime could not enter foreground mode', error)
+      return
+    }
+    repo.foreground += 1
+    while (repo.promise) {
+      try {
+        await repo.promise
+      } catch {
+        // the drain already logged its own failure; waiting is still safe
+      }
+    }
+  }
+
+  /**
+   * #418: leave one foreground section. Only the last holder re-arms deferred
+   * cleanup work, as one coalesced round at the fixed debounce window. Nothing
+   * is scheduled when nothing was deferred, and a disposed runtime stays inert.
+   * @param {any} tower
+   */
+  function endForeground(tower) {
+    if (!tower) return
+    const key = keyOf(tower)
+    const repo = repos.get(key)
+    if (!repo || repo.foreground <= 0) return
+    repo.foreground -= 1
+    if (repo.foreground > 0 || disposed) return
+    if (!repo.deferred) return
+    repo.deferred = false
+    arm(repo, repo.tower ?? tower)
   }
 
   const adapter = {
@@ -431,6 +541,9 @@ export function createCleanupRuntime(ctx, options = {}) {
         warn(log, 'cleanup runtime notification failed', error)
       }
     },
+    /** #418: foreground start/end hooks available to an app Tower instance. */
+    beginForeground,
+    endForeground,
   }
 
   /** @type {any} */
@@ -438,6 +551,8 @@ export function createCleanupRuntime(ctx, options = {}) {
     /** Fixed debounce window used for every repo (ms). */
     debounceMs: CLEANUP_DEBOUNCE_MS,
     adapter,
+    beginForeground,
+    endForeground,
     /**
      * Explicit public attach for tests/embedders that want the #408 initial
      * round semantics: the first attach for a Tower/repository arms the fixed
@@ -528,6 +643,16 @@ export function createCleanupRuntime(ctx, options = {}) {
     isAgain(target) {
       return targets(target).some((repo) => repo.again)
     },
+    /** #418: whether a foreground section currently defers cleanup for the target. */
+    isForeground(target) {
+      const rows = target === undefined ? [...repos.values()] : targets(target)
+      return rows.some((repo) => repo.foreground > 0)
+    },
+    /** #418: whether foreground work deferred a cleanup round for the target. */
+    isDeferred(target) {
+      const rows = target === undefined ? [...repos.values()] : targets(target)
+      return rows.some((repo) => repo.deferred)
+    },
     /**
      * Read-only running/again view for tests. With a Tower/key: per-repo
      * `{ key, running, again, pending, rounds, attached, disposed }`; without:
@@ -537,7 +662,7 @@ export function createCleanupRuntime(ctx, options = {}) {
     status(target) {
       if (target !== undefined && target !== null) {
         const chosen = targets(target)
-        if (chosen.length === 0) return { key: null, running: false, again: false, pending: false, scheduled: false, rounds: 0, attached: false, disposed }
+        if (chosen.length === 0) return { key: null, running: false, again: false, pending: false, scheduled: false, rounds: 0, attached: false, disposed, foreground: 0, deferred: false }
         const repo = chosen[0]
         return {
           key: repo.key,
@@ -547,6 +672,8 @@ export function createCleanupRuntime(ctx, options = {}) {
           scheduled: repo.initialScheduled,
           rounds: repo.rounds,
           attached: repo.attachedTower !== null,
+          foreground: repo.foreground,
+          deferred: repo.deferred,
           disposed,
         }
       }
@@ -558,12 +685,16 @@ export function createCleanupRuntime(ctx, options = {}) {
         scheduled: repo.initialScheduled,
         rounds: repo.rounds,
         attached: repo.attachedTower !== null,
+        foreground: repo.foreground,
+        deferred: repo.deferred,
       }))
       return {
         running: rows.some((row) => row.running),
         again: rows.some((row) => row.again),
         pending: rows.some((row) => row.pending),
         scheduled: rows.some((row) => row.scheduled),
+        foreground: rows.some((row) => row.foreground > 0),
+        deferred: rows.some((row) => row.deferred),
         disposed,
         repos: rows,
       }
@@ -593,4 +724,40 @@ export function createCleanupRuntime(ctx, options = {}) {
     },
   }
   return api
+}
+
+/**
+ * #418: run one foreground operation against `runtime` for `tower`'s repo.
+ * Enters the runtime's foreground section before `operation` reads state and
+ * leaves it after the operation settles, so an enabled cleanup runtime defers
+ * its debounced round instead of committing a competing revision. A missing,
+ * disabled or disposed runtime, or a null/degraded Tower, runs the operation
+ * unchanged. Coordination failures are advisory and never fail the tool.
+ * @template T
+ * @param {any} tower
+ * @param {any} runtime
+ * @param {() => Promise<T>} operation
+ * @returns {Promise<T>}
+ */
+export async function withForegroundCleanup(tower, runtime, operation) {
+  let held = false
+  if (tower && runtime && typeof runtime.beginForeground === 'function') {
+    try {
+      await runtime.beginForeground(tower)
+      held = true
+    } catch {
+      held = false
+    }
+  }
+  try {
+    return await operation()
+  } finally {
+    if (held && typeof runtime.endForeground === 'function') {
+      try {
+        runtime.endForeground(tower)
+      } catch {
+        // leaving foreground mode is advisory; the operation already settled
+      }
+    }
+  }
 }

@@ -15,6 +15,18 @@ import './helpers/ptc-stub.mjs'
 //     package and prints the exact `minimumReleaseAgeExclude` line as manual
 //     advice. A refused install is rolled back completely, so neither a
 //     foreign line nor a dsh-tower exclude is left written;
+//   - #308/F356: the broken-lockfile retry keeps `--fix-lockfile` with the
+//     inherited pnpm environment; its success summary, verification-failure
+//     note and exhausted-retry manual remedy report only the flags and
+//     environment that actually ran (never CI=true or --no-frozen-lockfile);
+//   - #416: ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY and
+//     ERR_PNPM_OUTDATED_LOCKFILE are recovered by the same one bounded retry
+//     with explicit `--no-frozen-lockfile` and CI=true in the pnpm child
+//     environment (also on rc.N real-profile fixtures whose lockfile pins the
+//     old prerelease); a release-age refusal after that retry is never
+//     bypassed and rollback is still byte-exact, while an exhausted retry
+//     reports the flags/environment actually used and a manual remedy instead
+//     of printing the identical failing command alone;
 //   - #335: a wrapped plain YAML exclude item is parsed and folded as a whole
 //     and appended on its last continuation line; already-present versions on
 //     a continuation line are detected; shapes that cannot be edited exactly
@@ -112,6 +124,17 @@ const WRAPPED_WORKSPACE_AT_2_11_1 = WRAPPED_WORKSPACE.replace(
 
 const LOCKFILE = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      dsh-tower:\n        specifier: 2.11.0\n        version: 2.11.0\n"
 
+// #416: the real 3.0.0-rc.3 desktop profile shape: the manifest was on rc.3
+// and pnpm-lock.yaml still pinned that specifier when the upgrade to rc.4 ran.
+const RC_MANIFEST = (dependency = '3.0.0-rc.3') => ({
+  name: 'dsh-profile-test',
+  private: true,
+  dependencies: { 'dsh-tower': dependency, other: '1.0.0' },
+  dsh: { profile: { bundles: ['dsh-tower'] } },
+})
+
+const RC_LOCKFILE = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      dsh-tower:\n        specifier: 3.0.0-rc.3\n        version: 3.0.0-rc.3\n"
+
 /**
  * A throwaway profile plus a fake pnpm `.mjs` shim. The caller gets the paths
  * and the original bytes, so every case can compare what the script wrote.
@@ -167,7 +190,8 @@ function makeFixture(t, options = {}) {
       "import { spawn } from 'node:child_process'",
       'const log = process.env.FAKE_PNPM_LOG',
       'const argv = process.argv.slice(2)',
-      "if (log) fs.appendFileSync(log, JSON.stringify({ cwd: process.cwd(), argv }) + '\\n')",
+      "const env = { CI: process.env.CI ?? null, npm_config_frozen_lockfile: process.env.npm_config_frozen_lockfile ?? null }",
+      "if (log) fs.appendFileSync(log, JSON.stringify({ cwd: process.cwd(), argv, env }) + '\\n')",
       'const brokenLockfile = [',
       "  'Error: ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY',",
       "  '',",
@@ -184,8 +208,22 @@ function makeFixture(t, options = {}) {
       "  '  help: Run the install interactively to approve these picks, add them to minimumReleaseAgeExclude in pnpm-workspace.yaml, or wait for the packages to mature and retry.',",
       "  '',",
       "].join('\\n')",
+      "const nonTtyRefusal = [",
+      "  'ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY  Aborted removal of modules directory due to no TTY',",
+      "  'If you are running pnpm in CI, set the CI environment variable to \"true\".',",
+      "  '',",
+      "].join('\\n')",
+      "const outdatedLockfile = [",
+      "  'ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is not up to date with <ROOT>/package.json',",
+      "  '',",
+      "  '* 1 dependencies are mismatched:',",
+      "  '  - dsh-tower (lockfile: 3.0.0-rc.3, manifest: 3.0.0-rc.4)',",
+      "  '',",
+      "].join('\\n')",
       "const mode = process.env.FAKE_PNPM_FAIL ?? ''",
       "const fix = argv.includes('--fix-lockfile')",
+      "const noFrozen = argv.includes('--no-frozen-lockfile')",
+      "const nonInteractive = noFrozen && process.env.CI === 'true'",
       "let code = Number(process.env.FAKE_PNPM_EXIT ?? '0')",
       "if (mode === 'broken-once' && !fix) {",
       '  process.stderr.write(brokenLockfile)',
@@ -196,14 +234,53 @@ function makeFixture(t, options = {}) {
       "} else if (mode === 'broken-policy') {",
       '  process.stderr.write(policyRefusal)',
       '  code = 1',
+      "} else if (mode === 'broken-always') {",
+      '  process.stderr.write(brokenLockfile)',
+      '  code = 1',
       "} else if (mode === 'policy') {",
       '  process.stderr.write(policyRefusal)',
       '  code = 1',
+      "} else if (mode === 'non-tty-once') {",
+      '  if (!nonInteractive) {',
+      "    process.stderr.write(process.env.CI === 'true' ? outdatedLockfile : nonTtyRefusal)",
+      '    code = 1',
+      '  }',
+      "} else if (mode === 'outdated-once') {",
+      '  if (!noFrozen) {',
+      '    process.stderr.write(outdatedLockfile)',
+      '    code = 1',
+      '  }',
+      "} else if (mode === 'non-tty-always') {",
+      '  process.stderr.write(nonTtyRefusal)',
+      '  code = 1',
+      "} else if (mode === 'outdated-always') {",
+      '  process.stderr.write(outdatedLockfile)',
+      '  code = 1',
+      "} else if (mode === 'non-tty-policy') {",
+      '  if (!nonInteractive) {',
+      '    process.stderr.write(nonTtyRefusal)',
+      '    code = 1',
+      '  } else {',
+      '    process.stderr.write(policyRefusal)',
+      '    code = 1',
+      '  }',
+      "} else if (mode === 'outdated-policy') {",
+      '  if (!noFrozen) {',
+      '    process.stderr.write(outdatedLockfile)',
+      '    code = 1',
+      '  } else {',
+      '    process.stderr.write(policyRefusal)',
+      '    code = 1',
+      '  }',
       '}',
       'if (code !== 0 && process.env.FAKE_PNPM_MUTATE_LOCK_ON_FAIL) {',
       "  fs.writeFileSync(path.join(process.cwd(), 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\\n# rewritten by the refused install\\n')",
       '}',
       'if (code === 0) {',
+      '  const writeLock = process.env.FAKE_PNPM_WRITE_LOCK_VERSION',
+      '  if (writeLock) {',
+      "    fs.writeFileSync(path.join(process.cwd(), 'pnpm-lock.yaml'), \"lockfileVersion: '9.0'\\nimporters:\\n  .:\\n    dependencies:\\n      dsh-tower:\\n        specifier: \" + writeLock + \"\\n        version: \" + writeLock + \"\\n\")",
+      '  }',
       '  const write = process.env.FAKE_PNPM_WRITE_VERSION',
       '  if (write) {',
       "    const delay = Number(process.env.FAKE_PNPM_WRITE_DELAY_MS ?? '0')",
@@ -423,6 +500,7 @@ test('#308 a broken lockfile is retried once with --fix-lockfile and the upgrade
         FAKE_PNPM_LOG: fixture.log,
         FAKE_PNPM_FAIL: 'broken-once',
         FAKE_PNPM_WRITE_VERSION: '2.9.13',
+        CI: 'false',
       },
     },
   )
@@ -432,17 +510,101 @@ test('#308 a broken lockfile is retried once with --fix-lockfile and the upgrade
   assert.match(output, /ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY/)
   assert.match(output, /Broken lockfile/)
   assert.match(output, /retrying the install once with --fix-lockfile/)
+  assert.match(output, /^  install recovery: one bounded retry succeeded with pnpm install --prefer-offline --fix-lockfile$/m)
+  const recoveryLine = output.split(/\r?\n/).find((line) => line.startsWith('  install recovery:'))
+  assert.doesNotMatch(recoveryLine, /CI=true|child environment/i, 'the #308 broken-lockfile retry keeps the inherited environment and must not claim CI=true in its success summary')
 
   const recorded = calls(fixture)
   assert.equal(recorded.length, 2, 'one plain install, then one lockfile repair')
   assert.deepEqual(recorded[0].argv, ['install', '--prefer-offline'])
   assert.deepEqual(recorded[1].argv, ['install', '--prefer-offline', '--fix-lockfile'])
+  assert.equal(recorded[1].env.CI, 'false', 'the #308 retry inherits the parent environment unchanged')
   assert.equal(path.resolve(recorded[1].cwd), path.resolve(fixture.profile))
 
   assert.equal(JSON.parse(fs.readFileSync(fixture.manifest, 'utf8')).dependencies['dsh-tower'], '2.9.13')
   assert.match(fs.readFileSync(fixture.workspace, 'utf8'), /dsh-tower@2\.9\.10 \|\| 2\.9\.11 \|\| 2\.9\.13/)
   assert.equal(backupBytes(fixture).workspace.equals(fixture.workspaceBytes), true)
   assert.match(output, /upgrade-profile: applied dsh-tower@2\.9\.13/)
+})
+
+// F356-1: the #308 retry never sets CI=true, so the post-install
+// verification-failure note must name only the command/env it actually used.
+test('#308/F356-1 broken-lockfile retry verification failure reports the actual command without a CI=true claim', (t) => {
+  const fixture = makeFixture(t, { installedVersion: '2.9.12' })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_FAIL: 'broken-once',
+        CI: 'false',
+      },
+    },
+  )
+
+  const output = combined(result)
+  assert.equal(result.status, 1, output)
+  assert.match(output, /^upgrade-profile: pnpm install finished \(recovered with pnpm install --prefer-offline --fix-lockfile\), but after waiting up to 3s node_modules\/dsh-tower\/package\.json reports 2\.9\.12, expected 2\.9\.13$/m)
+  const verificationFailureLine = output.split(/\r?\n/).find((line) => line.startsWith('upgrade-profile: pnpm install finished'))
+  assert.doesNotMatch(verificationFailureLine, /CI=true|child environment/i, 'the verification-failure note must not claim CI=true when the retry kept the inherited environment')
+  assert.doesNotMatch(output, /upgrade-profile: applied|expected tower_mode\.pluginVersion after reload/)
+
+  const recorded = calls(fixture)
+  assert.equal(recorded.length, 2)
+  assert.deepEqual(recorded[1].argv, ['install', '--prefer-offline', '--fix-lockfile'])
+  assert.equal(recorded[1].env.CI, 'false')
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true)
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true)
+})
+
+// F356-2: an exhausted #308 retry must not invent --no-frozen-lockfile or
+// CI=true in its manual recovery: pnpm only ran --fix-lockfile with the
+// inherited environment.
+test('#308/F356-2 an exhausted broken-lockfile retry reports only the flags and environment that actually ran', (t) => {
+  const fixture = makeFixture(t, { installedVersion: '2.9.12', lockfile: LOCKFILE })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_FAIL: 'broken-always',
+        FAKE_PNPM_MUTATE_LOCK_ON_FAIL: '1',
+        CI: 'false',
+      },
+    },
+  )
+
+  const output = combined(result)
+  assert.equal(result.status, 1, output)
+  assert.match(output, /ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY/)
+  assert.match(output, /Broken lockfile/)
+  assert.match(output, /pnpm install failed \(1\) after retrying with --fix-lockfile in /)
+  assert.match(output, /automatic recovery exhausted: the one bounded retry already ran pnpm install --prefer-offline --fix-lockfile after ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY, and it also failed \(status 1\)\./)
+  assert.match(output, /do not rerun this script unchanged as the only next step/)
+  assert.match(output, /manual recovery:/)
+  const exhaustedOutput = output.slice(output.indexOf('automatic recovery exhausted'))
+  assert.ok(exhaustedOutput.length > 0)
+  assert.ok(
+    exhaustedOutput.includes('PowerShell: pnpm install --prefer-offline --fix-lockfile\n'),
+    'PowerShell remedy names only the flag the retry actually used and does not invent a CI assignment',
+  )
+  assert.ok(
+    exhaustedOutput.includes('bash:       pnpm install --prefer-offline --fix-lockfile\n'),
+    'bash remedy names only the flag the retry actually used and does not invent CI=true',
+  )
+  assert.doesNotMatch(exhaustedOutput, /CI=true|child environment/i, 'the exhausted #308 guidance must not claim CI=true was used')
+  assert.doesNotMatch(exhaustedOutput, /--no-frozen-lockfile/, 'the manual remedy must not add a flag the retry never ran')
+  assert.doesNotMatch(output, /^\s*retry: node scripts\/upgrade-profile\.mjs/m)
+  assert.doesNotMatch(output, /upgrade-profile: applied|expected tower_mode\.pluginVersion after reload/)
+
+  const recorded = calls(fixture)
+  assert.equal(recorded.length, 2, 'exactly one bounded retry, never a third install')
+  assert.deepEqual(recorded[0].argv, ['install', '--prefer-offline'])
+  assert.deepEqual(recorded[1].argv, ['install', '--prefer-offline', '--fix-lockfile'])
+  assert.equal(recorded[1].env.CI, 'false')
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true, 'package.json is byte-identical')
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true, 'pnpm-workspace.yaml is byte-identical')
+  assert.equal(fs.readFileSync(fixture.lockfile).equals(fixture.lockfileBytes), true, 'the lockfile rewritten by failures is restored byte for byte')
 })
 
 test('#308 a release-age refusal after the retry names the foreign package, prints its exclude line and rolls everything back', (t) => {
@@ -548,6 +710,222 @@ test('#308 the script never leaves a release-age exclusion for dsh-tower itself 
   assert.doesNotMatch(fs.readFileSync(fixture.workspace, 'utf8'), /2\.9\.13|2\.9\.14/, 'dsh-tower is not left excluded automatically')
   assert.match(output, /manual recovery \(add the exclude line\(s\) above by hand first\):/)
   assert.equal(calls(fixture).length, 1)
+})
+
+test('#416 a normal non-TTY --apply upgrades an rc.3 profile whose lockfile still pins the old specifier', (t) => {
+  const fixture = makeFixture(t, {
+    manifest: RC_MANIFEST(),
+    exclude: 'dsh-tower@3.0.0-rc.3',
+    installedVersion: '3.0.0-rc.3',
+    lockfile: RC_LOCKFILE,
+  })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '3.0.0-rc.4', '--apply', '--pnpm', fixture.shim],
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_FAIL: 'non-tty-once',
+        FAKE_PNPM_WRITE_VERSION: '3.0.0-rc.4',
+        FAKE_PNPM_WRITE_LOCK_VERSION: '3.0.0-rc.4',
+        CI: '',
+      },
+    },
+  )
+
+  const output = combined(result)
+  assert.equal(result.status, 0, output)
+  assert.match(output, /ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY/)
+  assert.match(output, /non-TTY node_modules purge/)
+  assert.match(output, /retrying the install once with --no-frozen-lockfile \(CI=true in the pnpm child environment\)/)
+  assert.match(output, /install recovery: one bounded retry succeeded with pnpm install --prefer-offline --no-frozen-lockfile \(child environment CI=true\)/)
+
+  const recorded = calls(fixture)
+  assert.equal(recorded.length, 2, 'the documented command needs only the one bounded recovery retry')
+  assert.deepEqual(recorded[0].argv, ['install', '--prefer-offline'])
+  assert.notEqual(recorded[0].env.CI, 'true', 'the first attempt uses the plain environment')
+  assert.deepEqual(recorded[1].argv, ['install', '--prefer-offline', '--no-frozen-lockfile'])
+  assert.equal(recorded[1].env.CI, 'true', 'the retry lets pnpm recreate node_modules non-interactively')
+  assert.equal(path.resolve(recorded[1].cwd), path.resolve(fixture.profile))
+
+  const manifest = JSON.parse(fs.readFileSync(fixture.manifest, 'utf8'))
+  assert.equal(manifest.dependencies['dsh-tower'], '3.0.0-rc.4')
+  assert.equal(manifest.dependencies.other, '1.0.0')
+  assert.equal(
+    fs.readFileSync(fixture.workspace, 'utf8').includes('  - dsh-tower@3.0.0-rc.3 || 3.0.0-rc.4\n'),
+    true,
+    'the rc.4 exclusion is appended to the rc.3 entry',
+  )
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(fixture.profile, 'node_modules', 'dsh-tower', 'package.json'), 'utf8')).version,
+    '3.0.0-rc.4',
+  )
+  assert.equal(
+    fs.readFileSync(fixture.lockfile, 'utf8'),
+    "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      dsh-tower:\n        specifier: 3.0.0-rc.4\n        version: 3.0.0-rc.4\n",
+    'the lockfile now matches the rc.4 pin',
+  )
+  const backups = backupBytes(fixture, '3.0.0-rc.4')
+  assert.equal(backups.manifest.equals(fixture.manifestBytes), true, 'the manifest backup is the pre-run rc.3 bytes')
+  assert.equal(backups.workspace.equals(fixture.workspaceBytes), true, 'the workspace backup is the pre-run rc.3 bytes')
+  assert.match(output, /upgrade-profile: applied dsh-tower@3\.0\.0-rc\.4/)
+  assert.match(output, /expected tower_mode\.pluginVersion after reload: 3\.0\.0-rc\.4/)
+})
+
+test('#416 ERR_PNPM_OUTDATED_LOCKFILE under an ambient frozen CI environment is retried once with explicit --no-frozen-lockfile', (t) => {
+  const fixture = makeFixture(t, {
+    installedVersion: '2.9.12',
+    lockfile: "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      dsh-tower:\n        specifier: 2.9.12\n        version: 2.9.12\n",
+  })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_FAIL: 'outdated-once',
+        FAKE_PNPM_WRITE_VERSION: '2.9.13',
+        FAKE_PNPM_WRITE_LOCK_VERSION: '2.9.13',
+        CI: 'true',
+        npm_config_frozen_lockfile: 'true',
+      },
+    },
+  )
+
+  const output = combined(result)
+  assert.equal(result.status, 0, output)
+  assert.match(output, /ERR_PNPM_OUTDATED_LOCKFILE/)
+  assert.match(output, /stale lockfile: pnpm-lock\.yaml does not match the profile pin/)
+  assert.match(output, /retrying the install once with --no-frozen-lockfile \(CI=true in the pnpm child environment\)/)
+  assert.match(output, /install recovery: one bounded retry succeeded with pnpm install --prefer-offline --no-frozen-lockfile \(child environment CI=true\)/)
+
+  const recorded = calls(fixture)
+  assert.equal(recorded.length, 2, 'one plain attempt, then the single bounded retry')
+  assert.deepEqual(recorded[0].argv, ['install', '--prefer-offline'])
+  assert.equal(recorded[0].env.CI, 'true', 'the parent CI=true made frozen-lockfile implicit on the first attempt')
+  assert.equal(recorded[0].env.npm_config_frozen_lockfile, 'true', 'the parent environment had a frozen-lockfile override')
+  assert.deepEqual(recorded[1].argv, ['install', '--prefer-offline', '--no-frozen-lockfile'], 'the retry passes the flag explicitly')
+  assert.equal(recorded[1].env.CI, 'true')
+  assert.equal(recorded[1].env.npm_config_frozen_lockfile, null, 'the retry does not rely on the parent frozen-lockfile override')
+
+  assert.equal(JSON.parse(fs.readFileSync(fixture.manifest, 'utf8')).dependencies['dsh-tower'], '2.9.13')
+  assert.match(fs.readFileSync(fixture.workspace, 'utf8'), /dsh-tower@2\.9\.10 \|\| 2\.9\.11 \|\| 2\.9\.13/)
+  assert.match(fs.readFileSync(fixture.lockfile, 'utf8'), /specifier: 2\.9\.13/)
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(fixture.profile, 'node_modules', 'dsh-tower', 'package.json'), 'utf8')).version,
+    '2.9.13',
+  )
+  assert.equal(backupBytes(fixture).manifest.equals(fixture.manifestBytes), true)
+  assert.match(output, /upgrade-profile: applied dsh-tower@2\.9\.13/)
+})
+
+test('#416 a release-age policy refusal after either recovery retry is never bypassed and restores every profile file byte-for-byte', (t) => {
+  for (const scenario of [
+    { mode: 'non-tty-policy', first: /ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY/, recovery: /non-TTY node_modules purge/ },
+    { mode: 'outdated-policy', first: /ERR_PNPM_OUTDATED_LOCKFILE/, recovery: /stale lockfile: pnpm-lock\.yaml does not match the profile pin/ },
+  ]) {
+    const fixture = makeFixture(t, {
+      manifest: RC_MANIFEST(),
+      exclude: 'dsh-tower@3.0.0-rc.3',
+      installedVersion: '3.0.0-rc.3',
+      lockfile: RC_LOCKFILE,
+    })
+    const result = run(
+      ['--profile', fixture.profile, '--version', '3.0.0-rc.4', '--apply', '--pnpm', fixture.shim],
+      {
+        env: {
+          FAKE_PNPM_LOG: fixture.log,
+          FAKE_PNPM_FAIL: scenario.mode,
+          FAKE_PNPM_POLICY: 'dsh-tower@3.0.0-rc.4',
+          FAKE_PNPM_MUTATE_LOCK_ON_FAIL: '1',
+          CI: '',
+        },
+      },
+    )
+
+    const output = combined(result)
+    const label = scenario.mode + ': '
+    assert.equal(result.status, 1, label + output)
+    assert.match(output, scenario.first, label + 'the first failure is replayed')
+    assert.match(output, scenario.recovery, label + 'the recovery state is named')
+    assert.match(output, /retrying the install once with --no-frozen-lockfile \(CI=true in the pnpm child environment\)/, label + 'the bounded retry reports the flags and environment it uses')
+    assert.match(output, /pnpm install failed \(1\) after retrying with --no-frozen-lockfile with CI=true in the pnpm child environment/, label + 'the failure header reports the retry actually run')
+    assert.match(output, /The retry with --no-frozen-lockfile and child environment CI=true ran, but the resolver still refused a version/, label + 'the policy report names the retry actually run')
+    assert.match(output, /ERR_PNPM_NO_MATURE_MATCHING_VERSION/, label + 'pnpm policy refusal is replayed')
+    assert.match(output, /offending package: dsh-tower@3\.0\.0-rc\.4 \(the package this script upgrades, not a foreign dependency\)/, label)
+    assert.match(output, /explicit decision: dsh-tower is the package this script upgrades; excluding it stays a manual policy decision/, label)
+    assert.match(output, /manual recovery \(add the exclude line\(s\) above by hand first\):/, label)
+    assert.doesNotMatch(output, /upgrade-profile: applied|expected tower_mode\.pluginVersion after reload/, label)
+
+    const recorded = calls(fixture)
+    assert.equal(recorded.length, 2, label + 'a policy refusal is never retried a second time')
+    assert.deepEqual(recorded[0].argv, ['install', '--prefer-offline'], label)
+    assert.deepEqual(recorded[1].argv, ['install', '--prefer-offline', '--no-frozen-lockfile'], label)
+    assert.equal(recorded[1].env.CI, 'true', label)
+
+    assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true, label + 'package.json is byte-identical')
+    assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true, label + 'pnpm-workspace.yaml is byte-identical')
+    assert.equal(fs.readFileSync(fixture.lockfile).equals(fixture.lockfileBytes), true, label + 'the lockfile rewritten by the refused retry is restored byte for byte')
+    assert.doesNotMatch(fs.readFileSync(fixture.workspace, 'utf8'), /3\.0\.0-rc\.4/, label + 'no exclusion for the refused version is left behind')
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(fixture.profile, 'node_modules', 'dsh-tower', 'package.json'), 'utf8')).version,
+      '3.0.0-rc.3',
+      label + 'the installed rc.3 package is untouched',
+    )
+    const backups = backupBytes(fixture, '3.0.0-rc.4')
+    assert.equal(backups.manifest.equals(fixture.manifestBytes), true, label)
+    assert.equal(backups.workspace.equals(fixture.workspaceBytes), true, label)
+  }
+})
+
+test('#416 an exhausted non-TTY or stale-lockfile recovery fails closed with actionable manual recovery', (t) => {
+  for (const scenario of [
+    { mode: 'non-tty-always', first: /ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY/, hint: /remove or move aside .*node_modules|interactive terminal/ },
+    { mode: 'outdated-always', first: /ERR_PNPM_OUTDATED_LOCKFILE/, hint: /npm_config_frozen_lockfile/ },
+  ]) {
+    const fixture = makeFixture(t, { installedVersion: '2.9.12', lockfile: LOCKFILE })
+    const result = run(
+      ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
+      {
+        env: {
+          FAKE_PNPM_LOG: fixture.log,
+          FAKE_PNPM_FAIL: scenario.mode,
+          FAKE_PNPM_MUTATE_LOCK_ON_FAIL: '1',
+          CI: '',
+        },
+      },
+    )
+
+    const output = combined(result)
+    const label = scenario.mode + ': '
+    assert.equal(result.status, 1, label + output)
+    assert.match(output, scenario.first, label + 'the pnpm failure is replayed')
+    assert.match(output, /pnpm install failed \(1\) after retrying with --no-frozen-lockfile with CI=true in the pnpm child environment/, label)
+    assert.match(output, /automatic recovery exhausted: the one bounded retry already ran pnpm install --prefer-offline --no-frozen-lockfile with CI=true in the pnpm child environment/, label)
+    assert.match(output, /do not rerun this script unchanged as the only next step/, label)
+    assert.match(output, /manual recovery:/, label)
+    assert.match(output, scenario.hint, label + 'the remedy names the condition to fix')
+    assert.ok(
+      output.includes("PowerShell: $env:CI = 'true'; pnpm install --prefer-offline --no-frozen-lockfile"),
+      label + 'PowerShell remedy names the flags actually used',
+    )
+    assert.ok(
+      output.includes('bash:       CI=true pnpm install --prefer-offline --no-frozen-lockfile'),
+      label + 'bash remedy names the flags actually used',
+    )
+    assert.doesNotMatch(output, /^\s*retry: node scripts\/upgrade-profile\.mjs/m, label + 'the identical script command is not printed as the next step')
+    assert.doesNotMatch(output, /upgrade-profile: applied|expected tower_mode\.pluginVersion after reload/, label)
+
+    const recorded = calls(fixture)
+    assert.equal(recorded.length, 2, label + 'exactly one bounded retry, never an unbounded loop')
+    assert.deepEqual(recorded[0].argv, ['install', '--prefer-offline'], label)
+    assert.deepEqual(recorded[1].argv, ['install', '--prefer-offline', '--no-frozen-lockfile'], label)
+    assert.equal(recorded[1].env.CI, 'true', label)
+
+    assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true, label + 'package.json is byte-identical')
+    assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true, label + 'pnpm-workspace.yaml is byte-identical')
+    assert.equal(fs.readFileSync(fixture.lockfile).equals(fixture.lockfileBytes), true, label + 'the lockfile touched by failures is restored byte for byte')
+    assert.equal(backupBytes(fixture).manifest.equals(fixture.manifestBytes), true, label)
+    assert.equal(backupBytes(fixture).workspace.equals(fixture.workspaceBytes), true, label)
+  }
 })
 
 test('#335 a three-line wrapped dsh-tower exclude is folded as a whole and appended to the last continuation line', (t) => {

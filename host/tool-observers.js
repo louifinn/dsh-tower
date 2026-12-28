@@ -286,7 +286,7 @@ export function catalogObservationCheck(status) {
     status: 'warn',
     detail: `${detail}; a skipped or hung observation is not evidence about any roster row`,
     action:
-      'catalog observation is degraded: check that the Host subagent service answers, re-run tower_inspect view:"roster" for the rows in play, and use the adopt retireUnreadable operator confirmation only for a row whose parent stays unreadable',
+      'catalog observation is degraded: check that the Host subagent service answers, re-run tower.agent.roster({}) inside tower_script for the rows in play, and use tower.repo.adopt({ retireUnreadable: true, confirm: "RETIRE_UNREADABLE_CATALOG" }) inside tower_script only for a row whose parent stays unreadable',
   }
 }
 
@@ -326,7 +326,7 @@ export function observationTickCheck(status) {
       status: 'warn',
       detail: `${detail}; the timed-out tick confirmed no absence and wrote nothing`,
       action:
-        'a parent catalog read hit the watchdog deadline, so that tick confirmed no absence and wrote nothing; re-run the health check once the Host responds, and retire a row whose parent stays unreadable only through the adopt step with its retireUnreadable operator confirmation',
+        'a parent catalog read hit the watchdog deadline, so that tick confirmed no absence and wrote nothing; re-run the health check once the Host responds, and retire a row whose parent stays unreadable only through tower.repo.adopt({ retireUnreadable: true, confirm: "RETIRE_UNREADABLE_CATALOG" }) inside tower_script',
     }
   }
   return { id, status: 'pass', detail }

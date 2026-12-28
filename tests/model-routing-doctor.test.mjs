@@ -40,7 +40,7 @@ test('Host subagentModelSelection adapter: allowedRoutes() is the only source; n
   assert.deepEqual(readHostModelSelection(ctx), { mode: 'disabled', routes: [] })
   enabled = true
   // A valid enabled setting never returns an empty/duplicate/malformed list:
-  // installed rc.4 throws INVALID_MODEL_SELECTION_SETTINGS before returning.
+  // installed 0.4.0-rc.1 (like rc.4) throws INVALID_MODEL_SELECTION_SETTINGS before returning.
   routes = []
   let invalid = readHostModelSelection(ctx)
   assert.equal(invalid.mode, 'invalid')
@@ -56,7 +56,7 @@ test('Host subagentModelSelection adapter: allowedRoutes() is the only source; n
   assert.equal(invalid.mode, 'invalid')
   assert.match(invalid.reason, /malformed provider\/model entry/)
   routes = [{ provider: 'p', model: 'm1' }]
-  // Real rc.4 shape: enabled allowedRoutes() throws SubagentError INVALID_MODEL_SELECTION_SETTINGS (message from model-selection-settings.ts).
+  // Real 0.4.0-rc.1 / rc.4 shape: enabled allowedRoutes() throws SubagentError INVALID_MODEL_SELECTION_SETTINGS (message from model-selection-settings.ts).
   service.allowedRoutes = () => {
     const error = new Error('enabled subagent model selection requires at least one allowed model')
     error.name = 'SubagentError'
@@ -181,7 +181,7 @@ test('doctor model-routing: pass for valid pool; fail for invalid pool, removed 
   assert.match(failPolicy.detail, /p\/m1/)
   assert.match(failPolicy.action, /spawn\.models\.strong/)
 
-  // F324-4: installed rc.4 enabled-but-invalid allowedRoutes() throw is a doctor FAIL naming invalid selection config; it never passes as unrestricted.
+  // F324-4: installed 0.4.0-rc.1 (like rc.4) enabled-but-invalid allowedRoutes() throw is a doctor FAIL naming invalid selection config; it never passes as unrestricted.
   const invalidSelectionPolicy = {
     allowedRoutes() {
       const error = new Error('enabled subagent model selection requires at least one allowed model')

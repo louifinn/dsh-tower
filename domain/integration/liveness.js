@@ -505,7 +505,7 @@ export function rosterDoctorFacts(state, now = Date.now()) {
       id: 'dead-attempts',
       status: 'warn',
       detail: `${deadAttempts.length} unexpected death(s) in the last 24 h with no replacement and no mission movement: ${listed(deadAttempts, 'died')}`,
-      action: 'spawn a replacement with tower_spawn, or close the mission with tower_mission; the attempt ledger keeps the cause and evidence',
+      action: 'spawn a replacement with tower.agent.spawn({ missionId, role: "worker" }) inside tower_script, or close the mission with tower.mission.update({ missionId, status: "completed" }) or tower.mission.update({ missionId, status: "abandoned" }) inside tower_script; the attempt ledger keeps the cause and evidence',
     })
   }
   const stoppedAttempts = unreplaced.filter((attempt) => STOPPED_DEATH_CAUSES.includes(/** @type {any} */ (attempt.cause)))
@@ -516,7 +516,7 @@ export function rosterDoctorFacts(state, now = Date.now()) {
       id: 'stopped-attempts',
       status: 'warn',
       detail: `${stoppedAttempts.length} attempt(s) in the last 24 h ended without completing the mission and with no replacement: ${listed(stoppedAttempts, 'ended without completing the mission')}`,
-      action: 'spawn a replacement with tower_spawn, or close the mission with tower_mission; the attempt ledger keeps the cause and evidence',
+      action: 'spawn a replacement with tower.agent.spawn({ missionId, role: "worker" }) inside tower_script, or close the mission with tower.mission.update({ missionId, status: "completed" }) or tower.mission.update({ missionId, status: "abandoned" }) inside tower_script; the attempt ledger keeps the cause and evidence',
     })
   }
   return { live, checks }

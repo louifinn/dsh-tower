@@ -13,7 +13,6 @@ import { validateState } from '../domain/state.js'
 import { appendAutomaticEventInState } from '../domain/automatic-events.js'
 import { isPlainObject, boundPlanText, PLAN_REVIEW_HISTORY_LIMIT, ensurePlanState, ensureSchedulerState, syncPlanState, planDigest } from '../domain/plan/state.js'
 import {
-  PLAN_REVIEW_VERDICT_SCHEMA,
   PLAN_REVIEW_QUESTION_ID,
   PLAN_REVIEW_OPTIONS,
   PLAN_REVIEW_FAILURES,
@@ -25,6 +24,8 @@ import {
   buildPlanReviewSnapshot,
   buildPlanReviewPrompt,
   parsePlanReviewVerdict,
+  planReviewOutputText,
+  planReviewStopReasonFailure,
   reviewerIndependenceError,
 } from '../domain/plan/review.js'
 import { applyHotEdit } from '../domain/plan/edit.js'
@@ -163,7 +164,6 @@ export async function runPlanReviewRound(tower, options = {}) {
       const runnerPromise = Promise.resolve().then(() => runner({
         prompt,
         snapshot,
-        verdictSchema: PLAN_REVIEW_VERDICT_SCHEMA,
         reviewerPreset: roundLimits.reviewerPreset,
         reviewerModel: roundLimits.reviewerModel,
         expectedRevision: revision,
@@ -305,9 +305,13 @@ function normalizeRunnerOutcome(raw, context) {
     const error = isPlainObject(raw.error) ? raw.error : { code: PLAN_REVIEW_FAILURES.error, message: String(raw.error ?? raw.message ?? 'reviewer failed') }
     return { ok: false, error: { code: String(error.code ?? 'reviewer-error'), message: boundPlanText(String(error.message ?? ''), 500) } }
   }
-  let value = raw
-  if (isPlainObject(raw) && Object.hasOwn(raw, 'verdict') && isPlainObject(raw.reviewer)) value = raw
-  else if (isPlainObject(raw) && (isPlainObject(raw.structured) || isPlainObject(raw.verdict) || typeof raw.output === 'string')) value = raw
+  // Defense in depth for a runner seam that hands over a raw SubagentResult:
+  // stopReason is classified before any output text is read. The Host runtime
+  // already applies the same rule before returning an ok outcome.
+  if (isPlainObject(raw) && Object.hasOwn(raw, 'stopReason')) {
+    const failure = planReviewStopReasonFailure(raw.stopReason, raw.diagnostic)
+    if (failure) return { ok: false, error: failure }
+  }
   const reviewerSource = isPlainObject(raw) && isPlainObject(raw.reviewer) ? raw.reviewer : raw
   const route = normalizeReviewerRoute(reviewerSource?.route ?? reviewerSource?.reviewerRoute)
   const reviewer = {
@@ -322,12 +326,26 @@ function normalizeRunnerOutcome(raw, context) {
   if (independence) {
     return { ok: false, error: { code: independence, message: 'plan reviewer identity is not an independent fresh child agent; self-review is impossible and this round fails closed to needs-human' } }
   }
-  let rawVerdict = value
-  if (isPlainObject(raw)) {
-    if (Object.hasOwn(raw, 'structured') && raw.structured !== undefined) rawVerdict = raw.structured
-    else if (Object.hasOwn(raw, 'verdict') && typeof raw.verdict !== 'string') rawVerdict = raw.verdict
-    else if (typeof raw.output === 'string') rawVerdict = raw.output
-    else if (Array.isArray(raw.output)) rawVerdict = raw.output.filter((block) => block?.type === 'text').map((block) => block.text).join('')
+  // DSH 0.4 removed `SubagentResult.structured`: a legacy `structured` field is
+  // deliberately ignored. The only verdict sources are explicit verdict values
+  // on direct runner seams and the reviewer's final text output.
+  /** @type {unknown} */
+  let rawVerdict = raw
+  if (typeof raw === 'string') {
+    rawVerdict = raw
+  } else if (isPlainObject(raw)) {
+    if (typeof raw.verdict === 'string') rawVerdict = raw
+    else if (Object.hasOwn(raw, 'verdict') && raw.verdict !== undefined) rawVerdict = raw.verdict
+    else if (Object.hasOwn(raw, 'output') || isPlainObject(raw.reviewer) || raw.ok === true) {
+      // Host-shaped outcome without an explicit direct-seam verdict: the only
+      // possible verdict source is the reviewer's final text output. A missing
+      // output (including a legacy structured-only result) fails closed.
+      const extracted = planReviewOutputText(raw.output)
+      if (!extracted.ok) {
+        return { ok: false, error: { code: PLAN_REVIEW_FAILURES.invalidVerdict, message: `reviewer output was not a valid verdict: ${extracted.reason}` }, reviewer }
+      }
+      rawVerdict = extracted.text
+    }
   }
   const parsed = parsePlanReviewVerdict(rawVerdict)
   if (!parsed.ok) return { ok: false, error: { code: PLAN_REVIEW_FAILURES.invalidVerdict, message: `reviewer output was not a valid verdict: ${parsed.reason}` }, reviewer }

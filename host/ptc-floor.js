@@ -1,12 +1,15 @@
 // Hard Host floor for 3.0.0 (ADR 0026, #278): DSH 0.3.0-rc.2+ with the PTC
-// runtime service `ctx.ptcRuntime`. Read installed 0.3.0-rc.4 provider source
-// (@deepseek-ai/dsh-ptc-runtime / dsh-ptc-runtime-node): the service is
-// registered by subclassing PtcRuntime (Service name "ptcRuntime") and exposes
-// language, isolation, programFormat, timeout, executionInstructions,
-// resolve(request) and run(spec). Tower requires that seam to be present and
-// usable; it never falls back to old native Tower tools. Tower's own VM-backed
-// provider (adapters/ptc-vm.js) then runs tower_script behind isolated
-// role-generated tower.* bindings.
+// runtime service `ctx.ptcRuntime`. Measured against the installed 0.4.0-rc.1
+// provider source (@deepseek-ai/dsh-ptc-runtime and dsh-ptc-runtime-node):
+// PtcRuntime still subclasses Cordis Service with name "ptcRuntime" and still
+// declares `language`, `isolation`, `programFormat`, `timeout`,
+// `executionInstructions`, `retainsState`, `release(owner)`, `resolve(request)`
+// and `run(spec)`. The 0.4 removals (executionMode, scriptPersistence,
+// replScoped, ./configuration and writable PTC configuration) are fields Tower
+// never reads. The 0.3.0-rc.4 source measured the same seam Tower requires:
+// language + resolve + run; it never falls back to old native Tower tools.
+// Tower's own VM-backed provider (adapters/ptc-vm.js) then runs tower_script
+// behind isolated role-generated tower.* bindings.
 // @ts-check
 import { TowerToolError } from '../domain/errors.js'
 
@@ -40,8 +43,10 @@ export function readHostPtcRuntime(ctx) {
 
 /**
  * Inspect the Host PTC runtime floor. Shared by startup and doctor so the two
- * cannot disagree. `supported` means the 0.3.0-rc.2+ provider contract shape:
- * a service with a language descriptor and resolve/run methods.
+ * cannot disagree. `supported` means the 0.3.0-rc.2+ provider contract shape
+ * still published in 0.4.0-rc.1: a service with a language descriptor and
+ * resolve/run methods. A missing or reshaped service fails with
+ * `host-unsupported`; it is never guessed to be usable.
  * @param {any} ctx
  * @returns {{ ok: boolean, status: 'pass'|'fail', code: string, supported: boolean, present: boolean, detail: string, action?: string }}
  */

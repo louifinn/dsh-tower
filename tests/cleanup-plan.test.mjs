@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
+import { assertNoDiagnosticLeaks } from './helpers/path-leak.mjs'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { Tower } from '../host/tower.js'
 import { configureRuntime, repoConfigPath } from '../host/config.js'
@@ -38,6 +39,16 @@ const CODE_DEFAULTS = Object.freeze({
   includeReviewCheckouts: true,
   includeLeftovers: true,
 })
+// #421: exact documented structural path fields of the cleanup report
+// (docs/reference/tools.md). Absolute paths are legitimate only here; a
+// diagnostic field, or a key that merely happens to be named path/root, is not
+// a structural path field.
+const CLEANUP_DOCUMENTED_PATH_FIELDS = Object.freeze([
+  'advisory.root',
+  'advisory.items[].path',
+  'plan.decisions[].path',
+  'activity.events[].path',
+])
 const DISABLED = Object.freeze({ ...CODE_DEFAULTS, enabled: false })
 const STATUSES = Object.freeze(['planned', 'active', 'completed', 'blocked', 'paused', 'merged', 'abandoned'])
 const SHA_TIP = '1'.repeat(40)
@@ -1330,6 +1341,17 @@ test('real Git view: unavailable Git/catalog evidence keeps merged candidates an
     // Baseline: the eligible rows exist when evidence is available.
     const baseline = JSON.parse((await runFacade(tools, repo, 'return JSON.stringify(await tower.repo.cleanup({}))')).output)
     assert.deepEqual(baseline.plan.decisions.filter((d) => d.action !== 'keep').map((d) => d.missionId).sort(), [m.remove.id, m.missing.id, m.forge.id].sort())
+    // #421: the parsed-leaf oracle runs on available evidence too. The
+    // documented root/item/decision path fields really hold absolute paths;
+    // they are legitimate there and nowhere else.
+    assert.equal(path.isAbsolute(baseline.advisory.root), true)
+    assert.equal(baseline.advisory.items.length > 0, true, 'baseline carries the unrecorded-worktree advisory with a documented path')
+    assert.equal(baseline.advisory.items.every((item) => path.isAbsolute(item.path)), true)
+    assert.equal(baseline.plan.decisions.every((decision) => typeof decision.path !== 'string' || path.isAbsolute(decision.path)), true)
+    assertNoDiagnosticLeaks(baseline, {
+      label: 'baseline available cleanup evidence',
+      allowedPathFields: CLEANUP_DOCUMENTED_PATH_FIELDS,
+    })
 
     // Make the catalog read fail via the real host runtime dependency seam,
     // exactly like the #406 unavailable-evidence tests, then call through the
@@ -1337,15 +1359,18 @@ test('real Git view: unavailable Git/catalog evidence keeps merged candidates an
     const hostDeps = towerDeps()
     const originalVcs = hostDeps.vcs
     /** @type {Array<{ label: string, reason: string, install: () => void }>} */
+    const timeoutRaw = `timed out reading ${tempRoot}`
+    const catalogRaw = `fatal: corrupt ${tempRoot}`
+    const cancelledRaw = 'cancelled: raw child-process failure'
     const scenarios = [
-      { label: 'Git missing', reason: 'git-unavailable', advisory: [], install: () => {
+      { label: 'Git missing', reason: 'git-unavailable', advisory: [], rawErrors: ['spawn git ENOENT', 'spawn git'], install: () => {
         const missing = async () => { throw Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }) }
         hostDeps.vcs = { ...originalVcs, listWorktrees: missing, git: missing, revParse: missing, tryGit: async () => null, isAncestor: async () => false }
       } },
-      { label: 'Git timeout', reason: 'git-timeout', advisory: ['landed-unrecorded'], install: () => { hostDeps.vcs = { ...originalVcs, listWorktrees: async () => { throw Object.assign(new Error(`timed out reading ${tempRoot}`), { timedOut: true }) } } } },
-      { label: 'cancelled read', reason: 'cancelled', advisory: [], install: () => { hostDeps.vcs = { ...originalVcs, listWorktrees: async () => { throw Object.assign(new Error('cancelled'), { cancelled: true }) } } } },
-      { label: 'catalog failure', reason: 'worktree-list-failed', advisory: ['landed-unrecorded'], install: () => { hostDeps.vcs = { ...originalVcs, listWorktrees: async () => { throw new Error(`fatal: corrupt ${tempRoot}`) } } } },
-      { label: 'malformed catalog', reason: 'worktree-list-failed', advisory: ['landed-unrecorded'], install: () => { hostDeps.vcs = { ...originalVcs, listWorktrees: async () => [{ branch: 'no-path' }] } } },
+      { label: 'Git timeout', reason: 'git-timeout', advisory: ['landed-unrecorded'], rawErrors: [timeoutRaw, 'timed out reading'], install: () => { hostDeps.vcs = { ...originalVcs, listWorktrees: async () => { throw Object.assign(new Error(timeoutRaw), { timedOut: true }) } } } },
+      { label: 'cancelled read', reason: 'cancelled', advisory: [], rawErrors: [cancelledRaw, 'raw child-process failure'], install: () => { hostDeps.vcs = { ...originalVcs, listWorktrees: async () => { throw Object.assign(new Error(cancelledRaw), { cancelled: true }) } } } },
+      { label: 'catalog failure', reason: 'worktree-list-failed', advisory: ['landed-unrecorded'], rawErrors: [catalogRaw, 'fatal:', 'corrupt'], install: () => { hostDeps.vcs = { ...originalVcs, listWorktrees: async () => { throw new Error(catalogRaw) } } } },
+      { label: 'malformed catalog', reason: 'worktree-list-failed', advisory: ['landed-unrecorded'], rawErrors: [], install: () => { hostDeps.vcs = { ...originalVcs, listWorktrees: async () => [{ branch: 'no-path' }] } } },
     ]
     for (const scenario of scenarios) {
       scenario.install()
@@ -1391,22 +1416,22 @@ test('real Git view: unavailable Git/catalog evidence keeps merged candidates an
         assert.equal(landedRow.action, 'keep')
         assert.equal(landedRow.reason, 'status-not-merged')
         assert.deepEqual(landedRow.advisories, scenario.advisory, `${scenario.label}: landed advisory reflects only what Git reads proved`)
-        // The public view documents `path` on each decision and `root`/`path` on
-        // the advisory; those are allowed absolute paths. Check only diagnostic
-        // fields (reason, messages, errors) for raw Git text or the temp root.
-        const withoutDocumentedPaths = (value) => {
-          if (Array.isArray(value)) return value.map(withoutDocumentedPaths)
-          if (value && typeof value === 'object') {
-            return Object.fromEntries(Object.entries(value)
-              .filter(([key]) => key !== 'path' && key !== 'root')
-              .map(([key, entry]) => [key, withoutDocumentedPaths(entry)]))
-          }
-          return value
-        }
-        const serialized = JSON.stringify(withoutDocumentedPaths(parsed))
-        assert.equal(serialized.includes(tempRoot), false, `${scenario.label}: raw error/absolute temp path is not leaked from diagnostics`)
-        assert.equal(serialized.includes('fatal:'), false, `${scenario.label}: raw error text is not copied`)
       }
+      // #421 R465 F359-2: run the no-diagnostic/raw-error oracle on EVERY
+      // unavailable branch, including cancelled evidence. The cancelled rows
+      // are kept with reason "cancelled" and no advisories, but they still must
+      // not leak raw child-process error text or absolute paths outside the
+      // documented structural path fields (`advisory.root`,
+      // `advisory.items[].path`, `plan.decisions[].path`). Every diagnostic
+      // string leaf is scanned on its parsed value, identically on Windows and
+      // POSIX. The oracle never serializes JSON or strips keys by name.
+      assert.equal(path.isAbsolute(parsed.advisory.root), true, `${scenario.label}: documented advisory root stays an absolute path`)
+      assert.equal(parsed.plan.decisions.every((decision) => path.isAbsolute(decision.path)), true, `${scenario.label}: documented decision paths stay absolute`)
+      assertNoDiagnosticLeaks(parsed, {
+        label: `${scenario.label}: unavailable Git/catalog evidence`,
+        allowedPathFields: CLEANUP_DOCUMENTED_PATH_FIELDS,
+        rawErrors: scenario.rawErrors,
+      })
       assert.equal(JSON.stringify(parsed).includes('"executable":true'), false)
     }
     hostDeps.vcs = originalVcs

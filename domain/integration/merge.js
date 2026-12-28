@@ -54,6 +54,107 @@ export function staleBaseResult(missionId, detail) {
 }
 
 /**
+ * #419: decide what the final state-lock phase may do with an observed merge
+ * outcome against the fresh persisted state. A revision advance is not by
+ * itself a failed merge: when Git created the exact `[baseTip, branchTip]`
+ * commit recorded in this call's merge intent, the landing is verified truth.
+ *
+ *  - `normal`: revision unchanged; the historical success/block/conflict path.
+ *  - `record-fresh`: revision advanced, the recorded intent is still active and
+ *    the fresh mission is not merged: record the verified landed merge on this
+ *    fresh state (preserving every other writer's update) and return success
+ *    with the reconciliation marker on the first call.
+ *  - `already-recorded`: the fresh state already records this exact commit as
+ *    merged; return success without writing a second time.
+ *  - `retry-landed`: the commit landed with the expected parents but the fresh
+ *    state does not carry the recorded intent (or already records a different
+ *    commit). Never overwrite it: return a retryable result that carries
+ *    `mergeLanded`, the landed commit and the exact reconcile call.
+ * Non-merged outcomes never take a reconciliation path, so a conflict or a
+ * failed merge with no landed commit stays fail-closed when the CAS is lost.
+ * @param {object} input
+ * @param {any} input.state fresh state loaded under the final state lock
+ * @param {Mission} input.mission fresh mission record from that state
+ * @param {{ intent: MergeIntent, intentRevision: number }} input.recorded
+ * @param {{ kind: string, newTip?: string, parents?: string[] }} input.outcome
+ * @returns {{ outcome: string, intentActive: boolean, revisionChanged: boolean, reconciled: boolean, reconcile: 'normal' | 'record-fresh' | 'already-recorded' | 'retry-landed' | 'blocked' }}
+ */
+export function classifyMergeCommit({ state, mission, recorded, outcome }) {
+  const intent = recorded?.intent
+  const parents = Array.isArray(outcome?.parents) ? outcome.parents : []
+  const kind = classifyCommitOutcome(outcome?.kind, parents, intent?.baseTip, intent?.branchTip)
+  const revisionChanged = state?.revision !== recorded?.intentRevision
+  const intentActive = intentMatches(state?.mergeIntent, intent)
+  if (kind !== 'merged') {
+    return { outcome: kind, intentActive, revisionChanged, reconciled: false, reconcile: 'blocked' }
+  }
+  if (!revisionChanged) {
+    return { outcome: 'merged', intentActive, revisionChanged: false, reconciled: false, reconcile: 'normal' }
+  }
+  if (mission?.status === 'merged') {
+    if (mission.mergedCommit === outcome.newTip) {
+      return { outcome: 'merged', intentActive, revisionChanged: true, reconciled: true, reconcile: 'already-recorded' }
+    }
+    return { outcome: 'merged', intentActive, revisionChanged: true, reconciled: false, reconcile: 'retry-landed' }
+  }
+  if (intentActive) {
+    return { outcome: 'merged', intentActive: true, revisionChanged: true, reconciled: true, reconcile: 'record-fresh' }
+  }
+  return { outcome: 'merged', intentActive: false, revisionChanged: true, reconciled: false, reconcile: 'retry-landed' }
+}
+
+/**
+ * #419: the precise recovery payload when a verified landed merge could not be
+ * recorded onto the fresh state (for example another actor consumed the intent
+ * and crashed before recording the mission). It is never success: `ok:false`
+ * plus the catalogued `stale-base` blocker, but the caller can tell from
+ * `mergeLanded:true`, the landed commit and `reconcile` that the merge already
+ * exists and only its Tower record needs the named call — never a second merge.
+ * @param {object} input
+ * @param {string} input.missionId
+ * @param {string} input.mergedCommit the verified --no-ff commit in Git
+ * @param {string} [input.baseTip]
+ * @param {string} [input.branchTip]
+ * @param {string} [input.detail] why the fresh state could not be recorded now
+ * @returns {object}
+ */
+export function landedMergeRecordingResult({ missionId, mergedCommit, baseTip, branchTip, detail }) {
+  const reconcile = `tower_merge({ missionId: "${missionId}" })`
+  const facade = `tower.mission.merge({ missionId: "${missionId}", async: false })`
+  const why = typeof detail === 'string' && detail.length > 0 ? detail : 'the state revision advanced while Git ran'
+  const message =
+    `the merge commit ${mergedCommit.slice(0, 12)} landed in Git with the recorded base/branch parents, but ${why}; ` +
+    `the mission record was not written — call ${reconcile} (or ${facade} through tower_script) to reconcile the landed merge; do not merge again`
+  return {
+    ok: false,
+    missionId,
+    mergeLanded: true,
+    mergedCommit,
+    landedCommit: mergedCommit,
+    newTip: mergedCommit,
+    ...(baseTip ? { baseTip } : {}),
+    ...(branchTip ? { branchTip } : {}),
+    reconcile,
+    nextAction: `${reconcile} (or ${facade} through tower_script)`,
+    blockers: [
+      {
+        code: 'stale-base',
+        detail: message,
+        details: {
+          landed: true,
+          mergeLanded: true,
+          mergedCommit,
+          landedCommit: mergedCommit,
+          reconcile,
+          ...(baseTip ? { baseTip } : {}),
+          ...(branchTip ? { branchTip } : {}),
+        },
+      },
+    ],
+  }
+}
+
+/**
  * #291: a refused merge still reports every blocker the gate found (completion,
  * review, dependencies), but the `stale-base` entry is replaced by the landed
  * one that names the record channel instead of a rebase. Pure: the app supplies

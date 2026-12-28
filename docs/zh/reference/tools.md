@@ -11,7 +11,7 @@ ACL、所有权与输入由 [tower-script.generated.md](../../reference/tower-sc
 ## 宿主下限与隔离
 
 DSH **`0.3.0-rc.2` 或更新**且组合提供 `ctx.ptcRuntime` 是硬性下限（已安装验证版本为
-`0.3.0-rc.4`）。启动插件和 `tower.repo.doctor()` 都会检查该服务；缺失或不支持时启动以
+`0.4.0-rc.1`）。启动插件和 `tower.repo.doctor()` 都会检查该服务；缺失或不支持时启动以
 `host-unsupported` 失败，doctor 报 `ptc-runtime` 失败并给出升级 remedy，绝不回退到旧工具。
 
 Tower 在 `adapters/ptc-vm.js` 中拥有独立的 VM PTC 运行时：每次脚本新建 `node:vm` 上下文，
@@ -43,6 +43,24 @@ event/notice 上。其他方法均为同步快路径。`mission.accept`、`rule.
 `interrupted`；`wake` 保留，`agent.interrupt` 仍是生命周期停止。
 
 **模型路由与 `rule.set`（ADR 0027）。** profile 拥有 `spawn.models`（命名路由别名）、`spawn.defaults.{worker,reviewer,survey}`（别名或保留的 `inherit`）、`spawn.followMain`，以及操作规则 `spawn.rule { enabled, text, requireApproval }` 与 `spawn.agentCanEditRule`（默认 false）；仓库只能选择 `spawn.defaults`，不能定义模型、规则或权限。`agent.spawn` 与 `agent.takeover` 接受可选严格 `spawnModel`（池别名或 `inherit`）；其他方法不接受，`mission.plan` 永不绑定模型。fallback 只是直接有序别名列表，去重、含主别名最多四个候选且绝不递归；只有 spawn 时模型解析/路由/预启动失败会推进，参数/ACL/域/取消或启动后失败绝不推进，已启动 child 永不被切换。每次 spawn 都在 roster（`modelAssignment`）、mission（`latestAssignment`）与 activity 记录请求别名、来源（`default|override|fallback`）、经 Host 父选项合并后的实际生效 child 路由/effort/maxTokens、尝试/错误与结果；失败的 `inherit` 选择也记录为合法的 `inherited:true` 失败分配，旧行读取为 unknown。原地续跑保留先前分配，若显式不同的 `spawnModel` 未应用则在回执中追加 `modelWarning`。实时 Host `subagentModelSelection.allowedRoutes()` 集合在加载/保存、doctor 与 spawn 强制；已存在服务的启用选择无效或不可读时，在配置加载、仓库打开、spawn 以 `model-selection-invalid` fail closed，并由 doctor 报告 fail（只有真正缺失的服务或有效 disabled 设置不受限）。`ctx.llm` 目录仅作提示，spawn 才是权威；绝不使用 Host `defaultModel`。Host 错误分类为正向判定：能力、校验、准入、续接与参数失败端到端保留自身 code，绝不推进 fallback，也绝不被改写为模型路由失败。当前别名、描述、reasoning effort 与启用的规则原文以关闭插值的方式注入稳定 `tower_script` schema 之外的有界易变运行时上下文。`rule.set` 仅塔可用、只能改 `text`，要求 `agentCanEditRule:true`，默认通过 `userQuestions` 需人类批准（审批通道缺失/被策略阻止/不可用返回 `approval-unavailable`，拒绝返回 `approval-declined`，绝不写配置或审计），通过 Host settings 持久化并记录结构化审计活动。稳定路由错误码：`model-alias-unknown`、`model-route-not-allowed`、`model-route-unavailable`、`model-fallback-exhausted`、`model-selection-invalid`。Doctor 的只读 `model-routing` 行把无效池/默认/fallback/规则配置、已移除的 2.x `spawn.workerModel`/`reviewerModel`/`surveyModel` 键、允许路由违规以及已存在但无效的 Host 模型选择设置报告为 fail，把提示性目录缺口报告为 warn。
+
+### 通过 `tower_script` 访问的只读 inspect 视图（#420）
+
+`tower_inspect` 由宿主作为只读 inspect 投影在内部收集，在 3.0 中不是模型可见工具。`INSPECT_VIEWS`（`domain/vocabulary.js`）中声明的每个视图都可通过下列至少一个已注册的 `tower_script` 只读方法从生产调用方到达。路由由单一 `FACADE_ACL` 矩阵、其真实的 `toLegacyArgs` 到内部 `tower_inspect` 处理器（`resolveAs: "tower_inspect"`）的转换以及该处理器真实的 runner 表推导。下列只读方法全部使用 ACL 访问类 `read`、角色 `ALL`（tower、worker、reviewer、survey、survey-sandbox），并仍受各处理器的所有权与参与者检查约束。
+
+| 声明视图 | 生产 `tower_script` 方法 | ACL 访问 / 角色 | 读取关注点 |
+|---|---|---|---|
+| `status` | `repo.status`、`repo.gate`、`mission.list`、`mission.get` | `read` / 全部角色 | 仪表盘、mission 列表或详情、合并门禁摘要 |
+| `roster` | `agent.roster`、`agent.get` | `read` / 全部角色 | 含实时活动的 roster、单个 agent 的有界活动 |
+| `diff` | `mission.diff` | `read` / 全部角色 | 有界 mission 分支补丁或文件统计 |
+| `preflight` | `mission.preflight` | `read` / 全部角色 | 合并门禁摘要与有序 blocker 计划 |
+| `findings` | `mission.findings` | `read` / 全部角色 | mission 上记录的 review findings |
+| `doctor` | `repo.doctor` | `read` / 全部角色 | 只读健康契约 |
+| `cleanup` | `repo.cleanup` | `read` / 全部角色 | 只读清理报告（设置、库存、建议、计划、活动） |
+
+生产表面契约（`domain/facade/input.js` 中的 `inspectViewSurface`，由 `tests/inspect-view-reachability.test.mjs` 覆盖）会在已声明视图失去 ACL 行、`toLegacyArgs` 转换或 inspect runner 时 fail closed。已声明视图只有通过 `domain/vocabulary.js` 中显式的 `INTERNAL_ONLY_INSPECT_VIEWS` 声明才能豁免模型可见表面；每个条目必须命名一个已声明视图并给出非空理由，可达、未知、重复或无理由的条目都会失败。目前没有已声明视图是内部专用的。基准覆盖（`scripts/bench/report.mjs` 与 `scripts/bench/runner.mjs`）要求每个已声明视图都有一条经由真实生产路由的 `tower_script` 实测行；其 N/A 表只覆盖未声明的旧名称（如 `plan`），绝不能让已声明视图获得豁免。
+
+投影范围：唯一面向 CLI 的视图账目是上述开发者基准覆盖；DSH Go 原生只读卡片是工具级的（单个通用 `tower_script` 摘要卡片，不是按视图渲染器），`domain/dsh-go-card-view.js` 导出的共享校验集合由 `INSPECT_VIEWS` 派生，并不宣称是独立目录。
 
 ### 只读清理报告（`tower.repo.cleanup({})`，#406/#407/#408/#409/#410/#411/#412）
 

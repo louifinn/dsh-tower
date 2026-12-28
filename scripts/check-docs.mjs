@@ -92,13 +92,34 @@ export function linkProblems(root = packageRoot) {
 //  - any other allowance is a file + fragment entry that carries its reason.
 const RETIRED_TOOL_NAMES = Object.keys(LEGACY_TOOL_REPLACEMENTS)
 
-/** The live tool a retired name folded into: `tower_status` -> `tower_inspect`. */
+/** The live 3.0 tool a retired name maps to: `tower_status` -> `tower_script`. */
 const REPLACEMENT_TOOL = Object.fromEntries(
   Object.entries(LEGACY_TOOL_REPLACEMENTS).map(([retired, replacement]) => [
     retired,
     replacement.match(/tower_[a-z_]+/)[0],
   ]),
 )
+
+/**
+ * The marked 2.9.0 migration note is historical: it records the merged tools
+ * that release actually shipped, and those direct ids are retired in 3.0.
+ * Pairing inside that history block therefore accepts either the current 3.0
+ * replacement tool (`tower_script`/`tower_mode`) or the historical merged tool
+ * named by the release note itself. Current-page code suggestions always use
+ * `LEGACY_TOOL_REPLACEMENTS`, which names only callable 3.0 surfaces.
+ */
+const HISTORICAL_2_9_REPLACEMENT_TOOL = Object.freeze({
+  tower_control: 'tower_mode',
+  tower_adopt: 'tower_init',
+  tower_findings: 'tower_finding',
+  tower_import_legacy: 'tower_import',
+  tower_legacy_map: 'tower_import',
+  tower_status: 'tower_inspect',
+  tower_roster: 'tower_inspect',
+  tower_diff: 'tower_inspect',
+  tower_preflight: 'tower_inspect',
+  tower_doctor: 'tower_inspect',
+})
 
 /**
  * Deliberate history that must keep naming a retired tool. Each entry is scoped
@@ -341,7 +362,12 @@ function pairsWithReplacement(block, lines, index, name) {
   if (block.pairsWithReplacement !== true) return true
   const [start, end] = listItemBounds(lines, index)
   const item = lines.slice(start, end + 1).join('\n')
-  return new RegExp(`\\b${REPLACEMENT_TOOL[name]}\\b`).test(item)
+  const live = REPLACEMENT_TOOL[name]
+  const historical = HISTORICAL_2_9_REPLACEMENT_TOOL[name]
+  return (
+    (typeof live === 'string' && new RegExp(`\\b${live}\\b`).test(item)) ||
+    (typeof historical === 'string' && new RegExp(`\\b${historical}\\b`).test(item))
+  )
 }
 
 /**
