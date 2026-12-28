@@ -34,6 +34,8 @@ import {
   parseBaseline,
   rowKey,
 } from '../bench/report.mjs'
+import { validateRunnerContext, runnerClassFromEnvironment } from '../bench/runner-class.mjs'
+import { REFERENCE_NOMINAL_MS, loadFactorFor } from '../bench/reference.mjs'
 
 export const PERF_BASELINE_FILE = 'scripts/perf-baseline.json'
 export const PERF_WAIVERS_FILE = 'scripts/perf-waivers.json'
@@ -124,6 +126,14 @@ function readGateRow(row, where) {
   if (p50 !== undefined && (typeof p50 !== 'number' || !Number.isFinite(p50) || p50 < 0)) {
     throw new TypeError(`${where}.stats.p50 must be a finite non-negative number of milliseconds when present`)
   }
+  if (row.referenceMs !== undefined) {
+    if (typeof row.referenceMs !== 'number' || !Number.isFinite(row.referenceMs) || row.referenceMs <= 0) {
+      throw new TypeError(`${where}.referenceMs must be a finite positive number of milliseconds when present`)
+    }
+  }
+  if (row.runnerClass !== undefined && row.runnerClass !== null && !nonEmpty(row.runnerClass, 240)) {
+    throw new TypeError(`${where}.runnerClass must be a non-empty string when present`)
+  }
   return {
     key: rowKey(row),
     fixture: row.fixture,
@@ -135,7 +145,47 @@ function readGateRow(row, where) {
     // two-bound rule below degenerates to the p99-only rule it replaced.
     p50Ms: p50 ?? p99,
     p99Ms: p99,
+    referenceMs: row.referenceMs ?? null,
+    runnerClass: row.runnerClass ?? null,
   }
+}
+
+function readReportRunner(report, errors) {
+  const meta = isPlainObject(report) ? report.meta : null
+  if (!isPlainObject(meta)) return { runnerClass: null, runner: null }
+  if (meta.runner !== undefined && meta.runner !== null) {
+    const problems = validateRunnerContext(meta.runner)
+    if (problems.length > 0) {
+      for (const problem of problems) errors.push(`report meta.runner: ${problem}`)
+      return { runnerClass: null, runner: null }
+    }
+    if (meta.runnerClass !== undefined && meta.runnerClass !== meta.runner.runnerClass) {
+      errors.push(`report meta.runnerClass ${JSON.stringify(meta.runnerClass)} disagrees with meta.runner.runnerClass ${JSON.stringify(meta.runner.runnerClass)}`)
+    }
+    return { runnerClass: meta.runner.runnerClass, runner: meta.runner }
+  }
+  if (typeof meta.runnerClass === 'string' && meta.runnerClass.trim().length > 0) {
+    const runner = {
+      runnerClass: meta.runnerClass.trim(),
+      os: meta.environment?.platform ?? meta.environment?.os ?? 'unknown',
+      label: typeof meta.runnerLabel === 'string' && meta.runnerLabel.trim() ? meta.runnerLabel.trim() : 'unlabelled',
+    }
+    return { runnerClass: runner.runnerClass, runner }
+  }
+  const derived = runnerClassFromEnvironment(meta.environment)
+  if (derived) {
+    return {
+      runnerClass: derived,
+      runner: {
+        runnerClass: derived,
+        os: meta.environment.platform ?? meta.environment.os ?? 'unknown',
+        label: 'unlabelled',
+        node: meta.environment.node ?? undefined,
+        arch: meta.environment.arch ?? undefined,
+      },
+    }
+  }
+  return { runnerClass: null, runner: null }
 }
 
 function indexRows(rows, where, errors) {
@@ -380,29 +430,90 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
     }
   }
 
+  // --- report runner provenance --------------------------------------------
+  const reportRunnerInfo = readReportRunner(isPlainObject(report) ? report : null, errors)
+  let reportRunnerClass = reportRunnerInfo.runnerClass
+  let reportRunner = reportRunnerInfo.runner
+  if (isPlainObject(report) && Array.isArray(report.rows)) {
+    const rowClasses = new Set(
+      report.rows
+        .filter((row) => isPlainObject(row) && typeof row.runnerClass === 'string' && row.runnerClass.trim().length > 0)
+        .map((row) => row.runnerClass),
+    )
+    if (rowClasses.size > 1) {
+      errors.push(`report rows mix runner classes (${[...rowClasses].sort().join(', ')}); mixed-host rows cannot be compared as one measurement`)
+    } else if (rowClasses.size === 1) {
+      const [rowClass] = rowClasses
+      if (reportRunnerClass === null) {
+        reportRunnerClass = rowClass
+        reportRunner = {
+          runnerClass: rowClass,
+          os: report?.meta?.environment?.platform ?? report?.meta?.environment?.os ?? 'unknown',
+          label: 'unlabelled-from-rows',
+        }
+      } else if (reportRunnerClass !== rowClass) {
+        errors.push(
+          `report rows name runner class ${JSON.stringify(rowClass)} but report meta names ${JSON.stringify(reportRunnerClass)}; mixed-host rows cannot be compared as one measurement`,
+        )
+      }
+    }
+  }
+
   // --- baseline -------------------------------------------------------------
   const parsedBaseline = parseBaselineInput(baseline, errors)
   let baselineRows = new Map()
+  let matchedCapture = null
+  const baselineCaptures = []
   if (parsedBaseline) {
+    const topClass = parsedBaseline.provenance.runner.runnerClass
+    baselineCaptures.push({
+      runnerClass: topClass,
+      provenance: parsedBaseline.provenance,
+      measurement: parsedBaseline.measurement,
+      rows: parsedBaseline.rows,
+    })
+    for (const capture of parsedBaseline.additionalCaptures ?? []) {
+      baselineCaptures.push({
+        runnerClass: capture.provenance.runner.runnerClass,
+        provenance: capture.provenance,
+        measurement: capture.measurement,
+        rows: capture.rows,
+      })
+    }
     if (!Array.isArray(parsedBaseline.rows) || parsedBaseline.rows.length === 0) {
       errors.push('baseline has no recorded call-SLO rows')
+    } else if (reportRunnerClass === null) {
+      errors.push(
+        `report has no runner-class provenance (meta.runner.runnerClass is required); cannot compare it with baseline runner class ${JSON.stringify(topClass)} — cross-class wall-clock timings are not comparable`,
+      )
     } else {
-      baselineRows = indexRows(parsedBaseline.rows, 'baseline rows', errors)
+      matchedCapture = baselineCaptures.find((capture) => capture.runnerClass === reportRunnerClass) ?? null
+      if (!matchedCapture) {
+        errors.push(
+          `report runner class ${JSON.stringify(reportRunnerClass)} does not match any baseline runner class (${baselineCaptures.map((capture) => capture.runnerClass).join(', ')}); cross-class wall-clock timings are not comparable — run the benchmark on a recorded runner class or recapture the baseline on this runner class`,
+        )
+      } else {
+        baselineRows = indexRows(matchedCapture.rows, 'baseline rows', errors)
+      }
     }
-    // A p99 is only comparable across the same measurement configuration.
+    // A p99 is only comparable across the same measurement configuration of
+    // the MATCHED runner-class capture (#417/R467). An additional capture
+    // carries its own measurement block and must not be validated against the
+    // primary capture's parameters.
     const reportParams = isPlainObject(report?.meta?.parameters) ? report.meta.parameters : null
-    const baselineParams = isPlainObject(parsedBaseline.measurement) ? parsedBaseline.measurement : null
+    const baselineParams = matchedCapture && isPlainObject(matchedCapture.measurement) ? matchedCapture.measurement : null
     if (reportParams && baselineParams) {
+      const captureLabel = `runner class ${JSON.stringify(matchedCapture.runnerClass)}`
       for (const field of ['repetitions', 'warmup', 'slowDiskDelayMs']) {
         const measured = reportParams[field]
         const recorded = baselineParams[field]
         if (typeof measured !== 'number' || !Number.isFinite(measured)) {
           errors.push(`report meta.parameters.${field} must be a finite number (got ${JSON.stringify(measured)})`)
         } else if (typeof recorded !== 'number' || !Number.isFinite(recorded)) {
-          errors.push(`baseline measurement.${field} must be a finite number (got ${JSON.stringify(recorded)})`)
+          errors.push(`baseline measurement.${field} must be a finite number for ${captureLabel} (got ${JSON.stringify(recorded)})`)
         } else if (measured !== recorded) {
           errors.push(
-            `report measurement ${field}=${JSON.stringify(measured)} differs from the baseline measurement ${field}=${JSON.stringify(recorded)}; run the benchmark with the baseline configuration`,
+            `report measurement ${field}=${JSON.stringify(measured)} differs from the baseline measurement ${field}=${JSON.stringify(recorded)} for ${captureLabel}; run the benchmark with the baseline configuration`,
           )
         }
       }
@@ -411,11 +522,11 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
       if (!Array.isArray(reportFixtures) || !reportFixtures.every((entry) => typeof entry === 'string')) {
         errors.push('report meta.parameters.fixtures must be an array of fixture names')
       } else if (!Array.isArray(baselineFixtures) || !baselineFixtures.every((entry) => typeof entry === 'string')) {
-        errors.push('baseline measurement.fixtures must be an array of fixture names')
+        errors.push(`baseline measurement.fixtures must be an array of fixture names for ${captureLabel}`)
       } else {
         const left = [...reportFixtures].sort().join(',')
         const right = [...baselineFixtures].sort().join(',')
-        if (left !== right) errors.push(`report fixtures (${left}) differ from the baseline fixtures (${right})`)
+        if (left !== right) errors.push(`report fixtures (${left}) differ from the baseline fixtures (${right}) for ${captureLabel}`)
       }
     }
   }
@@ -476,12 +587,53 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
   // --- compare common rows --------------------------------------------------
   const allBreaches = []
   const tailSpikes = []
+  const loadAdjustments = []
   if (thresholdOk) {
     const ceiling = thresholds.ciCoarseCeilingMs
     const tolerance = thresholds.baselineRegressionTolerancePct
+    const baselineReferenceDefault = (() => {
+      const observed = parsedBaseline?.measurement?.reference?.observedMedianMs
+      if (typeof observed === 'number' && Number.isFinite(observed) && observed > 0) return observed
+      // #417: baseline rows captured before per-row reference samples existed
+      // use the timer workload's nominal healthy delay. Legacy synthetic
+      // baselines without a real report never carry report reference samples,
+      // so the fallback is inert for them.
+      return REFERENCE_NOMINAL_MS
+    })()
     for (const [key, row] of reportRows) {
       const base = baselineRows.get(key)
       if (!base) continue
+      // #417: same-class only. A row's in-job reference sample scales the
+      // positive-tolerance baseline allowance by the observed runner load.
+      // The absolute ceiling is never scaled, and strict tolerance 0 never
+      // scales either. The scale is reported in every affected row/result.
+      const reportReferenceMs = row.referenceMs
+      const baselineReferenceMs =
+        typeof base.referenceMs === 'number' && Number.isFinite(base.referenceMs) && base.referenceMs > 0
+          ? base.referenceMs
+          : baselineReferenceDefault
+      const loadFactor =
+        tolerance > 0 && typeof reportReferenceMs === 'number' && reportReferenceMs > 0
+          ? loadFactorFor(reportReferenceMs, baselineReferenceMs)
+          : 1
+      const effectiveBaselineP99Ms = base.p99Ms * loadFactor
+      const effectiveBaselineP50Ms = base.p50Ms * loadFactor
+      if (loadFactor > 1) {
+        loadAdjustments.push({
+          key,
+          fixture: row.fixture,
+          tool: row.tool,
+          view: row.view,
+          variant: row.variant,
+          referenceMs: reportReferenceMs,
+          baselineReferenceMs,
+          loadFactor,
+          baselineP99Ms: base.p99Ms,
+          loadAdjustedBaselineP99Ms: round2(effectiveBaselineP99Ms),
+          baselineP50Ms: base.p50Ms,
+          loadAdjustedBaselineP50Ms: round2(effectiveBaselineP50Ms),
+        })
+      }
       const common = {
         key,
         fixture: row.fixture,
@@ -492,6 +644,11 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
         baselineP99Ms: base.p99Ms,
         measuredP50Ms: row.p50Ms,
         baselineP50Ms: base.p50Ms,
+        loadFactor,
+        referenceMs: typeof reportReferenceMs === 'number' ? reportReferenceMs : null,
+        baselineReferenceMs,
+        loadAdjustedBaselineP99Ms: round2(effectiveBaselineP99Ms),
+        loadAdjustedBaselineP50Ms: round2(effectiveBaselineP50Ms),
       }
       if (row.p99Ms > ceiling) {
         allBreaches.push({
@@ -506,20 +663,20 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
       let allowedP99Ms = base.p99Ms
       let allowedP50Ms = base.p50Ms
       let noiseFloorMs = 0
-      const allowanceOf = (baselineValue) => {
-        if (baselineValue === 0) return 0
-        if (tolerance === 0) return baselineValue
-        return baselineValue + Math.max((baselineValue * tolerance) / 100, NOISE_FLOOR_MS)
+      const allowanceOf = (effectiveBaselineValue) => {
+        if (effectiveBaselineValue === 0) return 0
+        if (tolerance === 0) return effectiveBaselineValue
+        return effectiveBaselineValue + Math.max((effectiveBaselineValue * tolerance) / 100, NOISE_FLOOR_MS)
       }
-      const exceedsAllowance = (measured, baselineValue) => {
-        if (baselineValue === 0) return measured > 0
-        if (tolerance === 0) return measured > baselineValue
+      const exceedsAllowance = (measured, effectiveBaselineValue) => {
+        if (effectiveBaselineValue === 0) return measured > 0
+        if (tolerance === 0) return measured > effectiveBaselineValue
         // Rework F197: allowed = baseline + max(baseline * tolerance% , floor).
         // Relative branch is cross-multiplied so an exact percentage boundary
         // is not turned into a breach by floating-point rounding; the floor
-        // branch compares integer millisecond deltas against NOISE_FLOOR_MS.
-        const exceedsRelative = (measured - baselineValue) * 100 > tolerance * baselineValue
-        const exceedsFloor = measured - baselineValue > NOISE_FLOOR_MS
+        // branch compares millisecond deltas against NOISE_FLOOR_MS.
+        const exceedsRelative = (measured - effectiveBaselineValue) * 100 > tolerance * effectiveBaselineValue
+        const exceedsFloor = measured - effectiveBaselineValue > NOISE_FLOOR_MS
         // allowed = baseline + max(relativeAllowance, floor): a breach requires
         // exceeding the larger allowance, so both bounds must be exceeded.
         return exceedsRelative && exceedsFloor
@@ -527,30 +684,22 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
       if (base.p99Ms > 0) {
         const rawPct = ((row.p99Ms - base.p99Ms) / base.p99Ms) * 100
         regressionPct = round2(rawPct)
-        allowedP99Ms = allowanceOf(base.p99Ms)
-        allowedP50Ms = allowanceOf(base.p50Ms)
+        allowedP99Ms = round2(allowanceOf(effectiveBaselineP99Ms))
+        allowedP50Ms = round2(allowanceOf(effectiveBaselineP50Ms))
         if (tolerance === 0) {
-          // Strict mode: any increase fails; the noise floor never applies.
+          // Strict mode: any increase fails; the noise floor and load scaling never apply.
           regresses = row.p99Ms > base.p99Ms
         } else {
           noiseFloorMs = NOISE_FLOOR_MS
           // Rework F199: a five-sample p99 is the row maximum, so a lone shared-
           // runner hiccup is not a regression unless the median moved too.
-          const tailRegresses = exceedsAllowance(row.p99Ms, base.p99Ms)
-          const medianRegresses = exceedsAllowance(row.p50Ms, base.p50Ms)
+          const tailRegresses = exceedsAllowance(row.p99Ms, effectiveBaselineP99Ms)
+          const medianRegresses = exceedsAllowance(row.p50Ms, effectiveBaselineP50Ms)
           regresses = tailRegresses && medianRegresses
           if (tailRegresses && !medianRegresses) {
             tailSpikes.push({
-              key,
-              fixture: row.fixture,
-              tool: row.tool,
-              view: row.view,
-              variant: row.variant,
-              measuredP99Ms: row.p99Ms,
-              baselineP99Ms: base.p99Ms,
+              ...common,
               allowedP99Ms,
-              measuredP50Ms: row.p50Ms,
-              baselineP50Ms: base.p50Ms,
               allowedP50Ms,
             })
           }
@@ -596,12 +745,14 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
   for (const row of reportRows.values()) {
     if (!worstRow || row.p99Ms > worstRow.p99Ms) worstRow = row
   }
+  const matchedProvenance = matchedCapture?.provenance ?? parsedBaseline?.provenance ?? null
   const result = {
     ok: errors.length === 0 && failures.length === 0,
     errors,
     failures,
     waived,
     tailSpikes,
+    loadAdjustments,
     rowsChecked: reportRows.size,
     thresholds: thresholdOk
       ? {
@@ -610,8 +761,22 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
         }
       : null,
     today: typeof today === 'string' ? today : null,
-    baselineSourceCommit: parsedBaseline?.provenance?.sourceCommit ?? null,
-    baselineMeasurement: parsedBaseline?.measurement ?? null,
+    reportRunnerClass: reportRunnerClass ?? null,
+    reportRunner: reportRunner ?? null,
+    baselineRunnerClass: matchedCapture?.runnerClass ?? null,
+    baselineRunner: matchedProvenance?.runner ?? null,
+    baselineRunnerClasses: baselineCaptures.map((capture) => capture.runnerClass),
+    baselineProvenance: matchedProvenance
+      ? {
+          runnerClass: matchedProvenance.runner?.runnerClass ?? null,
+          sourceCommit: matchedProvenance.sourceCommit ?? null,
+          sourceDirty: matchedProvenance.sourceDirty ?? null,
+          runner: matchedProvenance.runner ?? null,
+        }
+      : null,
+    sameRunnerClass: Boolean(matchedCapture && reportRunnerClass && matchedCapture.runnerClass === reportRunnerClass),
+    baselineSourceCommit: matchedProvenance?.sourceCommit ?? null,
+    baselineMeasurement: matchedCapture?.measurement ?? null,
     reportRecordedAt: typeof report?.meta?.generatedAt === 'string' ? report.meta.generatedAt : null,
     referencedWaivers: requestedIds,
     activeWaivers: activeWaivers.map((waiver) => ({ id: waiver.id, owner: waiver.owner, expires: waiver.expires })),
@@ -621,15 +786,30 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
   return result
 }
 
+function formatRunnerProvenance(runner, fallbackClass) {
+  if (!isPlainObject(runner)) return fallbackClass ? `runner class ${fallbackClass}` : 'unprovenanced'
+  const details = []
+  if (runner.label) details.push(`label ${runner.label}`)
+  if (runner.image?.id) details.push(`image ${runner.image.id}${runner.image.version ? `@${runner.image.version}` : ''}`)
+  if (runner.node) details.push(`node ${runner.node}`)
+  if (runner.cpu?.model) details.push(`cpu ${runner.cpu.model} ×${runner.cpu.count ?? '?'}`)
+  if (isPlainObject(runner.load)) details.push(`load ${runner.load.oneMinute}/${runner.load.fiveMinutes}/${runner.load.fifteenMinutes}`)
+  return `runner class ${runner.runnerClass ?? fallbackClass}${details.length ? ` (${details.join(', ')})` : ''}`
+}
+
 function formatBreachNumbers(breach) {
   if (breach.class === BREACH_ABSOLUTE) {
     return `measured p99=${breach.measuredP99Ms}ms, ceiling=${breach.ceilingMs}ms, baseline p99=${breach.baselineP99Ms}ms`
   }
   const regression = breach.regressionUnbounded ? 'unbounded (baseline p99=0ms)' : `${breach.regressionPct}%`
+  const loadNote =
+    typeof breach.loadFactor === 'number' && breach.loadFactor > 1
+      ? `, runner-load factor=${breach.loadFactor}x (reference ${breach.referenceMs}ms vs baseline ${breach.baselineReferenceMs}ms, effective baseline p99=${breach.loadAdjustedBaselineP99Ms}ms, effective baseline p50=${breach.loadAdjustedBaselineP50Ms}ms)`
+      : ''
   const bounds =
     breach.regressionUnbounded
       ? ''
-      : `, noise floor=${breach.noiseFloorMs}ms, allowed p99=${breach.allowedP99Ms}ms, measured p50=${breach.measuredP50Ms}ms, baseline p50=${breach.baselineP50Ms}ms, allowed p50=${breach.allowedP50Ms}ms`
+      : `, noise floor=${breach.noiseFloorMs}ms, allowed p99=${breach.allowedP99Ms}ms, measured p50=${breach.measuredP50Ms}ms, baseline p50=${breach.baselineP50Ms}ms, allowed p50=${breach.allowedP50Ms}ms${loadNote}`
   return `measured p99=${breach.measuredP99Ms}ms, baseline p99=${breach.baselineP99Ms}ms, tolerance=${breach.tolerancePct}%, regression=${regression}${bounds}`
 }
 
@@ -651,6 +831,11 @@ export function formatGateReport(result, paths = {}) {
   const tailNote = tailSpikes.length > 0
     ? `; ${tailSpikes.length} tail spike(s) ignored because the median stayed within its allowance`
     : ''
+  const loadAdjustments = Array.isArray(result.loadAdjustments) ? result.loadAdjustments : []
+  const loadNote = loadAdjustments.length > 0
+    ? `; ${loadAdjustments.length} row(s) explicitly scaled by the in-job reference sample`
+    : ''
+  const runnerNote = result.reportRunnerClass && result.sameRunnerClass ? ` on runner class ${result.reportRunnerClass}` : ''
   if (result.ok) {
     const waivedNote = result.waived.length > 0 ? `; ${result.waived.length} breach(es) waived by referenced waivers` : ''
     const floorNote = result.thresholds && result.thresholds.baselineRegressionTolerancePct > 0
@@ -660,12 +845,27 @@ export function formatGateReport(result, paths = {}) {
       ? `; ceiling ${result.thresholds.ciCoarseCeilingMs}ms, baseline-regression tolerance ${result.thresholds.baselineRegressionTolerancePct}%${floorNote}`
       : ''
     lines.push(
-      `perf gate: PASS — ${result.rowsChecked} ${rowWord} checked${where}${thresholdNote}; 0 failing breach(es)${waivedNote}${tailNote}; slowest measured p99 ${result.worstMeasuredP99Ms}ms; report recorded ${result.reportRecordedAt ?? 'at an unknown time'}`,
+      `perf gate: PASS — ${result.rowsChecked} ${rowWord} checked${where}${runnerNote}${thresholdNote}; 0 failing breach(es)${waivedNote}${tailNote}${loadNote}; slowest measured p99 ${result.worstMeasuredP99Ms}ms; report recorded ${result.reportRecordedAt ?? 'at an unknown time'}`,
     )
   } else {
     lines.push(
-      `perf gate: FAIL — ${result.rowsChecked} ${rowWord} checked${where}; ${result.failures.length} failing breach(es), ${result.waived.length} waived, ${result.errors.length} error(s)${tailNote}`,
+      `perf gate: FAIL — ${result.rowsChecked} ${rowWord} checked${where}${runnerNote}; ${result.failures.length} failing breach(es), ${result.waived.length} waived, ${result.errors.length} error(s)${tailNote}${loadNote}`,
     )
+  }
+  // Surface the provenance of both sides even on success, so a reader can see
+  // which runner class was compared and what image/CPU/load it was measured on.
+  if (result.reportRunner || result.baselineRunner || result.reportRunnerClass || result.baselineRunnerClass) {
+    const reportSide = result.reportRunner || result.reportRunnerClass
+      ? formatRunnerProvenance(result.reportRunner, result.reportRunnerClass)
+      : 'unprovenanced'
+    const baselineSide = result.baselineRunner || result.baselineRunnerClass
+      ? formatRunnerProvenance(result.baselineRunner, result.baselineRunnerClass)
+      : 'unprovenanced'
+    const classes = Array.isArray(result.baselineRunnerClasses) && result.baselineRunnerClasses.length > 1
+      ? ` [captured classes: ${result.baselineRunnerClasses.join(', ')}]`
+      : ''
+    const relation = result.sameRunnerClass ? 'same-class comparison' : 'no cross-class comparison applied'
+    lines.push(`perf gate: provenance — report ${reportSide}; baseline ${baselineSide}${classes}; ${relation}`)
   }
   for (const error of result.errors) lines.push(`perf gate: error — ${error}`)
   for (const breach of result.failures) lines.push(formatBreach('perf gate: breach', breach))
@@ -677,6 +877,11 @@ export function formatGateReport(result, paths = {}) {
   for (const spike of tailSpikes) {
     lines.push(
       `perf gate: note — [tail-spike] ${describeRow(spike)}: measured p99=${spike.measuredP99Ms}ms exceeds allowed p99=${spike.allowedP99Ms}ms, but measured p50=${spike.measuredP50Ms}ms stays within allowed p50=${spike.allowedP50Ms}ms, so the row is not a sustained regression`,
+    )
+  }
+  for (const adjustment of loadAdjustments) {
+    lines.push(
+      `perf gate: note — [runner-load] ${describeRow(adjustment)}: in-job reference ${adjustment.referenceMs}ms vs baseline reference ${adjustment.baselineReferenceMs}ms (factor ${adjustment.loadFactor}x); positive-tolerance allowances scaled explicitly to effective baseline p99=${adjustment.loadAdjustedBaselineP99Ms}ms and p50=${adjustment.loadAdjustedBaselineP50Ms}ms; absolute ceiling unchanged`,
     )
   }
   return `${lines.join('\n')}\n`

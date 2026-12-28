@@ -124,6 +124,8 @@ export function summarizeBenchReport(report, targets) {
   const meta = isPlainObject(report.meta) ? report.meta : null
   let recordedAt = null
   let sourceCommit = null
+  let runnerClass = null
+  let runner = null
   if (!meta) {
     provenanceProblems.push('meta is missing')
   } else {
@@ -134,6 +136,16 @@ export function summarizeBenchReport(report, targets) {
     const commit = source && typeof source.commit === 'string' ? source.commit : ''
     if (GIT_COMMIT_SHA.test(commit)) sourceCommit = commit
     else provenanceProblems.push('meta.source.commit is missing or not a full 40-character git commit')
+    if (meta.runner !== undefined && meta.runner !== null) {
+      if (!isPlainObject(meta.runner) || typeof meta.runner.runnerClass !== 'string' || meta.runner.runnerClass.trim().length === 0) {
+        provenanceProblems.push('meta.runner.runnerClass is missing or not a usable runner-class name')
+      } else {
+        runner = meta.runner
+        runnerClass = meta.runner.runnerClass.trim()
+      }
+    } else if (typeof meta.runnerClass === 'string' && meta.runnerClass.trim().length > 0) {
+      runnerClass = meta.runnerClass.trim()
+    }
   }
   const sourceDirty = meta && typeof meta.source?.dirty === 'boolean' ? meta.source.dirty : null
   const provenance = {
@@ -141,6 +153,8 @@ export function summarizeBenchReport(report, targets) {
     sourceCommit,
     sourceDirty,
     recordedAt,
+    runnerClass,
+    runner,
     problems: provenanceProblems,
   }
   return {
@@ -148,6 +162,8 @@ export function summarizeBenchReport(report, targets) {
     recordedAt,
     sourceCommit,
     sourceDirty,
+    runnerClass,
+    runner,
     provenance,
     sync: {
       targetMs: syncTarget,

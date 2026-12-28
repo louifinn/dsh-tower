@@ -153,7 +153,10 @@ export async function perfLatencyCheck(tower, config = {}) {
     ? `${summary.sourceCommit.slice(0, 12)}${summary.sourceDirty === true ? ' (dirty)' : ''}`
     : 'unknown tip'
   const recorded = summary.recordedAt ?? 'unknown time'
-  const provenanceLine = `latest recorded benchmark run: tip ${commit}, recorded at ${recorded}`
+  const runnerLabel = summary.runnerClass
+    ? `, runner class ${summary.runnerClass}${summary.runner?.label ? ` (label ${summary.runner.label}, os ${summary.runner.os ?? 'unknown'}${summary.runner.image?.id ? `, image ${summary.runner.image.id}` : ''})` : ''}`
+    : ''
+  const provenanceLine = `latest recorded benchmark run: tip ${commit}, recorded at ${recorded}${runnerLabel}`
   const asyncNote = `async acceptance target ${summary.async.targetMs}ms not applicable (no async tool measured)`
   if (summary.sync.status === 'pass') {
     const worst = summary.sync.worstRow

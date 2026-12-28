@@ -36,6 +36,8 @@ import {
   coverageSummary,
 } from './report.mjs'
 import { QUANTILE_METHOD } from './stats.mjs'
+import { collectRunnerContext } from './runner-class.mjs'
+import { REFERENCE_DELAY_MS, REFERENCE_NOMINAL_MS, REFERENCE_WORKLOAD, measureReference } from './reference.mjs'
 
 export const DEFAULT_REPETITIONS = 15
 export const DEFAULT_WARMUP = 2
@@ -146,6 +148,10 @@ async function measureCase(harness, benchCase, fixture, repetitions, warmup) {
     const warm = await callRegisteredTool(harness.tools, benchCase.tool, args, exec)
     readEnvelope(warm, `${label} warm-up ${index + 1}`)
   }
+  // #417 in-job reference sample: a tiny timer workload measured around the
+  // row, independent of Tower code. The gate uses it only to distinguish a
+  // loaded runner from a sustained code regression, and reports any scaling.
+  const referenceBefore = await measureReference()
   const samplesMs = []
   const flags = []
   for (let index = 0; index < repetitions; index += 1) {
@@ -154,7 +160,8 @@ async function measureCase(harness, benchCase, fixture, repetitions, warmup) {
     samplesMs.push(envelope.durationMs)
     flags.push(classifyResultFlags(result))
   }
-  return buildRow({
+  const referenceAfter = await measureReference()
+  const row = buildRow({
     fixture: fixture.id,
     tool: benchCase.tool,
     view: benchCase.view,
@@ -162,6 +169,7 @@ async function measureCase(harness, benchCase, fixture, repetitions, warmup) {
     samplesMs,
     flags,
   })
+  return { ...row, referenceMs: Math.max(referenceBefore.medianMs, referenceAfter.medianMs) }
 }
 
 /**
@@ -290,13 +298,31 @@ export async function runBenchmark(options = {}) {
     viewNa: NA_INSPECT_VIEWS,
   })
   failures.push(...coverage.problems)
+  const runnerContext = collectRunnerContext()
+  const rowReferences = rows.map((row) => row.referenceMs).filter((value) => typeof value === 'number' && Number.isFinite(value))
+  const sortedReferences = [...rowReferences].sort((left, right) => left - right)
+  const referenceMedian = sortedReferences.length === 0
+    ? null
+    : sortedReferences.length % 2 === 0
+      ? (sortedReferences[sortedReferences.length / 2 - 1] + sortedReferences[sortedReferences.length / 2]) / 2
+      : sortedReferences[Math.floor(sortedReferences.length / 2)]
   const report = buildReport({
     meta: {
       fixtureVersion: FIXTURE_VERSION,
       generatedAt: new Date().toISOString(),
       harness: 'scripts/bench-tools.mjs',
       source: { commit: source.commit ?? null, dirty: source.dirty === true },
-      environment: { node: process.version, platform: process.platform, arch: process.arch },
+      environment: { node: runnerContext.node, platform: runnerContext.platform, arch: runnerContext.arch },
+      runner: runnerContext,
+      runnerClass: runnerContext.runnerClass,
+      calibration: {
+        workload: REFERENCE_WORKLOAD,
+        delayMs: REFERENCE_DELAY_MS,
+        nominalMs: REFERENCE_NOMINAL_MS,
+        samplesMs: rowReferences,
+        medianMs: referenceMedian,
+        maxMs: rowReferences.length === 0 ? null : Math.max(...rowReferences),
+      },
       parameters: {
         fixtures: settings.fixtures,
         repetitions: settings.repetitions,
