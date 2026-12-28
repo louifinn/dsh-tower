@@ -169,7 +169,7 @@ test('merge runs git outside the state lock with the intent already recorded', a
   }
 })
 
-test('a concurrent state bump during the merge does not corrupt state', async () => {
+test('a concurrent state bump during the merge preserves both the external write and the landed merge on the first call (#419)', async () => {
   const ctx = await reviewedMission('dsh-tower-merge-two-phase-concurrent-')
   try {
     const before = readState(ctx.tower)
@@ -210,28 +210,32 @@ test('a concurrent state bump during the merge does not corrupt state', async ()
     }
 
     const result = await ctx.tower.merge({ missionId: 'M1', activity: {} })
+    const landedTip = git(ctx.repo, ['rev-parse', 'HEAD'])
     assert.equal(bumped, true)
-    assert.equal(result.ok, false)
-    assert.equal(result.blockers[0].code, 'stale-base')
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(result.mergedCommit, landedTip, 'the first call reports the commit it created')
+    assert.equal(result.reconciled, true, 'the landed merge is recorded on the fresh state with a reconciliation marker')
+    assert.equal(result.baseTip, baseTip)
+    assert.equal(result.branchTip, branchTip)
+    assert.deepEqual(result.parents, [baseTip, branchTip])
 
-    // The landed commit must be preserved as a pending intent, not lost, and the
+    // The landed commit must be recorded on the fresh state, not lost, and the
     // concurrent writer's update must survive.
     const after = readState(ctx.tower)
     validateState(after, ctx.tower.paths.state)
-    assert.equal(after.missions[0].status, 'completed')
+    assert.equal(after.missions[0].status, 'merged')
+    assert.equal(after.missions[0].mergedCommit, landedTip)
     assert.ok(after.missions[0].notes.includes('concurrent state bump'))
-    assert.equal(after.mergeIntent.missionId, 'M1')
-    assert.equal(after.mergeIntent.baseTip, baseTip)
-    assert.equal(after.mergeIntent.branchTip, branchTip)
+    assert.equal(after.mergeIntent ?? null, null, 'the consumed intent is cleared')
     assert.ok(after.revision > before.revision)
-    const landedTip = git(ctx.repo, ['rev-parse', 'HEAD'])
     assert.notEqual(landedTip, baseTip, 'the merge commit did land')
 
-    // Retrying reconciles the retained intent instead of merging a second time.
+    // A second call is the ordinary already-merged read: no new merge commit.
     const retried = await ctx.tower.merge({ missionId: 'M1', activity: {} })
     assert.equal(retried.ok, true, JSON.stringify(retried))
-    assert.equal(retried.reconciled, true)
-    assert.equal(git(ctx.repo, ['rev-parse', 'HEAD']), landedTip, 'retry must not create another merge commit')
+    assert.equal(retried.alreadyMerged, true)
+    assert.equal(retried.mergedCommit, landedTip)
+    assert.equal(git(ctx.repo, ['rev-parse', 'HEAD']), landedTip, 'a retry must not create another merge commit')
 
     const final = readState(ctx.tower)
     validateState(final, ctx.tower.paths.state)

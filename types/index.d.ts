@@ -112,6 +112,27 @@ export type ReviewMode = 'off' | 'optional' | 'required'
 export interface Blocker {
   code: string
   detail: string
+  /** Optional structured facts for the same blocker (for example `landed: true`). */
+  details?: Record<string, unknown>
+}
+
+/**
+ * #419: fields a refused first-call merge adds when Git already created the
+ * verified `--no-ff` commit but its Tower record could not be written. It is
+ * never success (`ok: false`, `stale-base` blocker); `mergeLanded` and the
+ * landed commit let a caller distinguish "already merged, only recording needs
+ * this exact call" from "not merged" without inspecting Git.
+ */
+export interface LandedMergeRecovery {
+  mergeLanded: true
+  mergedCommit: string
+  landedCommit: string
+  newTip: string
+  baseTip?: string
+  branchTip?: string
+  /** Exact call that reconciles the retained landed merge, e.g. `tower_merge({ missionId: "M1" })`. */
+  reconcile: string
+  nextAction: string
 }
 
 /**
@@ -1101,6 +1122,18 @@ export interface CleanupView {
   plan: CleanupPlan
   /** #408/#409/#410/#411/#412: bounded recent actual cleanup activity window with explicit truncation and per-category outcome counts (abandoned worktree/review-checkout events share these categories). */
   activity: CleanupActivityWindow
+}
+
+/**
+ * #418: per-repository foreground coordination view of the Host cleanup
+ * runtime. While `foreground > 0` an interactive tool, facade call or
+ * background job is preparing/committing state for this repository, so a
+ * debounced round is not started; a fired or queued window becomes one
+ * coalesced `deferred` round re-armed after the section settles.
+ */
+export interface CleanupForegroundState {
+  foreground: number
+  deferred: boolean
 }
 export interface Finding {
   id: string

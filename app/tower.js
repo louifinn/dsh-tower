@@ -723,8 +723,41 @@ export class Tower {
     return diff(this, input)
   }
 
+  /**
+   * #418: hold the repo's cleanup foreground section for a direct Tower
+   * operation. The Host wrappers already do this for every tool/facade/job
+   * call; direct embedder calls to merge/teardown get the same guarantee when
+   * a cleanup runtime adapter is attached to this Tower. Advisory only.
+   * @template T
+   * @param {() => Promise<T>} operation
+   * @returns {Promise<T>}
+   */
+  async withCleanupForeground(operation) {
+    const cleanup = /** @type {any} */ (this).cleanupRuntime
+    let held = false
+    if (cleanup && typeof cleanup.beginForeground === 'function') {
+      try {
+        await cleanup.beginForeground(this)
+        held = true
+      } catch {
+        held = false
+      }
+    }
+    try {
+      return await operation()
+    } finally {
+      if (held && typeof cleanup.endForeground === 'function') {
+        try {
+          cleanup.endForeground(this)
+        } catch {
+          // leaving foreground mode is advisory; the operation already settled
+        }
+      }
+    }
+  }
+
   async merge(input) {
-    return merge(this, input, { describeGitFailure, mergeTimeoutMs, commitParents, removeStaleGitLocks, MERGE_MAX_BUFFER })
+    return this.withCleanupForeground(() => merge(this, input, { describeGitFailure, mergeTimeoutMs, commitParents, removeStaleGitLocks, MERGE_MAX_BUFFER }))
   }
 
   async rebase(input) {
@@ -732,7 +765,7 @@ export class Tower {
   }
 
   async teardown(input) {
-    return teardown(this, input)
+    return this.withCleanupForeground(() => teardown(this, input))
   }
 
   async status(input = {}) {

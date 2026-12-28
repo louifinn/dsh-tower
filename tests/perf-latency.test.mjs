@@ -130,12 +130,13 @@ function makeCtx(deps) {
       callback(ctx)
     },
   }
-  // #408 made automatic cleanup default-on: durable writes during fixture
+  // #408/#418 made automatic cleanup default-on: durable writes during fixture
   // seeding arm its 250 ms repo timer, and the real background round then loads
-  // state while this file is counting one tool call. Inject a no-op round so the
-  // counters attribute only the measured call; the runtime's scheduling and
-  // round behavior is covered by tests/cleanup-runtime.test.mjs.
-  registerTowerTools(ctx, { deps, cleanupRuntime: { runRound: async () => null } })
+  // state while this file is counting one tool call. The ordinary-host
+  // `cleanup: false` seam removes the background writer without a partial
+  // runtime mock; scheduling and round behavior stay covered by
+  // tests/cleanup-runtime.test.mjs and tests/cleanup-race.test.mjs.
+  registerTowerTools(ctx, { deps, cleanup: false })
   withRepoRootCwd(tools)
   return { ctx, tools }
 }
