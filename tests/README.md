@@ -230,6 +230,202 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 3.0.0-rc.5 release evidence (2026-12-29)
+
+3.0.0-rc.5 is a **pre-release candidate** of 3.0.0 (release channel `next` only, never `latest`;
+not stable 3.0.0), prepared on the `release/3.0.0-rc.5` line after rc.4. It is a stability and
+host-compatibility wave only (#416–#422 and #442, missions M356–M361): it adds no features and
+does not re-list 3.0 behavior. Every rc.1 breaking change, migration step and default still
+applies, as do the rc.2 platform-shell behavior, the rc.3 completion/briefing/stress fixes and the
+rc.4 default-on automatic cleanup. Per ADR 0024, cutting rc.5 resets the 72-hour soak, which
+restarts from rc.5 publication. Publication to npm `next` is performed by the human repository
+owner after this preparation commit; only after that publish succeeds do the annotated tag, tag CI
+and the GitHub Release follow. This block makes no CI and no rc.5 publication claim. State stays
+schema **v5**: no state field or schema version changes and there is no data migration. No runtime
+config key, default, facade method, tool, event, error code
+or blocker code is added, removed or rewritten. The Host hard floor is unchanged (`0.3.0-rc.2+`
+with `ctx.ptcRuntime`), the Node floor stays `>=24.9`, and the installed verified pin is DSH
+`0.4.0-rc.1`; `scripts/support.json`, `scripts/mount-smoke/host.json`, the live CI matrix and the
+newest `COMPATIBILITY.md` row agree on that pin and Node floor. Automatic cleanup remains on by
+default with the same five `worktrees.autoCleanup` keys and defaults; the rc.4 pre-attach
+preservation warning still applies to upgrades from rc.3 or earlier, or to a build not yet
+attached with the feature, and is recorded in the rc.4 notes and both upgrade guides.
+
+**rc.5 contract surface.** Registered tools stay **3** in the build surface and **2** mounted by
+default: `tower_script` for all five roles, direct tower-only `tower_mode`, and optional direct
+tower-only `tower_reload` only while `tower-hmr` is on. `tower_script` stays at **65** strict
+camelCase methods in **15** namespaces (tower 65, worker 28, reviewer 26, survey 25, survey-sandbox
+25) with the same four default-async methods and four synchronous human gates. Config stays at
+**83 keys in 24 sections** (including the five nested `worktrees.autoCleanup` booleans and the
+legacy top-level aliases); visible components stay **12**; process-local events stay **28**;
+durable automatic events stay **16 typed names from 9 sources**; stable tool error codes stay **60**
+and blocker/failure codes stay **48** (32 gate, 14 merge, 3 rebase). `ui.enabled`, scheduler/plan
+auto-review, forge/PR landing, model routing, cwd-only identity and human-authorized `autoGitInit`
+keep their existing behavior and requirements.
+
+**M356 (#416): recover non-TTY profile upgrades.** `scripts/upgrade-profile.mjs` extends its one
+bounded recovery retry to stale/outdated lockfiles (`ERR_PNPM_OUTDATED_LOCKFILE`, for example a
+lockfile still pinning the previous `dsh-tower` prerelease) and non-TTY dependency-directory purge
+refusals (`ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY`): those retry once with explicit
+`--no-frozen-lockfile` and `CI=true` in the pnpm child environment while dropping any inherited
+`npm_config_frozen_lockfile`. The existing #308 broken-lockfile retry keeps `--fix-lockfile` alone
+in the inherited environment. There is never a third attempt; release-age/resolution policy
+refusals are never treated as recoverable and are never retried. Success output, failure headers
+and exhausted-retry remedies report only the flags and environment actually used; exhaustion names
+the condition to fix and gives PowerShell and bash manual install commands with those same actual
+flags, rather than repeating the script invocation. Byte-for-byte rollback of `package.json`,
+`pnpm-workspace.yaml` and `pnpm-lock.yaml` (or removal of a retry-created lockfile) and the
+policy-refusal path are preserved, with no exclusion left written. Evidence:
+`tests/upgrade-profile.test.mjs`; `docs/operations/runbook.md` and the rc.5 upgrade guide.
+
+**M357 (#417): portable perf gate.** `scripts/perf-baseline.json` is now baseline v2
+(`dsh-tower.bench-tools.baseline` v2) with one coherent primary capture and explicit
+`additionalCaptures` rather than spliced rows: each capture records its measurement environment in
+`provenance.runner` (provider, runner label, normalized image family/version, OS, architecture,
+Node major, CPU/load context when recorded), stamps every row with that `runnerClass`, and records
+its own `measurement` block. The primary CI capture carries no locally measured reference calibration
+(`measurement.reference` is null and its rows omit `referenceMs`); each additional capture in another
+runner class carries its own complete measurement block, including measured reference calibration
+and per-row `referenceMs`. `parseBaseline` refuses missing provenance, mixed-host or duplicate rows,
+and schema/version mismatches, validating every primary and additional capture's measurement
+independently. Matched-baseline row-set and parameter parity are enforced later by `evaluatePerfGate`.
+The gate compares a report only with the capture of its exact runner class, refuses cross-class
+reports and rows or parameters differing
+from the matched capture, and never compares foreign-host timings. For positive tolerance, an
+in-job timer reference at least 1.25× the same-class baseline reference explicitly scales p99/p50
+(capped at 8×) and reports `[runner-load]`/`loadAdjustments` with the factor; tolerance `0` stays
+strict with no floor, median bound or load scaling. Determinism mode
+`node scripts/perf-gate.mjs --reports <run1>,<run2>,...` evaluates independently measured real
+report files through the same production gate, matched baseline, thresholds and waivers, publishes
+`stable-pass`, `stable-fail` or `flipped` with per-run verdicts/errors/breaches, and exits nonzero
+on a stable failure or a verdict flip; it runs no benchmark and adds no repeated-run CI step.
+Evidence: `tests/perf-runner-class.test.mjs`, extended `tests/perf-gate.test.mjs`,
+`tests/bench-tools.test.mjs`, `tests/perf-config.test.mjs`, `tests/perf-latency.test.mjs`, and the
+EN/ZH testing/release references and ADR 0017 notes.
+
+**M358 (#418, #419): cleanup foreground deferral and landed-merge reconciliation.** The automatic
+cleanup runtime in `host/cleanup-runtime.js` now coordinates with foreground tool work:
+genuinely mutating facade calls and background job runners hold a per-repository foreground
+section through their handler, wake flush and board/arm work, while pure reads, dry-runs and
+self-repairs stay outside. Entering foreground waits for a cleanup round already running for that
+repository (including its bounded queued rerun) to settle before the foreground caller reads a state
+revision; timers and notifications firing during foreground work start no competing round and
+coalesce into one per-repository deferred flag, and the last foreground section's exit re-arms the
+deferred round after the fixed debounce, so pending sweeps are delayed but not lost. Disposed
+runtimes stay inert. In `app/merge.js` and `domain/integration/merge.js`, a merge commit verified
+to have landed in Git with the recorded base/branch parents is no longer discarded as a stale
+failure when the state revision advanced mid-operation: it is recorded on the fresh state when the
+intent is still active and the mission is not merged (or returned as already merged/reconciled when
+the fresh state records the same commit). When the commit cannot be recorded automatically, the
+result is explicitly retryable and carries `mergeLanded: true`, the landed commit and the exact
+reconcile call, never overwriting a different recorded commit or asking for a second merge; a
+failed merge with no landed commit still fails closed when the compare-and-set is lost. Evidence:
+`tests/cleanup-race.test.mjs`, `tests/merge-reconcile-landed.test.mjs`, extended cleanup/merge
+coverage.
+
+**M360 (#420): inspect-view reachability.** `tower_inspect` stays an internal Host-collected
+read-only projection, not a model-facing 3.0 tool. Every view declared in `INSPECT_VIEWS` must now
+be reachable from a production caller through the registered read-only `tower_script` facade
+methods, or be explicitly listed and validated as internal-only in `INTERNAL_ONLY_INSPECT_VIEWS`;
+losing an ACL row, `toLegacyArgs` translation or runner fails closed. `tools/inspect.js` executes
+only through its real `INSPECT_VIEW_RUNNERS` table (an unknown view is refused with
+`invalid-argument` instead of falling through to another runner), and the production surface
+(`inspectViewSurface` in `domain/facade/input.js`) is derived from the ACL matrix, translation and
+runner table together. DSH Go's read-only card catalog is derived from the view vocabulary, and
+benchmark coverage must reach every declared view through real facade routes so a view cannot be
+silently omitted. The EN/ZH tools references document the declared view-to-method mapping. This
+adds no model tool, facade method or config key. Evidence:
+`tests/inspect-view-reachability.test.mjs` and extended benchmark/component coverage.
+
+**M359 (#421, #422): platform-independent path-leak oracle and callable doctor guidance.**
+Diagnostic leak checking is a shared parsed-leaf oracle (`tests/helpers/path-leak.mjs`) applied to
+scenario `rawErrors` for every scenario, so it is independent of Windows/POSIX path spelling and
+object/array leaf shape; the cancelled cleanup-evidence branch now also runs
+`assertNoDiagnosticLeaks`, closing the gap where a cancelled run skipped the check. Reachable
+doctor and operator guidance across `host/doctor*.js`, `tools/views/doctor.js`, `tools/send.js`,
+`app/spawn.js`, `app/teardown.js`, `host/tool-observers.js`, `domain/integration/liveness.js` and
+related paths now names only registered 3.0 tools or callable `tower_script` facade calls (for
+example `tower.repo.doctor({})`, `tower.repo.status({})`, `tower.agent.roster({})`, the
+`tower.repo.teardown({ dryRun: true })` preview followed by `tower.repo.teardown({})`, and
+`tower.repo.teardown({ orphans: true, dryRun: true })` followed by the sweep without `dryRun`)
+instead of retired direct `tower_*` names. For the ten legacy names detectable in `mode.denyTools`
+(the retired control, adopt, findings, legacy-import, legacy-map, status, roster, diff, preflight
+and doctor entries), doctor reports
+the offending config index and either `tower_mode` or the exact callable facade replacement
+validated against the live ACL and strict input schemas, never echoing the retired config id as
+advice. A deterministic zero-tolerance doctor-guidance guard covers every reachable row-producing
+guidance scope and validates mappings against registered tools and live schemas. Evidence:
+`tests/path-leak.test.mjs`, `tests/doctor-guidance.test.mjs`, the shared helpers, and extended
+doctor/cleanup/interrupt coverage.
+
+**M361 (#442): DSH 0.4.0-rc.1 adaptation and raw-text plan verdicts.** `scripts/support.json`,
+`scripts/mount-smoke/host.json`, the nightly-only live CI matrix (`live (0.4.0-rc.1)` pinned in the
+workflow, not a CI-run claim), the EN/ZH docs and the newest `COMPATIBILITY.md` row agree on the
+installed verified host `0.4.0-rc.1`, while the hard Host floor remains `0.3.0-rc.2+` with
+`ctx.ptcRuntime` and Node stays `>=24.9`. DSH 0.4.0-rc.1 removed subagent `outputSchema` requests
+and `structured` results; plan auto-review (still off by default,
+`plan.autoReview.enabled: false`) now asks the read-only reviewer for one raw JSON verdict object
+in its final assistant text, sends no `outputSchema`/`verdictSchema`, and ignores any legacy
+`structured` field even if present. Both the Host runtime and the app normalizer classify
+`stopReason` before reading text: only `completed` may carry a verdict; `refusal` records
+`reviewer-refused`, `error` records `reviewer-error`, `max-tokens` records `reviewer-truncated`,
+and aborted, missing or unknown reasons record `reviewer-incomplete`. Text reading accepts a bare
+string at direct runner seams, or a plain object `ContentBlock[]` of string `type:"text"` blocks for
+Host-shaped output; malformed blocks, non-string text, missing output or no text record
+`reviewer-invalid-verdict`. Every non-pass, non-`needs-human`
+outcome becomes a durable `needs-human` row with a blocking finding and suggestion and the mission
+stays unspawned; literal `revise`/`reject` verdicts are invalid text, never decisions, while human
+pass/revise/reject remain the audited `userQuestions` channel. Guarded Host reads were re-measured
+on the installed 0.4.0-rc.1 packages (PTC runtime, `llmRetry` projection/session reads, subagent
+route validation, Agent and preset registries with `compositionInventory`, Typert Gateway 0.4 SRC
+rules mirrored by the `tower-ui-service` fake Gateway), and the real mount smoke passed on DSH
+0.4.0-rc.1. This adaptation adds no config key, tool, facade method, state field, event or error
+code. Evidence: `tests/plan-review.test.mjs`, `tests/plan-r424-runtime.test.mjs`,
+`tests/tower-ui-service.test.mjs`, `tests/support-manifest.test.mjs`,
+`tests/workflow-contract.test.mjs`, the EN/ZH guides and the newest compatibility row.
+
+**Release-preparation checks and measured evidence.** The newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md) records the measured totals for this candidate; they are
+deliberately not restated here as run-local counts. They were produced by
+`node scripts/test-shards.mjs --summary <outside-tree file> -- --test-concurrency=1` over every
+`tests/*.test.mjs` file in bounded sequential batches and by `node --test tests/property/*.prop.mjs`
+(same as `npm run test:property`) over every `tests/property/*.prop.mjs` file, on the release tree
+after all package, changelog, guide, evidence and compatibility edits, including the measured
+COMPATIBILITY row and this evidence block. The raw stdout/stderr log and structured summary stayed
+in outside-tree temp files for the dev-only facts JSON; the runner recorded `outcome:"green"` with
+no failed batch. The timed real mount smoke `node scripts/mount-smoke.mjs --host-dir <preinstalled
+throwaway @deepseek-ai/dsh@0.4.0-rc.1> --keep` ran on the release-preparation working tree before
+only the final measured-row/evidence wording and commit; its exact output, duration and loaded
+surface are recorded in the newest row, and its retained temporary workspace was inspected and
+then removed. The dev-only `node scripts/release-evidence.mjs --check --facts <outside-tree file>`
+verifies the newest row and this block against structured facts derived from that green summary,
+raw shard log, raw property log, mount text and the tree; the facts JSON stays outside the tracked
+tree and is not committed. Other release-preparation checks passed: `npm run support:check`
+(package engines/lock, mount host pin, live CI matrix and newest row agree), `npm run docs:check`
+(`scripts/check-docs.mjs`, including the always-on placeholder, shell-command, guarded-constant,
+surface-figure and release-evidence checks), every `npm run docs:check:generated*` check (errors,
+tools, facade, config, events, blockers, types, components, locale and shapes references),
+`npm run pack:check`, `npm run architecture:check`, `npm run docs:check:philosophy`,
+`npm run docs:check:components`, `npm run surface:check`, `npm run deny:check`,
+`npm run workflow:check`, `npm run blockers:check`, `npm run shape:audit`, `npm run domain:check`,
+`npm run types:coverage`, `npm run types:strict:check`, `npm run types:check` (including
+`tsc --noEmit`, strict tsc and declarations), and `npm run release:prepublish` (release-check
+prepublish, support:check, docs:check, every generated-reference check and pack:check) on the
+committed clean tree. No gate, assertion threshold or test was weakened and no generated reference
+was hand-edited. Known environment-only skips are the POSIX-only `TMPDIR` guard in
+`tests/live-harness.test.mjs` on Windows, the optional live GitHub smoke in
+`tests/forge-github-adapter.test.mjs` skipped cleanly whenever `TOWER_FORGE_LIVE` is not exactly
+`1` or `GITHUB_TOKEN` is missing (when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is
+required and asserted; default offline coverage uses fake fetch, fake `gh` and a local bare
+remote), and the optional real-package probe in `tests/preset-allow-rc2.test.mjs` skipped cleanly
+when the 0.3.0-rc.2 `dsh-tools`/`dsh-scope` packages named by `DSH_TOWER_RC2_PACKAGES` are not
+installed (its default offline coverage uses in-process host stubs). The real mount smoke is a
+packed-bundle host boot with no model call or browser; a live-model reviewer round, a plan
+auto-review live-model run, a connected-UI session-panel render or dialog smoke, live GitHub
+branch-protection/checks/push-auth combinations and a locally live POSIX `bash` host smoke were
+not exercised here and remain release-environment verification, not claimed. No CI result is
+claimed.
+
 ### 3.0.0-rc.4 release evidence (2026-12-26)
 
 3.0.0-rc.4 is a **pre-release candidate** of 3.0.0 (release channel `next` only, never `latest`; not

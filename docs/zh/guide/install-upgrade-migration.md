@@ -25,6 +25,44 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 升级
 
+### 从 3.0.0-rc.4 升级到 3.0.0-rc.5（预发布）：稳定性与 DSH 0.4.0-rc.1 适配
+
+`3.0.0-rc.5` 是继 `3.0.0-rc.4` 之后的下一个预发布候选。它只包含稳定性与宿主兼容波次（#416–#422、#442，M356–M361），不新增功能，也不重新罗列 3.0 行为。它只发布到 npm `next`，**绝不**发布到 `latest`；在稳定版 3.0.0 发布前 `latest` 保持 2.16.0，rc.5 不是稳定版 3.0.0。按 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)，切出 rc.5 会重置 72 小时 soak，计时从 rc.5 发布起重新计算。本页描述该候选；不声称 rc.5 已发布、已打 tag、CI 全绿或有 GitHub Release，也不声称 3.0.0 已稳定。rc.1 的全部破坏性变更与迁移步骤，以及 rc.2 的平台 shell 行为、rc.3 的守卫行为与 rc.4 的默认开启自动清理行为仍然适用。
+
+**无需数据迁移，也没有新增运行时配置。** 既有状态仍为 schema **v5**：rc.5 不新增、移除或改写任何 state 字段、schema 版本、配置键、默认值、迁移命令、注册工具、`tower_script` 方法、事件或错误码。配置表面仍为 **83** 个键 / **24** 个 section（包括 rc.4 的五个 `worktrees.autoCleanup` 布尔键），facade 仍为 **65** 个方法 / **15** 个命名空间，注册工具 **3** 个、默认挂载 **2** 个，可见组件、事件、错误码与 blocker 码均不变。本次升级无需手改 `state.json`，也无需添加任何运行时配置。照常重新安装或更新包，重启 DSH，刷新打开的 Web Client 页面，并确认 `tower_mode` 的 `pluginVersion` 报告 `"3.0.0-rc.5"`。3.0.0 的宿主硬性下限仍为 DSH **`0.3.0-rc.2`+ 且提供 `ctx.ptcRuntime`**，已安装并实测的验证 pin 现为 DSH **`0.4.0-rc.1`**；Node.js **24.9+** 不变。
+
+> **升级警告——自动清理仍默认开启，且不设宽限期。**
+> rc.5 继续包含 rc.4 引入的自动清理（#405–#413），五个 `worktrees.autoCleanup` 键与默认值不变。已 attach rc.4 的部署沿用其生效设置。若从 rc.3 或更早版本升级，或尚未 attach 过包含该功能的构建，下方 rc.4 段的完整首次 attach 前警告仍然适用：升级后的构建一旦启动且 Host 插件 attach 到仓库，首次真实清理触发就可能立即回收**升级前已存在**的合格记录，没有迁移标记、宽限期或既有标记要求。若要保留旧 checkout，必须在**启动并 attach 该构建之前**在 profile 配置和/或仓库配置（`<git-common-dir>/dsh-tower/config.json`）把生效的 `worktrees.autoCleanup.enabled` 设为 `false`。已被清理删除的干净检出无法由 Tower 恢复。证据规则与边界见[自动清理指南](automatic-cleanup.md)。
+
+**本次升级为你修复了什么。**
+
+- **非 TTY 终端的 profile 升级（#416，M356）。** `scripts/upgrade-profile.mjs` 现在对两类常见非交互安装状态自动恢复一次：过期/旧锁文件（`ERR_PNPM_OUTDATED_LOCKFILE`，例如锁文件仍钉住上一个 `dsh-tower` 预发布版）与非 TTY 的依赖目录清理拒绝（`ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY`）。该唯一重试显式使用 `--no-frozen-lockfile`，并在 pnpm 子进程环境中设置 `CI=true`、移除继承的 `npm_config_frozen_lockfile`；既有的损坏锁文件恢复（#308）仍只在继承环境中以 `--fix-lockfile` 重试。绝不启动第三次尝试，release-age/解析策略拒绝绝不重试。成功输出与自动恢复耗尽时的后续步骤只列出实际使用的参数与环境；任何失败仍按字节恢复 `package.json`、`pnpm-workspace.yaml` 与 `pnpm-lock.yaml`（或移除重试创建的锁文件），绝不留下任何 exclude 写入。
+- **DSH 0.4.0-rc.1 上的计划自动审查（#442，M361）。** 已验证宿主 pin 移至 `0.4.0-rc.1`，该宿主移除了子代理结构化输出（`outputSchema` 与 `structured`）。计划自动审查仍默认关闭（`plan.autoReview.enabled: false`），既有配置键全部保留。启用后，审查者被要求在**最终助手文本中给出一个原始 JSON 对象**（无说明文字、无 Markdown 代码围栏），Tower 不发送 `outputSchema`，并忽略任何旧 `structured` 字段。Tower 先检查 `stopReason` 再读取文本：只有 `completed` 可以携带裁决；`refusal` 记为 `reviewer-refused`，`error` 记为 `reviewer-error`，`max-tokens` 记为 `reviewer-truncated`，`aborted`、缺失或任何其他原因记为 `reviewer-incomplete`；畸形或非文本输出记为 `reviewer-invalid-verdict`。所有非 pass、非 `needs-human` 的结果都失败关闭为持久 `needs-human` 行，附阻塞 finding 与建议，mission 不会 spawn；`revise` 或 `reject` 这类契约外的字面值属于无效文本，不是决定。人类 pass/revise/reject 仍是经审计的 `userQuestions` 决定。受保护的 Host 读取已在安装的 `0.4.0-rc.1` 包上重新实测，真实挂载冒烟也在 DSH `0.4.0-rc.1` 上通过。
+- **清理与合并的协调（#418、#419，M358）。** 自动清理现在会等待或让位于活跃的前台变更型工具工作，不再与其争夺状态 revision。前台工作期间到点的清理轮会合并记录为一个延后的待处理扫描，并在最后一个前台区段结束后运行，因此扫描只是延迟而不会丢失。已在 Git 落地的合并提交，即使合并运行期间其他写入者推进了状态 revision，也会被如实记录；若无法自动记录，则返回可重试的恢复结果，携带 `mergeLanded: true` 与精确的 `reconcile` 调用，不要再次合并。没有已落地提交的失败合并仍失败关闭。
+- **诊断与 inspect 视图（#420–#422，M359–M360）。** doctor 与操作者补救建议现在只点名可调用的 3.0 工具或 `tower_script` facade 调用，不再点名已退役的直接 `tower_*` 工具；对 `mode.denyTools` 的十个旧名称，doctor 报告违规配置索引及可调用的 `tower_mode` 或 facade 替代调用。诊断路径泄漏 oracle 与平台无关，并覆盖被取消的运行。每个已声明的只读 inspect 视图都通过生产 `tower_script` 方法可达或被明确列为内部专用；`tower_inspect` 仍是内部投影，不是新的模型工具，调用方无需采取动作。
+- **可移植的性能门禁（#417，M357）。** 开发者/CI 性能门禁只把报告与同一 runner 类别的基线捕获比较，拒绝跨类别或混来源比较，校验每个捕获各自的测量块，并提供确定性的 `node scripts/perf-gate.mjs --reports <run1>,<run2>,...` 复判模式。这不改变插件运行时行为或配置。
+
+**步骤。**
+
+1. **从 rc.3 或更早版本升级时，在首次 attach 前行动。** 若升级前已有的合格干净已合并主工作树、已结束 survey 的 sandbox、review checkout 或遗留壳需要保留，请按下方 rc.4 段与[自动清理指南](automatic-cleanup.md)所述，在启动并 attach rc.5 **之前**在 profile 和/或仓库配置中把生效的 `worktrees.autoCleanup.enabled` 设为 `false`。若已 attach 过 rc.4，其生效清理设置原样继续适用；随时可在 `tower_script` 内用只读的 `await tower.repo.cleanup({})` 查看。
+2. **用 rc.5 升级脚本从现有 rc.4 profile 更新已安装的包。** 例如从 3.0.0-rc.5 发布 checkout 运行；试运行不写入任何内容：
+
+   ```bash
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.5
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.5 --apply
+   ```
+
+   `--apply` 把 `package.json`/`pnpm-workspace.yaml` 备份为 `.bak-3.0.0-rc.5`，把 `dsh-tower` 依赖钉为 `3.0.0-rc.5`，在 `minimumReleaseAgeExclude` 的 `dsh-tower@…` 条目后追加 `|| 3.0.0-rc.5`，在 profile 内运行 `pnpm install --prefer-offline` 并在有限窗口内等待安装后的版本；它绝不重载或启动 Host，失败时按字节恢复 profile。profile 内自带的旧 rc.4 脚本早于 #416 恢复逻辑，遇到非 TTY 清理拒绝或仍钉住 rc.4 的过期锁文件时仍可能停止；请使用上面的 rc.5 脚本，或在 rc.5 已就位后运行新安装的 rc.5 脚本并传入 `--version 3.0.0-rc.5 --apply`。随后在 profile 目录验证：
+
+   ```bash
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # 必须输出 3.0.0-rc.5
+   ```
+
+3. **重启 DSH 并确认。** 替换包后重启 DSH（若环境支持也可重载 Host/profile），并刷新打开的 Web Client 页面。`tower_mode` 应报告 `pluginVersion: "3.0.0-rc.5"` 及符合预期的 `allowAgentControl`；在 `tower_script` 内运行 `inspect(await tower.repo.doctor({}))` 可看到当前 `ptc-runtime`/`workspace-identity` 及条件行。无需状态编辑或迁移命令。若你使用计划自动审查，上述最终文本 JSON 裁决与失败关闭的 `stopReason` 处理无需你修改提示词或配置。
+4. **从 2.16.0 或更早版本升级、从 rc.1 跳过后继候选，或跳过了部分 3.0 迁移步骤**，请继续按下方 rc.4、rc.3、rc.2 与 rc.1 章节操作，把其中命令的目标版本写为 `3.0.0-rc.5`。此前全部破坏性说明、shell 与守卫行为以及 rc.4 的自动清理首次 attach 前保留警告仍然适用。
+
+**验证边界。** rc.5 的真实挂载冒烟在 Windows 主机、DSH `0.4.0-rc.1` 上实测；POSIX `bash` 路径仍由离线平台测试与 Linux CI 矩阵覆盖，此处不声称已本地实测 POSIX 宿主。实测发布证据记录在最新 [COMPATIBILITY.md](../../../COMPATIBILITY.md) 行中。本指南不声称 rc.5 已发布到 npm、已打 tag、已有 CI 结果或已创建 GitHub Release。
+
 ### 从 3.0.0-rc.3 升级到 3.0.0-rc.4（预发布）：自动清理默认开启——请在首次 attach 前行动（#405–#414）
 
 `3.0.0-rc.4` 是继 `3.0.0-rc.3` 之后的下一个预发布候选：新增默认开启的自动清理（#405–#412，用户文档 #413）以及 npm 12 `pack:check` 修复（#414）。它只发布到 npm `next`，**绝不**发布到 `latest`；在稳定版 3.0.0 发布前 `latest` 保持 2.16.0，rc.4 不是稳定版 3.0.0。按 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)，切出 rc.4 会重置 72 小时 soak，计时从 rc.4 发布起重新计算。rc.1 的全部破坏性变更与迁移步骤，以及 rc.2 的平台 shell 行为与 rc.3 的守卫行为仍然适用。对既有状态没有移除或重写任何 state 字段、schema 版本、配置键或迁移命令：状态仍为 schema **v5**，无需数据迁移；但自动清理是默认行为变更，具有下文所述的真实删除效果。
@@ -160,7 +198,7 @@ worktrees:
 
 ### 从 2.16.0 升级到 3.0.0-rc.1（预发布）
 
-`3.0.0-rc.1` 是 3.0.0 功能完备的第一个外部预发布候选：包含全部十项实现（#263、#266、#267、#274、#275、#276、#277、#357、#358、#359），并且是**只发布到 npm `next` 的预发布版**，绝不发布到 `latest`。在 3.0.0 稳定版发布之前，`latest` 保持 2.16.0。请勿把本候选当作稳定版 3.0.0；soak 与发布策略见 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)。本指南即 2.16.0 → 3.0.0-rc.1 的迁移路径。当前 `3.0.0-rc.4` 候选请先看上方 rc.3 → rc.4、rc.2 → rc.3 与 rc.1 → rc.2 小节；本 rc.1 迁移仍是有效历史记录，也仍是 2.16.0 出发的基础迁移路径（其中命令的目标版本写为 `3.0.0-rc.4`）。
+`3.0.0-rc.1` 是 3.0.0 功能完备的第一个外部预发布候选：包含全部十项实现（#263、#266、#267、#274、#275、#276、#277、#357、#358、#359），并且是**只发布到 npm `next` 的预发布版**，绝不发布到 `latest`。在 3.0.0 稳定版发布之前，`latest` 保持 2.16.0。请勿把本候选当作稳定版 3.0.0；soak 与发布策略见 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)。本指南即 2.16.0 → 3.0.0-rc.1 的迁移路径。当前 `3.0.0-rc.5` 候选请先看上方 rc.4 → rc.5、rc.3 → rc.4、rc.2 → rc.3 与 rc.1 → rc.2 小节；本 rc.1 迁移仍是有效历史记录，也仍是 2.16.0 出发的基础迁移路径（其中命令的目标版本写为 `3.0.0-rc.5`）。
 
 **环境要求与宿主下限。**
 
@@ -352,6 +390,8 @@ landing:
 - **重启与缓存。** 更换安装包后重启 DSH；打开的 Web Client 页面请刷新。profile 配置在启动时读取，除非明确为 volatile（`ui.enabled`、`spawn.rule.text`）。`state.json` 只由 Host 在其锁下写入；升级时不要让第二个 Tower 进程访问同一状态。
 
 ## 迁移说明
+
+- **3.0.0-rc.4 → 3.0.0-rc.5 —— 预发布稳定性与宿主兼容波次，无需数据迁移**：请按上文“升级”中的“从 3.0.0-rc.4 升级到 3.0.0-rc.5（预发布）”操作。rc.5 适配 DSH `0.4.0-rc.1`（已安装并实测的验证 pin；硬性下限仍为 `0.3.0-rc.2+` 且提供 `ctx.ptcRuntime`），只包含稳定性修复：非 TTY/过期锁文件的 profile 升级自动恢复（#416）、按 runner 类别比对的便携性能门禁与确定性报告复判（#417）、前台协调的延后清理与已落地合并对账（#418、#419）、inspect 视图生产可达性（#420）、跨平台路径泄漏诊断与可调用的 3.0 doctor/deny 指引（#421、#422），以及 DSH 0.4.0-rc.1 上失败关闭的原始文本 JSON 计划自动审查裁决（#442）。状态仍为 schema **v5**，Node `>=24.9`、**83** 个配置键 / **24** 个 section、**3** 个工具（默认挂载 **2** 个）、**65** 个 `tower_script` 方法 / **15** 个命名空间、**12** 个可见组件、**28** 个进程内事件、**60** 个工具错误码与 **48** 个 blocker 码均不变；不需要新的运行时配置键或数据迁移。把包更新到 `3.0.0-rc.5`（profile 升级可使用上文 `scripts/upgrade-profile.mjs --version 3.0.0-rc.5`），重启 DSH，并确认 `tower_mode` 报告 `3.0.0-rc.5`。自动清理仍默认开启：若从 rc.3 或更早版本升级，下方 rc.4 段的首次 attach 前保留警告仍然适用。rc.4、rc.3、rc.2 与 rc.1 的全部说明仍适用。
 
 - **3.0.0-rc.3 → 3.0.0-rc.4 —— 预发布，自动清理默认开启，无需数据迁移**：请按上文“升级”中的“从 3.0.0-rc.3 升级到 3.0.0-rc.4（预发布）”操作。rc.4 新增默认开启的自动清理（#405–#412，用户文档 #413），并修复 `pack:check` 对 npm 12 按键 JSON 的支持（#414）。**在首次启动并 attach rc.4 之前**，若升级前已有的合格干净已合并主工作树、已结束 survey 的 sandbox、已合并 mission 的 review checkout 或遗留目录壳需要保留，请把生效的 `worktrees.autoCleanup.enabled: false` 写入 profile 和/或仓库配置：没有宽限期或迁移标记，首次真实清理触发即可立即删除它们，且被清理删除的干净检出无法由 Tower 恢复。五个 `worktrees.autoCleanup` 布尔键均为严格类型，默认 `enabled: true`、`includeAbandoned: false`、`includeSandboxes: true`、`includeReviewCheckouts: true`、`includeLeftovers: true`；逐键分层为代码默认 < profile < 仓库，非普通对象分组或非布尔值以 `config-invalid` 失败，未知嵌套键以 `config-unknown-key` 失败，没有环境变量/CLI/按次调用覆盖。对 A/B 主工作树，dirty、HEAD 已移动、不可证明或未知证据都会保留；默认 `includeAbandoned: false` 只排除 abandoned A/B/D；`completed` 或 `abandoned` survey 的 sandbox 即使 dirty 或缺少合并/HEAD 证据仍在 `includeSandboxes: true` 作用域内；dirty 或 detached 的 review checkout 仍可丢弃；C 与 F 从不读取 `includeAbandoned`。用只读的 `await tower.repo.cleanup({})` 查看生效设置、库存、预览计划与近期活动，它不清理、不写入、不武装清理。手动 teardown 仍可用，归档策略不变，失败是真实历史而非重试队列。宿主下限（`0.3.0-rc.2+` 且提供 `ctx.ptcRuntime`，已在 `0.3.0-rc.4` 验证）、Node `>=24.9`、状态 schema **v5**、**83** 个配置键 / **24** 个 section、**3** 个工具（默认挂载 **2** 个）、**65** 个 `tower_script` 方法 / 15 个命名空间、12 个可见组件、28 个进程内事件、来自 9 个来源的 16 个自动事件类型、60 个工具错误码与 48 个 blocker 码继续适用；其余保持 rc.3 的默认值。把包更新到 `3.0.0-rc.4`，重启 DSH，并确认 `tower_mode` 报告 `3.0.0-rc.4`。下文 rc.3、rc.2、rc.1 的全部说明仍适用。
 
@@ -1490,7 +1530,7 @@ landing:
 - **PR 模式更严格而非更宽松。** 构建 mission 的 PR 模式即使 `review.mode:optional` 也要求绑定 PR head 的 `clean` + `merge` Tower review；artifact 保持绑定 head 的人类 acceptance。provider 合并携带接受的 `headSha`；squash/rebase 由 provider 产生落地 commit，Tower 记录为 `mergedCommit` 与 `landingOrigin:"pr-tower"`。外部或人工合并对账为 `merged` 与 `landingOrigin:"pr-external"`，绝不双重合并。未合并即关闭的 PR 记录 `closed` 与 `pr-closed`，不标记 mission merged。
 - **新增增量可选状态字段：** `mission.landing`、`mission.pr`、`mission.landingOrigin`、根 `forgeIntent`/`forgeSeq`。新增显式自动事件：`tower.mission.pr-opened`、`tower.mission.pr-merged`、`tower.mission.pr-stale`、`tower.mission.pr-closed`（各一条持久通知，经既有路由至多一次尽力唤醒）。新增稳定错误 `forge-unavailable` 与 merge blocker：`forge-unavailable`、`unauthenticated`、`unreachable`、`stale-head`、`protected`、`method-not-allowed`、`pr-closed`、`forge-intent-pending`（最终计数：60 个工具错误码、48 个 blocker code、自动事件 9 个来源 / 16 个具名类型）。
 - **原始实验性 forge 插件：** Tower 现在拥有带门禁的路径，但 foreign 插件仍为 `warn+allow`，doctor 仅报告、绝不自动禁用。Tower PR 运行期间请保持它未挂载（或一次只走一条路径），避免原始 forge 工具成为无保护的第二旁路。
-- **可选 live smoke：** `tests/forge-github-adapter.test.mjs` 仅当 `TOWER_FORGE_LIVE` 恰为 `1` 且已设置 `GITHUB_TOKEN` 时才启用真实 GitHub 检查，否则干净跳过；启用后必须提供并通过断言 `TOWER_FORGE_LIVE_REPO=owner/repo`。默认测试使用 fake fetch、fake gh 二进制以及基于本地 bare remote 的 fake provider，不访问网络。候选包版本为 **3.0.0-rc.4**（预发布，仅发布到 `next`，不是稳定版 3.0.0）。详见 [forge.md](../../zh/reference/forge.md)。
+- **可选 live smoke：** `tests/forge-github-adapter.test.mjs` 仅当 `TOWER_FORGE_LIVE` 恰为 `1` 且已设置 `GITHUB_TOKEN` 时才启用真实 GitHub 检查，否则干净跳过；启用后必须提供并通过断言 `TOWER_FORGE_LIVE_REPO=owner/repo`。默认测试使用 fake fetch、fake gh 二进制以及基于本地 bare remote 的 fake provider，不访问网络。候选包版本为 **3.0.0-rc.5**（预发布，仅发布到 `next`，不是稳定版 3.0.0）。详见 [forge.md](../../zh/reference/forge.md)。
 
 ## 卸载
 
