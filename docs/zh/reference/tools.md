@@ -11,7 +11,7 @@ ACL、所有权与输入由 [tower-script.generated.md](../../reference/tower-sc
 ## 宿主下限与隔离
 
 DSH **`0.3.0-rc.2` 或更新**且组合提供 `ctx.ptcRuntime` 是硬性下限（已安装验证版本为
-`0.3.0-rc.4`）。启动插件和 `tower.repo.doctor()` 都会检查该服务；缺失或不支持时启动以
+`0.4.0-rc.1`）。启动插件和 `tower.repo.doctor()` 都会检查该服务；缺失或不支持时启动以
 `host-unsupported` 失败，doctor 报 `ptc-runtime` 失败并给出升级 remedy，绝不回退到旧工具。
 
 Tower 在 `adapters/ptc-vm.js` 中拥有独立的 VM PTC 运行时：每次脚本新建 `node:vm` 上下文，

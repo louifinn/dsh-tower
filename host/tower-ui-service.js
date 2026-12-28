@@ -17,7 +17,11 @@
 // is consulted; owner Peers skip resource resolution entirely. Declaring no
 // readers would instead fall back to the GLOBAL resource and let a permissive
 // policy allow a non-owner, so the readers are load-bearing for owner-only
-// access. No Gateway or Typert protocol package is imported.
+// access. Measured against installed DSH 0.4.0-rc.1 (dsh-api-gateway,
+// dsh-typert-protocol, dsh-typert-registry): the version-1 prototype
+// descriptor symbol, direct invocation marker, original-service binding
+// (`{service, serviceKey, namespace}`) and empty-reader -> invalid resource
+// rule are unchanged. No Gateway or Typert protocol package is imported.
 //
 // Every call resolves the live Agent lazily through `ctx.get('agents')`, checks
 // the session's Tower mode, opens the repository without creating anything and

@@ -142,8 +142,11 @@ error, timeout, malformed output, non-independent identity, unverified preset or
 fails closed to needs-human; the reviewer can only return `pass` or `needs-human` and a pass is bound
 to one plan revision **and claimed digest** (same-revision legacy drift discards the verdict).
 `reviewerPreset` accepts only the built-in read-only `tower-reviewer` composition verified through
-the installed Host registry's roster and composition inventory (Host 0.3.0-rc.4 publishes no
-tool/read-only metadata for arbitrary presets). `reviewerModel` must name a profile
+the installed Host registry's roster and composition inventory (Host 0.4.0-rc.1 publishes no
+tool/read-only metadata for arbitrary presets). On DSH 0.4 the reviewer returns its verdict as
+one raw JSON object in the final assistant text (no structured output schema is sent); Tower
+reads the text ContentBlocks safely and fails closed on a non-`completed` `stopReason` or
+malformed output. `reviewerModel` must name a profile
 `spawn.models` alias explicitly; empty/`inherit` no longer falls back to `spawn.defaults.reviewer`,
 and the configured provider/model and the actual child's resolved route must both differ from the
 live tower/planner route. The actual resolved route is recorded on the review/state/event. The

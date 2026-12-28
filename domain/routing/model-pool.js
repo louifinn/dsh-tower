@@ -348,8 +348,9 @@ export function allowedRoutesSummary(policy, limit = 8) {
 /**
  * Stable fail-closed refusal for a present Host subagent model selection
  * service whose live configuration is enabled-but-invalid (installed DSH
- * 0.3.0-rc.4 `allowedRoutes()` throws `INVALID_MODEL_SELECTION_SETTINGS` for
- * empty, malformed or duplicate `allowedModels`) or cannot be read reliably.
+ * 0.4.0-rc.1 and 0.3.0-rc.4 `allowedRoutes()` throw
+ * `INVALID_MODEL_SELECTION_SETTINGS` for empty, malformed or duplicate
+ * `allowedModels`) or cannot be read reliably.
  * Only a genuinely absent service or a valid disabled setting is unrestricted.
  * @param {any} policy
  * @param {{ label?: string }} [options]

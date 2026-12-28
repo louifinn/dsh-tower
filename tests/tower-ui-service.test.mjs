@@ -2,8 +2,10 @@ import './helpers/ptc-stub.mjs'
 // #269 / ADR 0022: Host `towerUi` read-only service, Gateway SRC contract and
 // lifecycle. Uses a real temporary git repository and the real Tower state
 // loader for the read-only invariants, plus a Cordis-like fake ctx and a fake
-// Gateway that mirrors the installed 0.3.0-rc.4 SRC discovery/invocation rules
-// (the live Gateway is not loaded here). Run with:
+// Gateway that mirrors the installed 0.4.0-rc.1 SRC discovery/invocation rules
+// measured in dsh-api-gateway/src/index.ts, src/access.ts and
+// dsh-typert-protocol/src/index.ts (the live Gateway is not loaded here).
+// Run with:
 //   node --test tests/tower-ui-service.test.mjs
 import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
@@ -164,11 +166,25 @@ function makeServiceCtx(agents) {
 }
 
 // ---------------------------------------------------------------------------
-// Fake Gateway: mirrors the installed 0.3.0-rc.4 SRC discovery and dispatch
+// Fake Gateway: mirrors the installed 0.4.0-rc.1 SRC discovery and dispatch
 // rules for direct markers. It is deliberately independent of the service
 // implementation: it reads only ctx.reflect.props, ctx.get, typertRemote and
-// the prototype symbol descriptor.
+// the prototype symbol descriptor. 0.4 reads the binding and marker from the
+// original service (`originalOf(receiver)`), validates `service`/`serviceKey`/
+// `namespace`, refuses multiple live SRC exporters with
+// `gateway/ambiguous-endpoint`, validates JSON wire arguments, and keeps the
+// declared-reader resource rules of `access.ts`.
 // ---------------------------------------------------------------------------
+
+/** 0.4 SRC reads the original Service; plain fake receivers are their own original. */
+function originalOf(receiver) {
+  const original = Reflect.get(receiver, Symbol.for('cordis.original'))
+  return original && typeof original === 'object' ? original : receiver
+}
+
+function gatewayError(code, message) {
+  return Object.assign(new Error(message), { code })
+}
 
 function remoteMethodsOf(service) {
   const prototype = Object.getPrototypeOf(service)
@@ -194,11 +210,41 @@ function parameterNamesOf(service, method) {
   const source = Function.prototype.toString.call(implementation)
   const open = source.indexOf('(')
   const close = source.indexOf(')', open + 1)
+  if (open < 0 || close < 0) throw gatewayError('gateway/signature-invalid', `SRC method ${JSON.stringify(method)} has no parameter list`)
   const body = source.slice(open + 1, close).trim()
   if (body.length === 0) return []
   const parts = body.split(',').map((part) => part.trim())
-  for (const part of parts) assert.match(part, /^[$A-Z_a-z][$\w]*$/u, `SRC parameter ${part} must be a simple identifier`)
+  const names = new Set()
+  for (const part of parts) {
+    if (!/^[$A-Z_a-z][$\w]*$/u.test(part) || names.has(part)) {
+      throw gatewayError('gateway/signature-invalid', `SRC method ${JSON.stringify(method)} must use unique identifier parameters without destructuring, defaults, or rest`)
+    }
+    names.add(part)
+  }
   return parts
+}
+
+/** JSON-safe plain data as 0.4 validateArguments/assertJsonValue requires for SRC json fields. */
+function assertJsonValue(value, ancestors = new Set()) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) return
+    throw new TypeError('non-finite number is not JSON-safe')
+  }
+  if (typeof value !== 'object') throw new TypeError(`${typeof value} is not JSON-safe`)
+  if (ancestors.has(value)) throw new TypeError('cyclic value is not JSON-safe')
+  ancestors.add(value)
+  try {
+    if (Array.isArray(value)) {
+      if (Object.getOwnPropertySymbols(value).length > 0 || Object.keys(value).length !== value.length) throw new TypeError('sparse or decorated array is not JSON-safe')
+      for (let index = 0; index < value.length; index += 1) assertJsonValue(value[index], ancestors)
+      return
+    }
+    if (Object.getOwnPropertySymbols(value).length > 0) throw new TypeError('decorated object is not JSON-safe')
+    for (const entry of Object.values(value)) assertJsonValue(entry, ancestors)
+  } finally {
+    ancestors.delete(value)
+  }
 }
 
 const GLOBAL_RESOURCES = Object.freeze([Object.freeze({ kind: 'global' })])
@@ -256,53 +302,69 @@ class FakeGateway {
       if (definition.type !== 'service') continue
       const receiver = this.ctx.get(serviceKey)
       if (!receiver || typeof receiver !== 'object') continue
-      const binding = Reflect.get(receiver, 'typertRemote')
+      const original = originalOf(receiver)
+      const binding = Reflect.get(original, 'typertRemote')
       if (!binding || typeof binding !== 'object' || typeof binding.namespace !== 'string') continue
-      for (const candidate of remoteMethodsOf(receiver)) claims.add(`${binding.namespace}/${candidate.exportName ?? candidate.method}`)
+      for (const candidate of remoteMethodsOf(original)) claims.add(`${binding.namespace}/${candidate.exportName ?? candidate.method}`)
     }
     return claims
   }
 
   claimsEndpoint(endpoint) {
+    const segments = endpoint.split('/')
+    if (segments.length !== 2 || segments[0] === '' || segments[1] === '') return false
     return this.collectSrcClaims().has(endpoint)
   }
 
   resolve(namespace, method) {
+    const candidates = []
     for (const [serviceKey, definition] of Object.entries(this.ctx.reflect.props)) {
       if (definition.type !== 'service') continue
       const receiver = this.ctx.get(serviceKey)
       if (!receiver || typeof receiver !== 'object') continue
-      const binding = Reflect.get(receiver, 'typertRemote')
+      const original = originalOf(receiver)
+      const binding = Reflect.get(original, 'typertRemote')
       if (binding === undefined) continue
-      assert.equal(binding.service, receiver, 'binding.service is the original service')
-      assert.equal(binding.serviceKey, serviceKey, 'binding.serviceKey matches the Cordis key')
-      assert.equal(typeof binding.namespace, 'string')
+      if (!binding || typeof binding !== 'object' || binding.service !== original || binding.serviceKey !== serviceKey || typeof binding.namespace !== 'string') {
+        throw gatewayError('gateway/binding-invalid', `Service ${JSON.stringify(serviceKey)} has an inconsistent typertRemote binding`)
+      }
       if (binding.namespace !== namespace) continue
-      const marker = remoteMethodsOf(receiver).find((candidate) => (candidate.exportName ?? candidate.method) === method)
+      const marker = remoteMethodsOf(original).find((candidate) => (candidate.exportName ?? candidate.method) === method)
       if (marker === undefined) continue
-      return { serviceKey, receiver, binding, marker }
+      candidates.push({ serviceKey, receiver, original, binding, marker })
     }
-    return null
+    if (candidates.length === 0) throw gatewayError('gateway/invocation-unavailable', `no active Remote method exports ${namespace}/${method}`)
+    if (candidates.length > 1) throw gatewayError('gateway/ambiguous-endpoint', `multiple active Services export this endpoint: ${candidates.map((candidate) => candidate.serviceKey).sort().join(', ')}`)
+    return candidates[0]
   }
 
   async dispatchRpc(endpoint, payload, signal, peer = { principal: { kind: 'owner' } }) {
     try {
       const segments = endpoint.split('/')
-      if (segments.length !== 2) throw Object.assign(new Error('bad endpoint'), { code: 'gateway/arguments-invalid' })
+      if (segments.length !== 2 || segments[0] === '' || segments[1] === '') throw gatewayError('gateway/arguments-invalid', `bad endpoint ${endpoint}`)
       const [namespace, method] = segments
-      if (!this.claimsEndpoint(endpoint)) throw Object.assign(new Error(`no active Remote method exports ${endpoint}`), { code: 'gateway/invocation-unavailable' })
-      const resolved = this.resolve(namespace, method)
-      if (!resolved) throw Object.assign(new Error('unavailable'), { code: 'gateway/invocation-unavailable' })
+      if (!this.claimsEndpoint(endpoint)) throw gatewayError('gateway/invocation-unavailable', `no active Remote method exports ${endpoint}`)
       if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length !== 1 || !Object.hasOwn(payload, 'args') || !payload.args || typeof payload.args !== 'object' || Array.isArray(payload.args)) {
-        throw Object.assign(new Error('payload must be { args }'), { code: 'gateway/arguments-invalid' })
+        throw gatewayError('gateway/arguments-invalid', 'payload must be { args }')
       }
+      const resolved = this.resolve(namespace, method)
       const args = payload.args
-      const names = parameterNamesOf(resolved.receiver, resolved.marker.method)
+      const names = parameterNamesOf(resolved.original, resolved.marker.method)
       const signalIndex = names.indexOf('signal')
-      if (signalIndex >= 0) assert.equal(signalIndex, names.length - 1, 'signal must be the final parameter')
+      if (signalIndex >= 0 && signalIndex !== names.length - 1) throw gatewayError('gateway/signature-invalid', 'SRC cancellation parameter signal must be the final parameter')
       const business = signalIndex >= 0 ? names.slice(0, -1) : names
-      const extra = Object.keys(args).filter((key) => !business.includes(key))
-      if (extra.length > 0) throw Object.assign(new Error(`args fields do not match the descriptor: unexpected ${extra.join(', ')}`), { code: 'gateway/arguments-invalid' })
+      const expected = new Set(business)
+      const extra = Object.keys(args).filter((key) => !expected.has(key))
+      if (extra.length > 0) throw gatewayError('gateway/arguments-invalid', `args fields do not match the descriptor: unexpected ${extra.join(', ')}`)
+      // SRC accepts an omitted JSON argument (src-json codec is omissible, as in
+      // 0.4 assertExactArguments); a present undefined or non-JSON value fails.
+      for (const name of business) {
+        if (!Object.hasOwn(args, name)) continue
+        const value = args[name]
+        try { assertJsonValue(value) } catch (error) {
+          throw gatewayError('gateway/input-invalid', `wire field ${JSON.stringify(name)} failed boundary validation: ${error.message}`)
+        }
+      }
       const callArgs = business.map((name) => args[name])
       if (signalIndex >= 0) callArgs.push(signal)
       if (peer.principal.kind !== 'owner') {
@@ -1169,6 +1231,74 @@ test('fake Gateway SRC discovery and /api dispatch: exact endpoints, args:{reque
   } finally {
     dispose()
   }
+})
+
+test('fake Gateway mirrors DSH 0.4 SRC rules: binding validation, ambiguous exporters, signature and JSON argument errors', async () => {
+  class Twin {
+    constructor(serviceKey, namespace, brokenBinding = false) {
+      this.typertRemote = Object.freeze(brokenBinding ? { service: { notThis: true }, serviceKey, namespace } : { service: this, serviceKey, namespace })
+    }
+    snapshot(request, signal) { return { twin: request?.sessionId ?? null, hasSignal: signal instanceof AbortSignal } }
+    weird({ a }) { return a }
+  }
+  Object.defineProperty(Twin.prototype, TOWER_UI_REMOTE_METHODS_SYMBOL, {
+    configurable: false,
+    value: Object.freeze({
+      version: 1,
+      methods: Object.freeze([
+        Object.freeze({ method: 'snapshot', invocation: Object.freeze({ kind: 'direct' }) }),
+        Object.freeze({ method: 'weird', invocation: Object.freeze({ kind: 'direct' }) }),
+      ]),
+    }),
+  })
+  const props = {}
+  const services = new Map()
+  const ctx = { reflect: { props }, get: (name) => services.get(name)?.value }
+  const add = (key, value) => { services.set(key, { value }); props[key] = { type: 'service' } }
+  const gateway = new FakeGateway(ctx)
+  const signal = new AbortController().signal
+
+  // 0.4 still claims only exact two-segment endpoints from original SRC markers.
+  add('towerA', new Twin('towerA', 'towerUi'))
+  assert.equal(gateway.claimsEndpoint('towerUi/snapshot'), true)
+  for (const bad of ['towerUi', 'towerUi/', '/snapshot', 'towerUi/snapshot/extra']) assert.equal(gateway.claimsEndpoint(bad), false, bad)
+  // Omitted SRC JSON arguments are accepted; the signal is the final positional argument.
+  const plain = await gateway.dispatchRpc('towerUi/snapshot', { args: { request: { sessionId: 'twin-1' } } }, signal)
+  assert.deepEqual(plain, { ok: true, value: { twin: 'twin-1', hasSignal: true } })
+  const omitted = await gateway.dispatchRpc('towerUi/snapshot', { args: {} }, signal)
+  assert.deepEqual(omitted, { ok: true, value: { twin: null, hasSignal: true } })
+  // Present arguments must be JSON-safe plain data under the SRC codec.
+  const nonJson = await gateway.dispatchRpc('towerUi/snapshot', { args: { request: { sessionId: 'twin-1', bad: Number.NaN } } }, signal)
+  assert.equal(nonJson.ok, false)
+  assert.equal(nonJson.error.code, 'gateway/input-invalid')
+  assert.match(nonJson.error.message, /failed boundary validation/)
+  const undefinedArg = await gateway.dispatchRpc('towerUi/snapshot', { args: { request: undefined } }, signal)
+  assert.equal(undefinedArg.error.code, 'gateway/input-invalid')
+  // SRC parameter names must be unique simple identifiers without destructuring.
+  const badSignature = await gateway.dispatchRpc('towerUi/weird', { args: { a: 'x' } }, signal)
+  assert.equal(badSignature.ok, false)
+  assert.equal(badSignature.error.code, 'gateway/signature-invalid')
+  assert.match(badSignature.error.message, /unique identifier parameters/)
+
+  // Two live services exporting the same endpoint: 0.4 refuses as ambiguous, never picks one.
+  add('towerB', new Twin('towerB', 'towerUi'))
+  assert.deepEqual([...gateway.collectSrcClaims()].sort(), ['towerUi/snapshot', 'towerUi/weird'])
+  const ambiguous = await gateway.dispatchRpc('towerUi/snapshot', { args: { request: { sessionId: 'twin-1' } } }, signal)
+  assert.equal(ambiguous.ok, false)
+  assert.equal(ambiguous.error.code, 'gateway/ambiguous-endpoint')
+  assert.match(ambiguous.error.message, /towerA, towerB/)
+  delete props.towerB
+  services.delete('towerB')
+  assert.equal((await gateway.dispatchRpc('towerUi/snapshot', { args: { request: { sessionId: 'twin-1' } } }, signal)).ok, true)
+
+  // An inconsistent binding (service is not the original) is refused, never trusted.
+  delete props.towerA
+  services.delete('towerA')
+  add('towerBroken', new Twin('towerBroken', 'towerUi', true))
+  const broken = await gateway.dispatchRpc('towerUi/snapshot', { args: { request: { sessionId: 'twin-1' } } }, signal)
+  assert.equal(broken.ok, false)
+  assert.equal(broken.error.code, 'gateway/binding-invalid')
+  assert.match(broken.error.message, /inconsistent typertRemote binding/)
 })
 
 test('HMR/unload withdraws service and claims without re-register conflict; old service rejects; conflict degrades safely', async () => {

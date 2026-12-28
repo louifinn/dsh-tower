@@ -69,7 +69,7 @@ Tower mode refuses Team/Workflow/Ralph/ordinary subagent tools and clears plan m
 
 ## Requirements
 
-- DeepSeek Harness **`0.3.0-rc.2` or newer** — the hard 3.0.0 Host floor. The Host must compose `ctx.ptcRuntime` (the installed verified build is `0.3.0-rc.4`; see [COMPATIBILITY.md](COMPATIBILITY.md)). Startup fails with `host-unsupported` and doctor reports a failing `ptc-runtime` row with a remedy when the service is missing or unsupported; there is no fallback to old Tower tools.
+- DeepSeek Harness **`0.3.0-rc.2` or newer** — the hard 3.0.0 Host floor. The Host must compose `ctx.ptcRuntime` (the installed verified build is `0.4.0-rc.1`; see [COMPATIBILITY.md](COMPATIBILITY.md)). Startup fails with `host-unsupported` and doctor reports a failing `ptc-runtime` row with a remedy when the service is missing or unsupported; there is no fallback to old Tower tools.
 - On `0.3.x` hosts the second `{ when }` argument is ignored, so exposure moves to one per-agent
   `tools.restrict({ deny })` mask (ADR 0016), capability-detected and fail-open; every declared role (tower, worker, reviewer, survey, survey-sandbox) exposes the same single `tower_script` tool, while the host tower session also gets direct `tower_mode` (always) and `tower_reload` (only while `tower-hmr` is on)
 - Node.js 24.9 or newer

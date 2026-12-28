@@ -38,7 +38,7 @@
 | `model-route-not-allowed` | Host 启用子代理模型选择且允许路由列表非空时，某个模型池路由不在允许集合内。 | `spawn.models` 别名（或选择它的默认/覆盖）的 provider/model 不被当前 Host `subagentModelSelection.allowedRoutes()` 允许；Tower 绝不改用 Host `defaultModel`。配置 load/save、doctor 报告，spawn 权威拒绝 |
 | `model-route-unavailable` | 选定的模型别名在 spawn 时无法解析或启动，且没有任何直接 fallback 候选成功启动。 | `startActivation` 在注册新 child 之前以模型/provider/路由/预启动错误拒绝，或仅有的候选在预启动 Host 允许路由检查中被拒绝 |
 | `model-fallback-exhausted` | 主别名及其有界直接 fallback 列表中的所有候选都在 child 启动前失败；最终错误列出每次尝试与失败 code。 | 同一次 spawn 中有两个或以上 spawn 时模型解析/路由/预启动尝试失败。参数、ACL、域校验失败与启动后失败绝不推进 fallback；已启动的 child 永不被切换 |
-| `model-selection-invalid` | 已挂载的 Host 子代理模型选择设置处于启用状态但无效或不可读；Tower fail closed，拒绝显式模型路由，绝不把该限制当作不受限。 | 实时 Host `subagentModelSelection.allowedRoutes()` 因启用的 `allowedModels` 为空、格式错误或重复而抛出 `INVALID_MODEL_SELECTION_SETTINGS`（已安装 DSH 0.3.0-rc.4），或存在但无有效策略 API 的服务返回格式错误/空/重复的路由列表；配置加载、仓库打开、spawn 与 doctor 均检查 |
+| `model-selection-invalid` | 已挂载的 Host 子代理模型选择设置处于启用状态但无效或不可读；Tower fail closed，拒绝显式模型路由，绝不把该限制当作不受限。 | 实时 Host `subagentModelSelection.allowedRoutes()` 因启用的 `allowedModels` 为空、格式错误或重复而抛出 `INVALID_MODEL_SELECTION_SETTINGS`（已安装 DSH 0.4.0-rc.1），或存在但无有效策略 API 的服务返回格式错误/空/重复的路由列表；配置加载、仓库打开、spawn 与 doctor 均检查 |
 | `preset-missing` | 该 Tower 配置需要的 agent preset 未注册。 | 配置变更或升级后所需的 preset 未注册，或安装后未重启 DSH |
 | `reviewer-prerequisite` | reviewer spawn 的前置条件未满足。 | mission 尚未 `completed` 或还没有 worktree 就 spawn reviewer |
 | `review-disabled` | 本项目的插件配置已将合并前审查关闭，因此没有审查代理、审查结论或审查阻塞项。 | 在合并前审查关闭时启动审查代理，或记录一次审查 |

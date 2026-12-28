@@ -29,7 +29,7 @@ import { buildActivationSpec, resolveSpawnProvider } from '../app/host-contract.
 import { buildAgentOptions } from '../app/spawn-support.js'
 import { tickScheduler } from '../app/scheduler.js'
 import { runPlanReviewRound, resolveHumanPlanDecision } from '../app/plan-review.js'
-import { planAutoReviewEnabled, PLAN_REVIEW_FAILURES, PLAN_REVIEW_QUESTION_ID, PLAN_REVIEW_OPTIONS } from '../domain/plan/review.js'
+import { planAutoReviewEnabled, planReviewStopReasonFailure, PLAN_REVIEW_FAILURES, PLAN_REVIEW_QUESTION_ID, PLAN_REVIEW_OPTIONS } from '../domain/plan/review.js'
 import { isPlainObject, boundPlanText } from '../domain/plan/state.js'
 import { validateState } from '../domain/state.js'
 import { isReviewerRole } from '../domain/roles.js'
@@ -185,7 +185,7 @@ export function createSchedulerRuntime(ctx, options) {
   }
 
   /**
-   * Read the route an Agent actually resolves to. Installed Host 0.3.0-rc.4
+   * Read the route an Agent actually resolves to. Installed Host 0.4.0-rc.1
    * Agent exposes `model.current()` (recorded/options selection) and `options`
    * fallback; no route is returned unless provider and model are both strings.
    * @param {any} agent
@@ -223,20 +223,22 @@ export function createSchedulerRuntime(ctx, options) {
 
   /**
    * Verify that the configured reviewer preset is the built-in, read-only
-   * Tower reviewer composition. Installed Host 0.3.0-rc.4 exposes only
-   * `{id,name,description,order,broken}` from `agentPresets.list()` (no tool,
-   * permission or read-only metadata) and `compositionInventory()` rows of
-   * `{moduleName, enabled}`. A custom/arbitrary preset therefore cannot be
+   * Tower reviewer composition. Installed Host 0.4.0-rc.1 still exposes only
+   * `{id,name?,description?,order?,broken?}` from `agentPresets.list()` (no
+   * tool, permission or read-only metadata) and `compositionInventory()` rows
+   * of `{entryId,moduleName,enabled,condition?,fiberState?}` with `enabled`
+   * boolean or `'conditional'`. A custom/arbitrary preset therefore cannot be
    * proven read-only and is refused. The built-in `tower-reviewer` is accepted
    * only when its active composition contains the `dsh-tower/reviewer` policy
    * row (which installs the read-only allow-list) and only the reviewed
-   * read-only file tools. Missing/ambiguous metadata fails closed.
+   * read-only file tools; `enabled` must be literally `true`, so a conditional
+   * row fails closed. Missing/ambiguous metadata fails closed.
    * @param {any} tower
    * @param {string} preset
    */
   async function verifyReviewerPreset(tower, preset) {
     if (preset !== 'tower-reviewer') {
-      throw reviewFailure(PLAN_REVIEW_FAILURES.presetNotReadOnly, `plan.autoReview.reviewerPreset "${preset}" cannot be proven read-only: Host 0.3.0-rc.4 publishes no tool or read-only metadata for arbitrary presets; only the built-in read-only tower-reviewer composition is accepted`)
+      throw reviewFailure(PLAN_REVIEW_FAILURES.presetNotReadOnly, `plan.autoReview.reviewerPreset "${preset}" cannot be proven read-only: Host 0.4.0-rc.1 publishes no tool or read-only metadata for arbitrary presets; only the built-in read-only tower-reviewer composition is accepted`)
     }
     let presets
     try { presets = typeof ctx?.get === 'function' ? ctx.get('agentPresets') : undefined } catch { presets = undefined }
@@ -311,13 +313,15 @@ export function createSchedulerRuntime(ctx, options) {
       throw reviewFailure(PLAN_REVIEW_FAILURES.routeNotDistinct, `plan.autoReview.reviewerModel alias "${alias}" resolves to ${plannedRoute.provider}/${plannedRoute.model}, the same route as the tower/planner; configure a distinct reviewer route`)
     }
     const parent = ownerAgent
+    // DSH 0.4.0-rc.1 removed `SubagentStartRequest.outputSchema`: the reviewer
+    // is asked for the verdict JSON in its text prompt instead. Never send
+    // `outputSchema` or any other structured-output field here.
     const request = {
       cwd: typeof params.cwd === 'string' && params.cwd.length > 0 ? params.cwd : tower.root,
       agentPreset: preset,
       prompt: [{ type: 'text', text: prompt }],
       parent,
       maxDepth: 1,
-      outputSchema: params.verdictSchema,
       agentOptions,
     }
     const label = `tower-plan-review-r${params.expectedRevision}-round${params.round}`
@@ -350,13 +354,14 @@ export function createSchedulerRuntime(ctx, options) {
     }
     try {
       const result = await activation.result
-      const stopReason = String(result?.stopReason ?? '')
-      if (stopReason !== 'completed') {
-        return { ok: false, error: { code: PLAN_REVIEW_FAILURES.incomplete, message: `plan reviewer ended with stopReason ${stopReason || 'unknown'}${result?.diagnostic ? `: ${String(result.diagnostic).slice(0, 300)}` : ''}` } }
-      }
+      // DSH 0.4 `SubagentResult` carries only `output` (final assistant
+      // ContentBlocks), optional `diagnostic` and `stopReason`; there is no
+      // `structured` field. Classify the stop reason before exposing output so
+      // refusal/error/truncated/aborted output can never be parsed into a pass.
+      const failure = planReviewStopReasonFailure(result?.stopReason, result?.diagnostic)
+      if (failure) return { ok: false, error: failure }
       return {
         ok: true,
-        structured: result?.structured,
         output: result?.output,
         reviewer: {
           agentId: childId,

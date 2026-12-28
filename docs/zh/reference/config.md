@@ -127,7 +127,7 @@ Doctor 新增只读 `model-routing` 行：配置的池/默认/fallback/规则形
 `onReviewerError: "needs-human"`。任何审查者错误、超时、畸形输出、非独立身份、无法验证的 preset 或含糊
 路由都失败关闭为 needs-human；审查者只能返回 `pass` 或 `needs-human`，通过结果绑定到计划修订号**与申明
 摘要**（同修订旧式漂移会丢弃结论）。`reviewerPreset` 只接受经已安装 Host registry 名册与组合清单验证的内置
-只读 `tower-reviewer` 组合（Host 0.3.0-rc.4 不为任意 preset 发布工具/只读元数据）。`reviewerModel` 必须显式
+只读 `tower-reviewer` 组合（Host 0.4.0-rc.1 不为任意 preset 发布工具/只读元数据）。`reviewerModel` 必须显式
 命名 profile `spawn.models` 别名；空/`inherit` 不再回退到 `spawn.defaults.reviewer`，配置的 provider/model
 与真实 child 解析路由都必须不同于存活控制塔/规划者路由。真实解析路由记录在审查/状态/事件上。兜底定时器在
 attach 时武装，每次触发后重新武装。needs-human/exhausted 提交后，若属主会话存活且 `userQuestions` 可用，
