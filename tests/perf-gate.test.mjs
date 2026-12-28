@@ -79,6 +79,7 @@ function measurement(rows, overrides = {}) {
     timingEnvelope: 'diagnostics.timing',
     sample: 'durationMs',
     fixtures: [...new Set(rows.map((row) => row.fixture))],
+    reference: null,
     ...overrides,
   }
 }
@@ -629,6 +630,7 @@ test('CLI parsing: defaults, explicit paths, repeated/comma waiver ids and wildc
     json: false,
     recordLatest: false,
     report: null,
+    reports: [],
     baseline: null,
     waivers: null,
     waiverIds: [],
@@ -640,11 +642,22 @@ test('CLI parsing: defaults, explicit paths, repeated/comma waiver ids and wildc
       json: true,
       recordLatest: true,
       report: 'r.json',
+      reports: [],
       baseline: 'b.json',
       waivers: 'w.json',
       waiverIds: ['W-1', 'W-2', 'W-3'],
     },
   )
+  assert.deepEqual(parseCli(['--reports', 'first.json', '--reports=second.json,third.json', '--json']), {
+    help: false,
+    json: true,
+    recordLatest: false,
+    report: null,
+    reports: ['first.json', 'second.json', 'third.json'],
+    baseline: null,
+    waivers: null,
+    waiverIds: [],
+  })
   assert.equal(parseCli(['--help']).help, true)
   assert.throws(() => parseCli(['--unknown']), UsageError)
   assert.throws(() => parseCli(['--report']), UsageError)
@@ -652,6 +665,11 @@ test('CLI parsing: defaults, explicit paths, repeated/comma waiver ids and wildc
   assert.throws(() => parseCli(['--waiver', 'W-*']), /wildcard/)
   assert.throws(() => parseCli(['--waiver', '']), /non-empty/)
   assert.throws(() => parseCli(['--waiver']), /needs a value/)
+  assert.throws(() => parseCli(['--reports']), /needs a value/)
+  assert.throws(() => parseCli(['--reports', 'only.json']), /at least two independently measured report files/)
+  assert.throws(() => parseCli(['--reports', 'same.json,same.json']), /distinct independently measured report files/)
+  assert.throws(() => parseCli(['--report', 'one.json', '--reports', 'a.json,b.json']), /cannot be combined with --report/)
+  assert.throws(() => parseCli(['--reports', 'a.json,b.json', '--record-latest']), /cannot be combined with --reports/)
 })
 
 test('committed baseline is in the #347 baseline format and matches the documented measurement configuration', () => {

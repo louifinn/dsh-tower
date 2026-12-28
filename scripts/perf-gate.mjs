@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { UsageError, parseArgs, runMain } from './lib/cli.mjs'
 import { REPORT_SCHEMA, REPORT_VERSION } from './bench/report.mjs'
+import { checkVerdictDeterminism } from './bench/determinism.mjs'
 import { resolveTowerConfig } from '../domain/config/schema.js'
 import { PERF_LATEST_FILENAME } from '../domain/perf.js'
 import { readRepoConfig, repoConfigPath } from '../host/config.js'
@@ -55,6 +56,12 @@ p99 increase fails, no floor, no load scaling). The gate never reads
 perf.syncP99TargetMs and never treats it as a hard shared-runner target.
 
   --report <path>       full report JSON (default: <state dir>/${PERF_LATEST_FILENAME})
+  --reports <paths>     determinism mode: two or more independently measured report
+                        files (repeat --reports or comma-separate). Each real file is
+                        evaluated by the same gate/baseline/thresholds; the command
+                        exits 0 only when every run passes, 1 on a stable failure or
+                        a verdict flip, and prints/returns the stable/flipped summary.
+                        Cannot be combined with --report or --record-latest.
   --baseline <path>     committed baseline in the #347 baseline v2 format
                         (default: ${PERF_BASELINE_FILE})
   --waiver <id>         reference one waiver record by id; repeatable or comma-separated.
@@ -109,11 +116,12 @@ export function parseCli(argv = []) {
       expanded.push(arg)
       continue
     }
-    const match = /^(--(?:report|baseline|waiver|waivers))=(.*)$/s.exec(arg)
+    const match = /^(--(?:report|reports|baseline|waiver|waivers))=(.*)$/s.exec(arg)
     if (match) expanded.push(match[1], match[2])
     else expanded.push(arg)
   }
   const waiverIds = []
+  const reports = []
   const values = expanded.slice()
   for (let index = values.length - 1; index >= 0; index -= 1) {
     if (values[index] !== '--waiver') continue
@@ -124,6 +132,19 @@ export function parseCli(argv = []) {
     waiverIds.unshift(...parsed)
     values.splice(index, 2)
   }
+  for (let index = values.length - 1; index >= 0; index -= 1) {
+    if (values[index] !== '--reports') continue
+    if (index + 1 >= values.length || values[index + 1].startsWith('--')) {
+      throw usageFailure('--reports needs a value')
+    }
+    const paths = String(values[index + 1] ?? '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0)
+    if (paths.length === 0) throw usageFailure('--reports needs at least two non-empty report paths')
+    reports.unshift(...paths)
+    values.splice(index, 2)
+  }
   const parsed = parseArgs(values, {
     flags: { '--help': 'help', '-h': 'help', '--json': 'json', '--record-latest': 'recordLatest' },
     values: {
@@ -132,12 +153,23 @@ export function parseCli(argv = []) {
       '--waivers': { key: 'waivers', parse: (value) => normalizePath(value, '--waivers') },
     },
   })
+  if (reports.length > 0) {
+    if (reports.length < 2) {
+      throw usageFailure('--reports needs at least two independently measured report files for a determinism check')
+    }
+    if (new Set(reports).size !== reports.length) {
+      throw usageFailure('--reports must name distinct independently measured report files')
+    }
+    if (parsed.report !== undefined) throw usageFailure('--reports cannot be combined with --report')
+    if (parsed.recordLatest === true) throw usageFailure('--record-latest cannot be combined with --reports')
+  }
   const deduped = [...new Set(waiverIds)]
   return {
     help: parsed.help === true,
     json: parsed.json === true,
     recordLatest: parsed.recordLatest === true,
     report: parsed.report ?? null,
+    reports,
     baseline: parsed.baseline ?? null,
     waivers: parsed.waivers ?? null,
     waiverIds: deduped,
@@ -220,6 +252,31 @@ function readText(file, label) {
   }
 }
 
+function readReportFile(reportPath) {
+  const read = readText(reportPath, 'report')
+  if (read.error) return { report: null, text: null, errors: [read.error] }
+  try {
+    return { report: JSON.parse(read.text), text: read.text, errors: [] }
+  } catch (error) {
+    return { report: null, text: read.text, errors: [`report ${reportPath} is not valid JSON: ${error?.message ?? error}`] }
+  }
+}
+
+function evaluateReport({ report, baselineRead, thresholds, waiversDoc, cli, commonErrors, waiverErrorIsRelevant, waiversError, reportErrors, today }) {
+  const result = evaluatePerfGate({
+    report,
+    baseline: baselineRead.error ? null : baselineRead.text,
+    thresholds,
+    waivers: waiversDoc,
+    waiverIds: cli.waiverIds,
+    today,
+  })
+  result.errors = [...reportErrors, ...commonErrors, ...result.errors]
+  if (waiverErrorIsRelevant) result.errors.push(waiversError)
+  result.ok = result.errors.length === 0 && result.failures.length === 0
+  return result
+}
+
 async function run() {
   const cli = parseCli(process.argv.slice(2))
   if (cli.help) {
@@ -229,6 +286,11 @@ async function run() {
   const cwd = process.cwd()
   const baselinePath = cli.baseline ? path.resolve(cwd, cli.baseline) : path.join(ROOT, PERF_BASELINE_FILE)
   const waiversPath = cli.waivers ? path.resolve(cwd, cli.waivers) : path.join(ROOT, PERF_WAIVERS_FILE)
+  const determinismMode = cli.reports.length > 0
+  const resolvedReports = cli.reports.map((entry) => path.resolve(cwd, entry))
+  if (determinismMode && new Set(resolvedReports).size !== resolvedReports.length) {
+    throw usageFailure('--reports must resolve to distinct independently measured report files')
+  }
   let reportPath = cli.report ? path.resolve(cwd, cli.report) : null
   let stateDir = null
   let stateDirError = null
@@ -237,7 +299,7 @@ async function run() {
   } catch (error) {
     stateDirError = error
   }
-  if (reportPath === null) {
+  if (!determinismMode && reportPath === null) {
     if (stateDirError !== null) {
       console.error(`perf gate: cannot locate the standard latest report path (${stateDirError?.message ?? stateDirError}); pass --report <path>`)
       return 1
@@ -245,22 +307,9 @@ async function run() {
     reportPath = latestReportPath(stateDir)
   }
 
-  const errors = []
-  const reportRead = readText(reportPath, 'report')
-  let report = null
-  if (reportRead.error) errors.push(reportRead.error)
-  else {
-    try {
-      report = JSON.parse(reportRead.text)
-    } catch (error) {
-      errors.push(`report ${reportPath} is not valid JSON: ${error?.message ?? error}`)
-    }
-  }
-
+  const commonErrors = []
   const baselineRead = readText(baselinePath, 'baseline')
-  let baseline = null
-  if (baselineRead.error) errors.push(baselineRead.error)
-  else baseline = baselineRead.text
+  if (baselineRead.error) commonErrors.push(baselineRead.error)
 
   let waiversDoc = null
   let waiversError = null
@@ -290,23 +339,112 @@ async function run() {
     try {
       thresholds = (await resolveGateThresholds(stateDir)).thresholds
     } catch (error) {
-      errors.push(`repository config at ${configPath} cannot provide perf thresholds: ${error?.message ?? error}`)
+      commonErrors.push(`repository config at ${configPath} cannot provide perf thresholds: ${error?.message ?? error}`)
     }
   }
-  const result = evaluatePerfGate({
-    report,
-    baseline,
+  const today = todayUtc()
+
+  if (determinismMode) {
+    // #417/R467: evaluate real, independently produced report files with the
+    // production gate and publish a stable/flipped determinism summary. This
+    // catches a flaky measurement whose verdict changes without code changes;
+    // it never re-labels one report as several runs and does not run the bench.
+    const runs = []
+    for (const pathEntry of resolvedReports) {
+      const reportRead = readReportFile(pathEntry)
+      const result = evaluateReport({
+        report: reportRead.report,
+        baselineRead,
+        thresholds,
+        waiversDoc,
+        cli,
+        commonErrors,
+        waiverErrorIsRelevant,
+        waiversError,
+        reportErrors: reportRead.errors,
+        today,
+      })
+      runs.push({ reportPath: pathEntry, result })
+    }
+    const determinism = checkVerdictDeterminism(runs.map((entry) => entry.result))
+    const stable = determinism.stable
+    const verdicts = determinism.verdicts
+    const outcome = !stable ? 'flipped' : verdicts[0] ? 'stable-pass' : 'stable-fail'
+    const ok = stable && verdicts[0] === true
+    const summary = {
+      ok,
+      stable,
+      outcome,
+      flipped: !stable,
+      verdicts,
+      determinism,
+      reportPaths: resolvedReports,
+      baselinePath,
+      waiversPath,
+      configPath,
+      waiverIds: cli.waiverIds,
+      runs: runs.map((entry, index) => ({
+        run: index + 1,
+        reportPath: entry.reportPath,
+        ok: entry.result.ok,
+        verdict: entry.result.ok ? 'PASS' : 'FAIL',
+        runnerClass: entry.result.reportRunnerClass,
+        baselineRunnerClass: entry.result.baselineRunnerClass,
+        baselineSourceCommit: entry.result.baselineSourceCommit,
+        rowsChecked: entry.result.rowsChecked,
+        worstMeasuredP99Ms: entry.result.worstMeasuredP99Ms,
+        errors: entry.result.errors,
+        failures: entry.result.failures,
+        waived: entry.result.waived,
+        tailSpikeCount: entry.result.tailSpikes.length,
+        loadAdjustments: entry.result.loadAdjustments,
+      })),
+    }
+    if (cli.json) {
+      console.log(JSON.stringify(summary, null, 2))
+    } else {
+      const lines = []
+      const verdictText = verdicts.map((pass) => (pass ? 'PASS' : 'FAIL')).join(' / ')
+      if (stable && verdicts[0]) {
+        lines.push(`perf gate: determinism PASS — ${runs.length} independent report(s) all PASS (stable-pass); verdicts ${verdictText}`)
+      } else if (stable) {
+        lines.push(`perf gate: determinism FAIL — ${runs.length} independent report(s) all FAIL (stable-fail, not a verdict flip); verdicts ${verdictText}`)
+      } else {
+        lines.push(`perf gate: determinism FAIL — verdict flipped across ${runs.length} independently measured report(s) without code changes: ${verdictText}`)
+      }
+      for (const flip of determinism.flips) {
+        const actualPath = runs[flip.run]?.reportPath ?? 'unknown'
+        lines.push(`perf gate: determinism flip — run ${flip.run + 1} ${actualPath} returned ${flip.actual ? 'PASS' : 'FAIL'} while run 1 ${runs[0].reportPath} returned ${flip.expected ? 'PASS' : 'FAIL'}`)
+      }
+      for (const [index, entry] of runs.entries()) {
+        const runner = entry.result.reportRunnerClass ? ` on runner class ${entry.result.reportRunnerClass}` : ''
+        lines.push(`perf gate: determinism run ${index + 1} — ${entry.result.ok ? 'PASS' : 'FAIL'}${runner} (${entry.result.rowsChecked} rows checked, ${entry.result.failures.length} breach(es), ${entry.result.errors.length} error(s)): ${entry.reportPath}`)
+      }
+      for (const [index, entry] of runs.entries()) {
+        for (const error of entry.result.errors) lines.push(`perf gate: determinism run ${index + 1} error — ${error}`)
+        for (const failure of entry.result.failures) lines.push(`perf gate: determinism run ${index + 1} breach [${failure.class}] ${failure.tool}${failure.view ? `[${failure.view}]` : ''} on ${failure.fixture} (${failure.variant}): measured p99=${failure.measuredP99Ms}ms, baseline p99=${failure.baselineP99Ms}ms`)
+      }
+      process.stdout.write(`${lines.join('\n')}\n`)
+    }
+    return ok ? 0 : 1
+  }
+
+  const reportRead = readReportFile(reportPath)
+  const result = evaluateReport({
+    report: reportRead.report,
+    baselineRead,
     thresholds,
-    waivers: waiversDoc,
-    waiverIds: cli.waiverIds,
-    today: todayUtc(),
+    waiversDoc,
+    cli,
+    commonErrors,
+    waiverErrorIsRelevant,
+    waiversError,
+    reportErrors: reportRead.errors,
+    today,
   })
-  if (errors.length > 0) result.errors.unshift(...errors)
-  if (waiverErrorIsRelevant) result.errors.push(waiversError)
-  result.ok = result.errors.length === 0 && result.failures.length === 0
 
   let recordedLatest = null
-  if (cli.recordLatest && report !== null && report?.schema === REPORT_SCHEMA && report?.version === REPORT_VERSION) {
+  if (cli.recordLatest && reportRead.report !== null && reportRead.report?.schema === REPORT_SCHEMA && reportRead.report?.version === REPORT_VERSION) {
     try {
       recordedLatest = recordLatestReport(reportPath, { text: reportRead.text, cwd })
     } catch (error) {

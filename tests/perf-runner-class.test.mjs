@@ -135,6 +135,7 @@ function measurement(rows, overrides = {}) {
     timingEnvelope: 'diagnostics.timing',
     sample: 'durationMs',
     fixtures: [...new Set(rows.map((entry) => entry.fixture))],
+    reference: null,
     ...overrides,
   }
 }
@@ -309,11 +310,16 @@ test('multi-class baseline keeps captures coherent and selects only the same run
   const windowsCapture = captureFromBaseline(toBaseline(reportDoc(windowsRows, { runner: WINDOWS_LOCAL, sourceCommit: 'c'.repeat(40) })))
   const macCapture = captureFromBaseline(toBaseline(reportDoc(macRows, { runner: MACOS_CI, sourceCommit: 'd'.repeat(40) })))
   const combined = withAdditionalCaptures(linuxBaseline, [windowsCapture, macCapture])
+  // R467 F357-1: extraction preserves the complete capture measurement block,
+  // not only rows/provenance, so an additional capture validates reports
+  // against its own configuration.
+  assert.deepEqual(windowsCapture.measurement, toBaseline(reportDoc(windowsRows, { runner: WINDOWS_LOCAL, sourceCommit: 'c'.repeat(40) })).measurement)
   const parsed = parseBaseline(JSON.stringify(combined))
   assert.equal(parsed.rows.length, 1)
   assert.equal(parsed.provenance.runner.runnerClass, LINUX_CI.runnerClass)
   assert.equal(parsed.additionalCaptures.length, 2)
   assert.ok(parsed.additionalCaptures.every((capture) => capture.runnerClass === capture.provenance.runner.runnerClass))
+  assert.ok(parsed.additionalCaptures.every((capture) => capture.measurement && Object.hasOwn(capture.measurement, 'reference')))
   assert.throws(() => withAdditionalCaptures(linuxBaseline, [captureFromBaseline(linuxBaseline)]), /duplicate runner class/)
 
   // A Windows measurement matches the Windows capture (90 ms baseline), not the
@@ -341,6 +347,88 @@ test('multi-class baseline keeps captures coherent and selects only the same run
   const dup = structuredClone(combined)
   dup.additionalCaptures.push(duplicateCapture)
   assert.throws(() => parseBaseline(JSON.stringify(dup)), /recorded more than once/)
+})
+
+test('R467 F357-1: every additional capture carries and validates its own measurement; reports compare against the matched class', () => {
+  const linuxRows = [row({ fixture: 'small', p50: 40, p99: 40, referenceMs: 10 })]
+  const windowsRows = [row({ fixture: 'small', p50: 90, p99: 90, referenceMs: 16 })]
+  const linuxParams = measurement(linuxRows)
+  const windowsParams = measurement(windowsRows, { repetitions: 5, warmup: 1, slowDiskDelayMs: 25 })
+  const linuxBaseline = toBaseline(reportDoc(linuxRows, { runner: LINUX_CI }))
+  const windowsBaseline = toBaseline(reportDoc(windowsRows, { runner: WINDOWS_LOCAL, sourceCommit: 'c'.repeat(40), parameters: windowsParams }))
+  assert.equal(linuxBaseline.measurement.repetitions, 15)
+  assert.equal(windowsBaseline.measurement.repetitions, 5)
+  assert.equal(windowsBaseline.measurement.warmup, 1)
+  assert.equal(windowsBaseline.measurement.slowDiskDelayMs, 25)
+  assert.equal(windowsBaseline.measurement.reference, null)
+  const combined = parseBaseline(JSON.stringify(withAdditionalCaptures(linuxBaseline, [captureFromBaseline(windowsBaseline)])))
+  assert.deepEqual(combined.additionalCaptures[0].measurement, windowsBaseline.measurement)
+
+  // A Windows report using the WINDOWS capture's 5/1/25 configuration passes
+  // and reports that capture's measurement. It would fail if checked against
+  // the primary Linux capture's 15/2/10 configuration.
+  const goodWindows = reportDoc([row({ fixture: 'small', p50: 100, p99: 100, referenceMs: 16 })], { runner: WINDOWS_LOCAL, parameters: windowsParams })
+  const good = evaluatePerfGate({ report: goodWindows, baseline: combined, thresholds: DEFAULT_PERF, today: TODAY })
+  assert.equal(good.ok, true, JSON.stringify(good.errors))
+  assert.equal(good.sameRunnerClass, true)
+  assert.equal(good.baselineRunnerClass, WINDOWS_LOCAL.runnerClass)
+  assert.deepEqual(good.baselineMeasurement, windowsParams)
+  assert.equal(good.baselineMeasurement.repetitions, 5)
+
+  // A Windows report using the primary Linux 15/2/10 parameters is checked
+  // against the matched Windows measurement and rejected on every differing field.
+  const badWindows = reportDoc(windowsRows, { runner: WINDOWS_LOCAL, parameters: linuxParams })
+  const bad = evaluatePerfGate({ report: badWindows, baseline: combined, thresholds: DEFAULT_PERF, today: TODAY })
+  assert.equal(bad.ok, false)
+  assert.ok(bad.errors.some((error) => /report measurement repetitions=15 differs from the baseline measurement repetitions=5 for runner class "local:local:windows-10:windows-x64:node24"/.test(error)), JSON.stringify(bad.errors))
+  assert.ok(bad.errors.some((error) => /report measurement warmup=2 differs from the baseline measurement warmup=1/.test(error)))
+  assert.ok(bad.errors.some((error) => /report measurement slowDiskDelayMs=10 differs from the baseline measurement slowDiskDelayMs=25/.test(error)))
+  assert.equal(bad.errors.some((error) => /Linux|github-actions/.test(error)), false, 'the matched Windows capture, not the top-level Linux capture, supplies the expected parameters')
+
+  // Linux reports still compare with the top-level capture's 15/2/10 values.
+  const goodLinux = reportDoc([row({ fixture: 'small', p50: 40, p99: 40, referenceMs: 10 })], { runner: LINUX_CI })
+  const linuxOk = evaluatePerfGate({ report: goodLinux, baseline: combined, thresholds: DEFAULT_PERF, today: TODAY })
+  assert.equal(linuxOk.ok, true, JSON.stringify(linuxOk.errors))
+  assert.equal(linuxOk.baselineMeasurement.repetitions, 15)
+  const badLinux = reportDoc(linuxRows, { runner: LINUX_CI, parameters: windowsParams })
+  const linuxBad = evaluatePerfGate({ report: badLinux, baseline: combined, thresholds: DEFAULT_PERF, today: TODAY })
+  assert.equal(linuxBad.ok, false)
+  assert.ok(linuxBad.errors.some((error) => /report measurement repetitions=5 differs from the baseline measurement repetitions=15 for runner class "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"/.test(error)), JSON.stringify(linuxBad.errors))
+  assert.ok(linuxBad.errors.some((error) => /warmup=1 differs from the baseline measurement warmup=2/.test(error)))
+  assert.ok(linuxBad.errors.some((error) => /slowDiskDelayMs=25 differs from the baseline measurement slowDiskDelayMs=10/.test(error)))
+
+  // Missing or malformed measurement blocks on extra captures are structured
+  // parse errors; they never silently fall back to the primary measurement.
+  const missing = structuredClone(combined)
+  delete missing.additionalCaptures[0].measurement
+  assert.throws(() => parseBaseline(JSON.stringify(missing)), /baseline additionalCaptures\[0\] is missing measurement/)
+  const malformed = [
+    [(value) => { value.measurement = null }, /baseline additionalCaptures\[0\]\.measurement must be an object/],
+    [(value) => { delete value.measurement.reference }, /baseline additionalCaptures\[0\]\.measurement\.reference is required/],
+    [(value) => { value.measurement.reference = { workload: REFERENCE_WORKLOAD, medianMs: 0 } }, /baseline additionalCaptures\[0\]\.measurement\.reference must be a measured reference record/],
+    [(value) => { value.measurement.reference = { workload: REFERENCE_WORKLOAD, medianMs: 10, delayMs: 2 } }, /baseline additionalCaptures\[0\]\.measurement\.reference must be a measured reference record/],
+    [(value) => { value.measurement.repetitions = 0 }, /baseline additionalCaptures\[0\]\.measurement\.repetitions must be a positive integer/],
+    [(value) => { value.measurement.warmup = -1 }, /baseline additionalCaptures\[0\]\.measurement\.warmup must be a non-negative integer/],
+    [(value) => { value.measurement.slowDiskDelayMs = 'fast' }, /baseline additionalCaptures\[0\]\.measurement\.slowDiskDelayMs must be a finite non-negative number/],
+    [(value) => { value.measurement.fixtures = [] }, /baseline additionalCaptures\[0\]\.measurement\.fixtures must be a non-empty array/],
+    [(value) => { value.measurement.fixtures = ['small', 'small'] }, /baseline additionalCaptures\[0\]\.measurement\.fixtures lists fixture "small" more than once/],
+    [(value) => { value.measurement.fixtures = ['small', 7] }, /baseline additionalCaptures\[0\]\.measurement\.fixtures must contain only non-empty fixture names/],
+    [(value) => { value.measurement.quantileMethod = '' }, /baseline additionalCaptures\[0\]\.measurement\.quantileMethod must be a non-empty string/],
+  ]
+  for (const [mutate, pattern] of malformed) {
+    const broken = structuredClone(combined)
+    mutate(broken.additionalCaptures[0])
+    assert.throws(() => parseBaseline(JSON.stringify(broken)), pattern)
+  }
+  // A foreign additional capture missing provenance is still refused before
+  // any measurement fallback.
+  const foreign = structuredClone(combined)
+  delete foreign.additionalCaptures[0].provenance.runner
+  assert.throws(() => parseBaseline(JSON.stringify(foreign)), /baseline additionalCaptures\[0\]: provenance\.runner is required/)
+  // Top-level primary measurement uses the same schema and required reference key.
+  const primaryNoRef = structuredClone(linuxBaseline)
+  delete primaryNoRef.measurement.reference
+  assert.throws(() => parseBaseline(JSON.stringify(primaryNoRef)), /baseline measurement\.reference is required/)
 })
 
 test('cross-class reports are explicit errors; timings from another runner are never compared', () => {
@@ -594,6 +682,101 @@ test('CLI: cross-class reports and mixed-host baselines fail closed in a real te
   assert.equal(parsed.baselineRunnerClass, LINUX_CI.runnerClass)
 })
 
+test('R467 F357-2: production perf-gate --reports evaluates real report files and fails a PASS/FAIL verdict flip', (t) => {
+  const repo = tempDir(t, 'tower-perf-determinism-')
+  const init = spawnSync('git', ['init', '--quiet'], { cwd: repo, encoding: 'utf8' })
+  assert.equal(init.status, 0, init.stderr)
+  const run = (args) => spawnSync(process.execPath, [gateScript, ...args], { cwd: repo, encoding: 'utf8' })
+  const baselinePath = path.join(repo, 'baseline.json')
+  fs.writeFileSync(baselinePath, JSON.stringify(toBaseline(reportDoc([row({ fixture: 'small', p50: 40, p99: 40, referenceMs: 10 })], { runner: LINUX_CI })), null, 2))
+
+  const writeReport = (name, values) => {
+    const target = path.join(repo, name)
+    fs.writeFileSync(target, JSON.stringify(reportDoc([row({ fixture: 'small', ...values })], { runner: LINUX_CI }), null, 2))
+    return target
+  }
+  const passA = writeReport('run-pass-a.json', { p50: 40, p99: 40, referenceMs: 10 })
+  const passB = writeReport('run-pass-b.json', { p50: 42, p99: 45, referenceMs: 11 })
+  const failA = writeReport('run-fail-a.json', { p50: 300, p99: 300, referenceMs: 10 })
+  const failB = writeReport('run-fail-b.json', { p50: 320, p99: 330, referenceMs: 10 })
+
+  // Real report files evaluated by the production CLI: one passes, one fails
+  // without any code change -> explicit nonzero flip detection.
+  const flipped = run(['--reports', passA, '--reports', failA, '--baseline', baselinePath, '--json'])
+  assert.equal(flipped.status, 1, flipped.stdout + flipped.stderr)
+  const flippedJson = JSON.parse(flipped.stdout)
+  assert.equal(flippedJson.ok, false)
+  assert.equal(flippedJson.stable, false)
+  assert.equal(flippedJson.flipped, true)
+  assert.equal(flippedJson.outcome, 'flipped')
+  assert.deepEqual(flippedJson.verdicts, [true, false])
+  assert.deepEqual(flippedJson.reportPaths, [passA, failA])
+  assert.equal(flippedJson.determinism.stable, false)
+  assert.deepEqual(flippedJson.determinism.flips, [{ run: 1, expected: true, actual: false }])
+  assert.equal(flippedJson.runs.length, 2)
+  assert.equal(flippedJson.runs[0].verdict, 'PASS')
+  assert.equal(flippedJson.runs[0].ok, true)
+  assert.equal(flippedJson.runs[0].errors.length, 0)
+  assert.equal(flippedJson.runs[0].failures.length, 0)
+  assert.equal(flippedJson.runs[0].reportPath, passA)
+  assert.equal(flippedJson.runs[0].runnerClass, LINUX_CI.runnerClass)
+  assert.equal(flippedJson.runs[1].verdict, 'FAIL')
+  assert.equal(flippedJson.runs[1].ok, false)
+  assert.equal(flippedJson.runs[1].failures.length, 1)
+  assert.equal(flippedJson.runs[1].failures[0].class, BREACH_REGRESSION)
+  assert.equal(flippedJson.runs[1].failures[0].measuredP99Ms, 300)
+  assert.equal(flippedJson.runs[1].reportPath, failA)
+  assert.equal(flippedJson.runs[1].baselineRunnerClass, LINUX_CI.runnerClass)
+
+  const flippedText = run(['--reports', `${passA},${failA}`, '--baseline', baselinePath])
+  assert.equal(flippedText.status, 1, flippedText.stdout + flippedText.stderr)
+  assert.match(flippedText.stdout, /perf gate: determinism FAIL — verdict flipped across 2 independently measured report\(s\) without code changes: PASS \/ FAIL/)
+  assert.match(flippedText.stdout, /perf gate: determinism flip — run 2 .*run-fail-a\.json returned FAIL while run 1 .*run-pass-a\.json returned PASS/)
+  assert.match(flippedText.stdout, /perf gate: determinism run 1 — PASS on runner class github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24/)
+  assert.match(flippedText.stdout, /perf gate: determinism run 2 — FAIL on runner class .*1 breach\(es\), 0 error\(s\)/)
+
+  // Two independent passing runs are a stable PASS (exit 0, no flip).
+  const stablePassJson = run(['--reports', `${passA},${passB}`, '--baseline', baselinePath, '--json'])
+  assert.equal(stablePassJson.status, 0, stablePassJson.stdout + stablePassJson.stderr)
+  const passParsed = JSON.parse(stablePassJson.stdout)
+  assert.equal(passParsed.ok, true)
+  assert.equal(passParsed.stable, true)
+  assert.equal(passParsed.flipped, false)
+  assert.equal(passParsed.outcome, 'stable-pass')
+  assert.deepEqual(passParsed.verdicts, [true, true])
+  assert.deepEqual(passParsed.determinism.flips, [])
+  const stablePassText = run(['--reports', passA, '--reports=' + passB, '--baseline', baselinePath])
+  assert.equal(stablePassText.status, 0, stablePassText.stdout + stablePassText.stderr)
+  assert.match(stablePassText.stdout, /perf gate: determinism PASS — 2 independent report\(s\) all PASS \(stable-pass\); verdicts PASS \/ PASS/)
+
+  // Two independent failing runs stay a stable FAIL: exit 1, but not reported
+  // as a flip. This distinguishes a real failure from a flaky verdict.
+  const stableFailJson = run(['--reports', `${failA},${failB}`, '--baseline', baselinePath, '--json'])
+  assert.equal(stableFailJson.status, 1, stableFailJson.stdout + stableFailJson.stderr)
+  const failParsed = JSON.parse(stableFailJson.stdout)
+  assert.equal(failParsed.ok, false)
+  assert.equal(failParsed.stable, true)
+  assert.equal(failParsed.flipped, false)
+  assert.equal(failParsed.outcome, 'stable-fail')
+  assert.deepEqual(failParsed.verdicts, [false, false])
+  assert.deepEqual(failParsed.determinism.flips, [])
+  assert.equal(failParsed.runs.every((entry) => entry.failures.length === 1 && entry.failures[0].class === BREACH_REGRESSION), true)
+  const stableFailText = run(['--reports', `${failA},${failB}`, '--baseline', baselinePath])
+  assert.equal(stableFailText.status, 1, stableFailText.stdout + stableFailText.stderr)
+  assert.match(stableFailText.stdout, /perf gate: determinism FAIL — 2 independent report\(s\) all FAIL \(stable-fail, not a verdict flip\); verdicts FAIL \/ FAIL/)
+
+  // Usage errors for determinism mode stay exit 2 and never run a fake check.
+  const oneRun = run(['--reports', passA, '--baseline', baselinePath])
+  assert.equal(oneRun.status, 2, oneRun.stdout + oneRun.stderr)
+  assert.match(oneRun.stderr, /at least two independently measured report files/)
+  const duplicate = run(['--reports', `${passA},${passA}`, '--baseline', baselinePath])
+  assert.equal(duplicate.status, 2, duplicate.stdout + duplicate.stderr)
+  assert.match(duplicate.stderr, /distinct independently measured report files/)
+  const mixedMode = run(['--report', passA, '--reports', `${passA},${passB}`, '--baseline', baselinePath])
+  assert.equal(mixedMode.status, 2, mixedMode.stdout + mixedMode.stderr)
+  assert.match(mixedMode.stderr, /cannot be combined with --report/)
+})
+
 test('committed baseline is coherent per runner class: 84 tagged rows per capture, no mixed hosts', () => {
   assert.equal(COMMITTED.schema, BASELINE_SCHEMA)
   assert.equal(COMMITTED.version, 2)
@@ -615,9 +798,16 @@ test('committed baseline is coherent per runner class: 84 tagged rows per captur
   const primaryWorst = Math.max(...COMMITTED.rows.map((entry) => entry.stats.p99))
   assert.equal(primaryWorst, 276)
   assert.ok(DEFAULT_PERF.ciCoarseCeilingMs >= primaryWorst * 100)
+  // The Linux CI artifact predates per-row references: the primary measurement
+  // is explicit null and the gate documents/uses the nominal 10 ms fallback.
+  assert.equal(COMMITTED.measurement.reference, null)
+  assert.equal(COMMITTED.measurement.repetitions, 15)
+  assert.equal(COMMITTED.measurement.warmup, 2)
+  assert.equal(COMMITTED.measurement.slowDiskDelayMs, 10)
 
   // Additional captures are explicitly separated by runner class; every row
-  // in each capture belongs to that capture's environment.
+  // in each capture belongs to that capture's environment, and R467 requires
+  // each to carry its own complete measured measurement block.
   assert.ok(Array.isArray(COMMITTED.additionalCaptures) && COMMITTED.additionalCaptures.length >= 1, 'a Windows local runner-class capture accompanies the Linux CI baseline')
   for (const capture of COMMITTED.additionalCaptures) {
     const runner = capture.provenance.runner
@@ -628,6 +818,17 @@ test('committed baseline is coherent per runner class: 84 tagged rows per captur
     assert.ok(capture.provenance.sourceCommit.match(/^[0-9a-f]{40}$/))
     assert.equal(capture.provenance.sourceDirty, false)
     assert.ok(capture.rows.every((entry) => typeof entry.referenceMs === 'number' && entry.referenceMs > 0), 'fresh captures record per-row in-job reference samples')
+    assert.equal(capture.measurement && typeof capture.measurement, 'object', 'every additional capture carries its own measurement block')
+    assert.equal(capture.measurement.repetitions, 15)
+    assert.equal(capture.measurement.warmup, 2)
+    assert.equal(capture.measurement.slowDiskDelayMs, 10)
+    const fixtures = [...new Set(capture.rows.map((entry) => entry.fixture))].sort()
+    assert.deepEqual([...capture.measurement.fixtures].sort(), fixtures)
+    assert.equal(isValidReferenceRecord(capture.measurement.reference), true, 'Windows capture carries a real measured reference record, not null')
+    assert.ok(capture.measurement.reference.observedMedianMs > 0)
+    assert.equal(capture.measurement.reference.samplesMs.length, 84, 'measurement.reference holds the real per-row measured reference sample list')
+    assert.ok(capture.measurement.reference.samplesMs.every((value) => typeof value === 'number' && value > 0))
+    assert.ok(capture.measurement.reference.samplesMs.every((value) => capture.rows.some((entry) => entry.referenceMs === value)), 'reference samples are the ones recorded per row, not copied from Linux')
   }
   const windows = COMMITTED.additionalCaptures.find((capture) => capture.runnerClass === 'local:local:windows-10:windows-x64:node24')
   assert.ok(windows, 'Windows local runner-class capture is present')

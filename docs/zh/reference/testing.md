@@ -382,7 +382,12 @@ label、规范化 image 家族/版本、OS 家族、架构、Node 主版本，�
 元数据中；`parseBaseline(text)` 校验 schema、版本、行形态、runner 出处与每行/每次采集的类别，显式拒绝注入易变时间戳、缺少
 runner 出处，以及任何 `runnerClass` 与所属采集不一致的行（`mixed-host baseline rows cannot be silently committed`）。
 `toBaseline` 不可能产出、`parseBaseline` 也不可能接受混合两个主机的单次采集；不同类别只能作为显式分开的采集保存
-（`withAdditionalCaptures` / `captureFromBaseline` 拒绝重复类别）。
+（`captureFromBaseline` 保留包括 `measurement` 在内的完整采集，`withAdditionalCaptures` 拒绝重复类别）。每次采集
+（主采集或附加采集）都必须带有并被校验其**自己的**完整 `measurement` 块：正整数 `repetitions`、非负整数 `warmup`、
+有限非负 `slowDiskDelayMs`、非空 `quantileMethod`/`timingEnvelope`/`sample`、非空且无重复的 `fixtures` 列表，以及
+必需的 `reference` 键（`null` 或有效实测参考记录）。`parseBaseline` 对缺失或格式错误的附加采集 measurement 抛出结构化
+`baseline additionalCaptures[i] ...` 错误，绝不回退到主采集的块。门禁把传入报告的参数与 fixture 集合和**匹配的**采集
+`measurement` 比较（例如 Windows 报告对 Windows 15/2/10 块，Linux 报告对 Linux 块）。
 
 已提交基线必须在运行门禁的 runner class 上完整采集，绝不能从开发机拼接行。已提交基线为
 [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，以框架作为测量基准、使用框架默认参数
@@ -400,10 +405,12 @@ runner 出处，以及任何 `runnerClass` 与所属采集不一致的行（`mix
   workload 的名义健康延迟 10 ms 作为参考回退。
 - **附加本地 Windows 采集**（`additionalCaptures[0]`，类别 `local:local:windows-10:windows-x64:node24`，其自身出处
   记录干净源码提交）：真实框架在 Windows 主机上的另一份完整一致的 84 行采集，记录 OS/label/image（`windows-10` /
-  `10.0.26200`）、Node v24.22.3、CPU 型号/核数/内存，load 如实为 `null`（Windows 不暴露 POSIX load average），以及来自
-  作业内计时器 workload 的逐行 `referenceMs`/`measurement.reference`。其干净采集最慢行是 Windows `many-worktree`
-  cleanup 行（仍低于同一个 30,000 ms 上限）；它是显式分开的类别，绝不与 Linux 采集比较或被拼接进去。所有采样值、标记、
-  artifact 与出处都在 [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，`npm run perf:gate` 会往返核对。
+  `10.0.26200`）、Node v24.22.3、CPU 型号/核数/内存，load 如实为 `null`（Windows 不暴露 POSIX load average），它**自己的**
+  完整实测 `measurement` 块（`--reps 15 --warmup 2 --slow-disk-ms 10`；只由真实框架运行产生，绝不手填），以及来自作业内
+  计时器 workload 的逐行 `referenceMs` 与实测 `measurement.reference`（`node-timer-median`、真实观测中位数与 84 个逐行
+  参考值）。其干净采集最慢行是 Windows `many-worktree` cleanup 行（仍低于同一个 30,000 ms 上限）；它是显式分开的类别，
+  绝不与 Linux 采集比较或被拼接进去。所有采样值、标记、artifact、measurement 与出处都在
+  [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，`npm run perf:gate` 会往返核对。
 
 之前的混合主机基线（干净 Windows `15a23d2` 的 84 行，其中六个 Linux cleanup 行单独重采）、M323 重采（同一参数下从干净
 `c3ef7d5361d04b6f973e707da57301df5e8c49ca` 测得 78 行，最差 p99 389 ms）、更早的 #349 90 行 `dad096a`
@@ -476,6 +483,7 @@ node scripts/perf-gate.mjs --report perf-report.json --json
 | 参数 | 含义 |
 |---|---|
 | `--report <path>` | 完整报告 JSON。默认：`<state dir>/perf-latest.json`，即每个仓库的 Tower 状态路径 `<git-common-dir>/dsh-tower/perf-latest.json`。 |
+| `--reports <paths>` | 确定性模式（#417，R467 接入生产 CLI）：两个或更多独立实测的真实报告文件，可重复 `--reports <path>` 或用逗号分隔。每个文件都由同一个生产门禁、匹配的同类基线、阈值与豁免评估。命令打印/返回 `stable-pass`、`stable-fail` 或 `flipped` 摘要，包含逐次判定、错误、违规与 `determinism.flips`，仅当所有独立运行都通过时退出 `0`，稳定失败或判定翻转时退出 `1`，用法错误（少于两个路径、重复路径，或与 `--report`/`--record-latest` 合用）退出 `2`。它本身绝不运行基准，也不能与 `--record-latest` 合用。 |
 | `--baseline <path>` | #347/#417 基线 v2 格式（带 runner class 采集）的基线文件。默认：`scripts/perf-baseline.json`。 |
 | `--waiver <id>` | 按 id 引用一条豁免记录；可重复或用逗号分隔（`--waiver W-1,W-2`）。不带该参数时任何豁免都不压制违规。 |
 | `--waivers <path>` | 豁免记录文件。默认：`scripts/perf-waivers.json`。 |
@@ -514,8 +522,8 @@ node scripts/perf-gate.mjs --report perf-report.json --json
 - **显式错误，绝不静默通过：** 报告必须是 schema `dsh-tower.bench-tools.report` v1、`rows` 非空且每行 `stats.p99`
   为数值；基线必须能解析为带 runner 出处且每次采集只有一个一致 runner class 的
   `dsh-tower.bench-tools.baseline` v2。重复行、报告中有同类基线没有的行、基线中有报告没有的行、报告测量参数
-  （`repetitions`、`warmup`、`slowDiskDelayMs`、fixture 集合）与基线测量不一致、混合主机的行、缺少 runner 出处以及跨类
-  报告，全部是错误。通过时输出一行 `perf gate: PASS`，包含行数、同一 runner class、阈值（上限、相对容差以及正容差时的
+  （`repetitions`、`warmup`、`slowDiskDelayMs`、fixture 集合）与**匹配采集**的基线测量不一致、主采集或任一附加采集缺失/
+  格式错误的 measurement、混合主机的行、缺少 runner 出处以及跨类报告，全部是错误。通过时输出一行 `perf gate: PASS`，包含行数、同一 runner class、阈值（上限、相对容差以及正容差时的
   基线噪声底）、显式缩放负载的行数（若有）、豁免数、被忽略的 tail-spike 数与最慢实测 p99；下一行是 provenance 行。
   `--json` 同时暴露 `reportRunner`、`baselineRunner`、`baselineRunnerClasses`、`loadAdjustments` 与
   `sameRunnerClass`。
@@ -600,10 +608,13 @@ request 与定时/手动运行都会执行 `npm ci`、有界基准
 格式错误/一刀切记录、缺失或不匹配行、参数漂移、格式错误输入），并针对已提交基线做 CLI 往返；`tests/perf-runner-class.test.mjs`
 （#417）钉住 Linux/Windows/macOS 输入上的可移植 runner class 推导、逐行基线出处与混合主机拒绝（含真实临时 Git 的 CLI
 往返）、仅同类比较、注入的持续性回归在每个主机类别上都失败、参考负载缩放显式报告且不隐藏大回归也不缩放上限、
-`checkVerdictDeterminism` 在重复校准 workload 上的翻转检测（相同输入绝不翻转；检测到翻转会失败并命名该次运行），以及
-已提交采集的一致性；这些测试只用假定时器/注入上下文。`tests/doctor-perf.test.mjs` 覆盖缺失、格式错误、超大、通过与
+逐采集 measurement 保留/校验与匹配类别的参数检查，以及已提交采集的一致性。它的 R467 生产集成测试在真实临时 Git 仓库里
+写出真实报告 JSON，并启动生产 `scripts/perf-gate.mjs --reports ...` CLI：一次通过与一次失败报告产生被检测的 PASS/FAIL
+翻转、非零退出并发布 `stable/flipped/verdicts/runs` 输出；两次通过报告得到 `stable-pass`（退出 0）；两次失败报告得到
+`stable-fail`（退出 1，不当作翻转）；用法错误退出 2。纯 `checkVerdictDeterminism` 校准 workload 用例保留为补充单元覆盖；
+这些测试只用假定时器/注入上下文，不断言墙钟延迟。`tests/doctor-perf.test.mjs` 覆盖缺失、格式错误、超大、通过与
 违规运行、有界输出、runner class 出处展示和仅作提示的行为；`tests/workflow-contract.test.mjs` 覆盖 CI 任务，包括删除
-或更改 perf 任务 runner 类别的篡改测试。没有任何测试断言墙钟延迟。
+或更改 perf 任务 runner 类别的篡改测试。
 
 ## 信任边界
 

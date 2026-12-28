@@ -1,13 +1,14 @@
-// #417 determinism check for repeated gate evaluations.
+// #417/R467 determinism check for repeated gate evaluations.
 //
 // The perf gate must give the same pass/fail verdict for repeated runs of the
 // same commit on the same runner class when no code or baseline changed. A
-// verdict flip between identical inputs is a flake, not a signal. This pure
-// helper takes the results of repeated evaluations (for example several
-// same-class calibration reports or repeated measurements of one release
-// commit) and reports whether the verdict stayed stable, naming the run
-// indices that differed. It performs no I/O and no timing of its own, so the
-// offline suite can pin both the stable and the flipping cases.
+// verdict flip between independently measured real report files is a flake,
+// not a signal. The production consumer is `scripts/perf-gate.mjs --reports
+// <path>,<path>...`: it evaluates each real file through evaluatePerfGate and
+// feeds the actual per-run results to `checkVerdictDeterminism`, publishing the
+// stable/flipped summary and exiting nonzero on a flip. This module itself
+// performs no I/O and no timing of its own, so the offline suite can also pin
+// the stable and flipping shapes directly.
 
 /**
  * @param {Array<{ ok?: boolean }>} results gate results from repeated runs

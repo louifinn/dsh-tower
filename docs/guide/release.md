@@ -417,6 +417,11 @@ from the `perf` config section defaults (`resolveTowerConfig({})`, see
   median bound, no load scaling) and a zero baseline with any positive measurement is an unbounded
   regression. The failure names measured and baseline p99, tolerance, computed regression, noise
   floor, allowed p99 and the same p50 fields, plus load reference/factor when scaled.
+- **determinism mode** `node scripts/perf-gate.mjs --reports <run1>,<run2>,...` (R467): evaluates two or more
+  independently measured real report files through the same production gate and matched baseline,
+  publishes `stable-pass`, `stable-fail` or `flipped` with per-run verdicts/errors/breaches, and
+  exits nonzero on a stable failure or a verdict flip. It does not run the benchmark or add a
+  repeated-run CI step; see [testing.md](../reference/testing.md#dual-performance-gate-348).
 
 The target SLOs (`perf.syncP99TargetMs`, default 1000 ms, and the async acceptance
 `perf.asyncAcceptanceP99TargetMs`, default 200 ms, reported as not applicable because the
@@ -432,9 +437,11 @@ runner label, normalised image family/version, OS/architecture, Node major, CPU/
 recorded) and tags every row with that `runnerClass`; `parseBaseline` refuses missing provenance
 and any mixed-host row. The primary capture is the complete coherent Linux CI measurement above
 (84 rows, clean `7e321da`); a separate complete local Windows capture
-(`local:local:windows-10:windows-x64:node24`, own clean source commit, CPU/load context and per-row
-`referenceMs`, worst clean row the Windows `many-worktree` cleanup) is kept explicitly in
-`additionalCaptures`, never spliced into or compared with the Linux capture. Refresh a capture only
+(`local:local:windows-10:windows-x64:node24`, own clean source commit, CPU/load context, its own
+complete measured `measurement` block including measured `reference` and per-row `referenceMs`,
+worst clean row the Windows `many-worktree` cleanup) is kept explicitly in `additionalCaptures`,
+never spliced into or compared with the Linux capture; report parameters are validated against the
+matched capture's measurement. Refresh a capture only
 from a clean measured report on that runner class with the same bounded configuration and runner
 label/image, then commit the whole file with the measurement host, class and commit; never copy
 individual rows from another host and never hand-edit p99 numbers, schema or measurement blocks.

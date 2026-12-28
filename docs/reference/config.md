@@ -595,10 +595,16 @@ the relative allowance `perf.baselineRegressionTolerancePct` and, for a positive
 failure names the tool, view (when any), fixture, variant, measured and baseline p99, tolerance,
 computed regression, the noise floor in force, the allowed p99 and, when scaled, the reference
 values/factor/effective baselines. Both classes are evaluated independently, so a row can carry
-both. A missing or malformed report, baseline, waiver file or row set, a schema or version mismatch,
+both. Every primary or additional baseline capture must carry its own valid complete `measurement`
+block (R467); report parameters are checked against the matched capture. A missing or malformed
+report, baseline, waiver file, row set or capture measurement, a schema or version mismatch,
 duplicate or missing rows, missing runner provenance, mixed-host rows, a cross-class report (no
 baseline capture matches the report runner class) and a measurement configuration that differs from
-the baseline are explicit errors, never a silent pass or a foreign-host comparison.
+the matched capture are explicit errors, never a silent pass or a foreign-host comparison.
+`node scripts/perf-gate.mjs --reports <run1>,<run2>,...` (repeat `--reports` or comma-separate)
+evaluates real report files from independent measurements through the same production gate and
+publishes a `stable-pass`/`stable-fail`/`flipped` determinism summary; a verdict flip is a nonzero
+failure.
 
 A breach fails unless the caller **explicitly references** a dated, named waiver record with
 `--waiver <id>` (repeatable or comma-separated) against `scripts/perf-waivers.json` or

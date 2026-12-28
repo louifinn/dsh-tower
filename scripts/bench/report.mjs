@@ -616,6 +616,7 @@ export function captureFromBaseline(baseline) {
   return {
     runnerClass: baseline.provenance.runner.runnerClass,
     provenance: clone(baseline.provenance),
+    measurement: clone(baseline.measurement),
     fixtures: clone(baseline.fixtures),
     rows: clone(baseline.rows),
     blocking: clone(baseline.blocking),
@@ -661,6 +662,54 @@ function validateCaptureProvenance(capture, where) {
 }
 
 /**
+ * Validate the measurement block of one capture (#417/R467). Every capture,
+ * including each additional runner-class capture, must carry its own complete
+ * measurement configuration so the gate can validate a report against the
+ * matched class instead of the primary capture's configuration. The reference
+ * must be present and either null (a capture predating per-row references) or
+ * a valid measured reference record.
+ * @param {any} measurement
+ * @param {string} where
+ */
+function validateBaselineMeasurement(measurement, where) {
+  if (!isPlainObject(measurement)) throw new Error(`${where} must be an object`)
+  const count = (field, min) => {
+    const value = measurement[field]
+    if (!Number.isInteger(value) || value < min) {
+      throw new Error(`${where}.${field} must be ${min === 0 ? 'a non-negative' : 'a positive'} integer (got ${JSON.stringify(value)})`)
+    }
+  }
+  count('repetitions', 1)
+  count('warmup', 0)
+  const slowDiskDelayMs = measurement.slowDiskDelayMs
+  if (typeof slowDiskDelayMs !== 'number' || !Number.isFinite(slowDiskDelayMs) || slowDiskDelayMs < 0) {
+    throw new Error(`${where}.slowDiskDelayMs must be a finite non-negative number (got ${JSON.stringify(slowDiskDelayMs)})`)
+  }
+  for (const field of ['quantileMethod', 'timingEnvelope', 'sample']) {
+    if (typeof measurement[field] !== 'string' || measurement[field].trim().length === 0) {
+      throw new Error(`${where}.${field} must be a non-empty string`)
+    }
+  }
+  if (!Array.isArray(measurement.fixtures) || measurement.fixtures.length === 0) {
+    throw new Error(`${where}.fixtures must be a non-empty array of fixture names`)
+  }
+  const seen = new Set()
+  for (const fixture of measurement.fixtures) {
+    if (typeof fixture !== 'string' || fixture.trim().length === 0) {
+      throw new Error(`${where}.fixtures must contain only non-empty fixture names`)
+    }
+    if (seen.has(fixture)) throw new Error(`${where}.fixtures lists fixture ${JSON.stringify(fixture)} more than once`)
+    seen.add(fixture)
+  }
+  if (!Object.hasOwn(measurement, 'reference')) {
+    throw new Error(`${where}.reference is required (a measured reference record or null)`)
+  }
+  if (measurement.reference !== null && !isValidReferenceRecord(measurement.reference)) {
+    throw new Error(`${where}.reference must be a measured reference record ({ workload, medianMs, ... }) or null`)
+  }
+}
+
+/**
  * Parse and validate committed-format baseline JSON text. Throws a descriptive
  * error for non-JSON, a foreign schema/version, a malformed row, missing runner
  * provenance or rows whose runner class disagrees with the capture (a
@@ -688,7 +737,10 @@ export function parseBaseline(text) {
     throw new Error('baseline fixtures, rows and blocking must be arrays')
   }
   if (parsed.rows.length === 0) throw new Error('baseline has no recorded call-SLO rows')
-  if (!parsed.measurement || typeof parsed.measurement !== 'object') throw new Error('baseline measurement must be an object')
+  if (isPlainObject(parsed.measurement) && Object.hasOwn(parsed.measurement, 'generatedAt')) {
+    throw new Error('baseline must not carry volatile generatedAt data')
+  }
+  validateBaselineMeasurement(parsed.measurement, 'baseline measurement')
   if (!parsed.coverage || typeof parsed.coverage !== 'object') throw new Error('baseline coverage must be an object')
   const runnerClass = validateCaptureProvenance(parsed, 'baseline')
   validateCaptureRows(parsed.rows, runnerClass, 'baseline rows')
@@ -698,12 +750,7 @@ export function parseBaseline(text) {
       throw new Error(`baseline blocking[${index}] has runnerClass ${JSON.stringify(row.runnerClass)} that disagrees with capture provenance ${JSON.stringify(runnerClass)}; mixed-host baseline rows cannot be silently committed`)
     }
   }
-  if (parsed.measurement.reference !== undefined && parsed.measurement.reference !== null) {
-    if (!isValidReferenceRecord(parsed.measurement.reference)) {
-      throw new Error('baseline measurement.reference must be a measured reference record ({ workload, medianMs, ... }) or null')
-    }
-  }
-  if (Object.hasOwn(parsed, 'generatedAt') || Object.hasOwn(parsed.measurement, 'generatedAt') || Object.hasOwn(parsed.provenance, 'generatedAt')) {
+  if (Object.hasOwn(parsed, 'generatedAt') || Object.hasOwn(parsed.provenance, 'generatedAt')) {
     throw new Error('baseline must not carry volatile generatedAt data')
   }
   if (Object.hasOwn(parsed, 'additionalCaptures')) {
@@ -712,12 +759,13 @@ export function parseBaseline(text) {
     parsed.additionalCaptures.forEach((capture, index) => {
       const where = `baseline additionalCaptures[${index}]`
       if (!isPlainObject(capture)) throw new Error(`${where} must be an object`)
-      for (const key of ['provenance', 'fixtures', 'rows', 'blocking', 'coverage']) {
+      for (const key of ['provenance', 'measurement', 'fixtures', 'rows', 'blocking', 'coverage']) {
         if (!Object.hasOwn(capture, key)) throw new Error(`${where} is missing ${key}`)
       }
       const captureClass = validateCaptureProvenance(capture, where)
       if (classes.has(captureClass)) throw new Error(`${where}: runner class ${JSON.stringify(captureClass)} is recorded more than once`)
       classes.add(captureClass)
+      validateBaselineMeasurement(capture.measurement, `${where}.measurement`)
       if (!Array.isArray(capture.fixtures) || !Array.isArray(capture.rows) || !Array.isArray(capture.blocking)) {
         throw new Error(`${where}: fixtures, rows and blocking must be arrays`)
       }
@@ -730,7 +778,7 @@ export function parseBaseline(text) {
           throw new Error(`${where}.blocking[${rowIndex}] runnerClass disagrees with capture provenance ${JSON.stringify(captureClass)}; mixed-host baseline rows cannot be silently committed`)
         }
       }
-      if (capture.provenance && Object.hasOwn(capture.provenance, 'generatedAt')) {
+      if (Object.hasOwn(capture, 'generatedAt') || Object.hasOwn(capture.measurement, 'generatedAt') || Object.hasOwn(capture.provenance, 'generatedAt')) {
         throw new Error(`${where} must not carry volatile generatedAt data`)
       }
     })

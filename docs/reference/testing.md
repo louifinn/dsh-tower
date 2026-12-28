@@ -497,8 +497,17 @@ Volatile `generatedAt` timestamps and the raw report `environment` stay in the f
 and explicitly rejects volatile timestamp injection, missing runner provenance and any row whose
 `runnerClass` differs from its capture (`mixed-host baseline rows cannot be silently committed`).
 A capture that mixes rows from two hosts cannot be produced by `toBaseline` or accepted by `parseBaseline`;
-different classes are stored only as separate explicit captures (`withAdditionalCaptures` /
-`captureFromBaseline` refuse a duplicate class).
+different classes are stored only as separate explicit captures (`captureFromBaseline` preserves the
+complete capture including its `measurement`, and `withAdditionalCaptures` refuses a duplicate class).
+Every capture, primary or additional, carries and is validated for its own complete `measurement`
+block: positive-integer `repetitions`, non-negative-integer `warmup`, finite non-negative
+`slowDiskDelayMs`, non-empty `quantileMethod`/`timingEnvelope`/`sample`, a non-empty duplicate-free
+`fixtures` list and a required `reference` key that is either `null` or a valid measured reference
+record. `parseBaseline` throws structured `baseline additionalCaptures[i] ...` errors for a missing
+or malformed extra-capture measurement; it never falls back to the primary capture's block. The gate
+validates an incoming report's parameters and fixture set against the **matched** capture's
+`measurement` (for example the Windows report against the Windows 15/2/10 block, the Linux report
+against the Linux block).
 
 A committed baseline is captured on the runner class that runs the gate, never by splicing rows from a
 development machine. The committed baseline is [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json),
@@ -524,10 +533,13 @@ two coherent captures (168 row measurements in total):
   `local:local:windows-10:windows-x64:node24`, clean source commit recorded in its own provenance):
   another complete coherent 84-row capture from the real harness on a Windows host, with OS/label/image
   (`windows-10` / `10.0.26200`), Node v24.22.3, CPU model/count/memory recorded, load honestly `null`
-  (Windows exposes no POSIX load average) and per-row `referenceMs`/`measurement.reference` from the
-  in-job timer workload. Its slowest clean capture row is the Windows `many-worktree` cleanup row
-  (well under the same 30,000 ms ceiling); it is an explicit separate class, never compared with the
-  Linux capture or spliced into it. All sample values, flags, artifacts and provenance are in
+  (Windows exposes no POSIX load average), its own complete measured `measurement` block
+  (`--reps 15 --warmup 2 --slow-disk-ms 10`; run only through the real harness, never hand-filled) and
+  per-row `referenceMs` plus the measured `measurement.reference` (`node-timer-median`, the real
+  observed median and the 84 per-row reference values) from the in-job timer workload. Its slowest
+  clean capture row is the Windows `many-worktree` cleanup row (well under the same 30,000 ms
+  ceiling); it is an explicit separate class, never compared with the Linux capture or spliced into
+  it. All sample values, flags, artifacts, measurement and provenance are in
   [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), and `npm run perf:gate` round-trips it.
 
 The previous mixed-host baseline (84 rows from clean Windows `15a23d2` with six Linux cleanup rows
@@ -623,6 +635,7 @@ node scripts/perf-gate.mjs --report perf-report.json --json
 | Flag | Meaning |
 |---|---|
 | `--report <path>` | Full report JSON. Default: `<state dir>/perf-latest.json`, the per-repository Tower state path `<git-common-dir>/dsh-tower/perf-latest.json`. |
+| `--reports <paths>` | Determinism mode (#417, wired in R467): two or more independently measured real report files, given by repeating `--reports <path>` or comma-separated. Each file is evaluated by the same production gate, matched same-class baseline, thresholds and waivers. The command prints/returns a `stable-pass`, `stable-fail` or `flipped` summary with per-run verdicts, errors, breaches and `determinism.flips`, and exits `0` only when every independent run passes, `1` on a stable failure or a verdict flip, `2` for usage errors (fewer than two paths, duplicate paths, or combined with `--report`/`--record-latest`). It never runs the benchmark itself and cannot be combined with `--record-latest`. |
 | `--baseline <path>` | Baseline in the #347/#417 baseline v2 format (runner-class captures). Default: `scripts/perf-baseline.json`. |
 | `--waiver <id>` | Reference one waiver record by id; repeatable or comma-separated (`--waiver W-1,W-2`). Without it no waiver suppresses anything. |
 | `--waivers <path>` | Waiver records file. Default: `scripts/perf-waivers.json`. |
@@ -678,8 +691,9 @@ back to defaults. The gate never runs the benchmark itself.
   the baseline must parse as `dsh-tower.bench-tools.baseline` v2 with runner provenance and one
   coherent runner class per capture. Duplicate rows, a report row absent from the same-class
   baseline, a baseline row absent from the report, a report whose measurement parameters
-  (`repetitions`, `warmup`, `slowDiskDelayMs`, fixture set) differ from the baseline measurement,
-  mixed-host rows, missing runner provenance and cross-class reports are all errors. A passing
+  (`repetitions`, `warmup`, `slowDiskDelayMs`, fixture set) differ from the **matched capture's**
+  measurement, a missing or malformed measurement on any primary/additional capture, mixed-host rows,
+  missing runner provenance and cross-class reports are all errors. A passing
   summary is one `perf gate: PASS` line with the row count, same runner class, thresholds (ceiling,
   relative tolerance and, for a positive tolerance, the baseline noise floor), explicit load-scaled
   row count when any, waived count, ignored tail-spike count and slowest measured p99; it is followed
@@ -788,11 +802,16 @@ rows, parameter drift, malformed inputs) plus CLI round-trips against the commit
 `tests/perf-runner-class.test.mjs` (#417) pins portable runner-class derivation on Linux/Windows/macOS
 inputs, per-row baseline provenance and mixed-host rejection (including a real temporary Git CLI
 round-trip), same-class-only comparison, injected sustained regressions failing on every host class,
-explicit reference-load scaling without hiding large regressions or scaling the ceiling, the
-`checkVerdictDeterminism` flip detector on a repeated calibration workload (the same inputs never flip
-verdict; a detected flip fails naming the run), and the committed capture coherence;
+explicit reference-load scaling without hiding large regressions or scaling the ceiling, per-capture
+measurement preservation/validation and matched-class parameter checks, and the committed capture
+coherence. Its R467 production-integration test writes real report JSON files in a temporary Git
+repository and spawns the production `scripts/perf-gate.mjs --reports ...` CLI: one passing and one
+failing report produces a detected PASS/FAIL flip with nonzero exit and published
+`stable/flipped/verdicts/runs` output, two passing reports give `stable-pass` (exit 0), two failing
+reports give `stable-fail` (exit 1, not a flip), and usage errors exit 2. The pure
+`checkVerdictDeterminism` calibration-workload cases remain supplementary unit coverage;
 `tests/perf-runner-class.test.mjs` and `tests/bench-tools.test.mjs` use fake timers/injected contexts
-only. `tests/doctor-perf.test.mjs` covers missing, malformed, oversized, passing and breaching runs,
+only and do not assert wall-clock latency. `tests/doctor-perf.test.mjs` covers missing, malformed, oversized, passing and breaching runs,
 the bounded output, runner-class provenance display and advisory-only behaviour;
 `tests/workflow-contract.test.mjs` covers the CI job, including tamper tests for removing or changing
 the perf job's runner class. None asserts a wall-clock latency.

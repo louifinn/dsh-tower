@@ -469,12 +469,14 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
     baselineCaptures.push({
       runnerClass: topClass,
       provenance: parsedBaseline.provenance,
+      measurement: parsedBaseline.measurement,
       rows: parsedBaseline.rows,
     })
     for (const capture of parsedBaseline.additionalCaptures ?? []) {
       baselineCaptures.push({
         runnerClass: capture.provenance.runner.runnerClass,
         provenance: capture.provenance,
+        measurement: capture.measurement,
         rows: capture.rows,
       })
     }
@@ -494,20 +496,24 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
         baselineRows = indexRows(matchedCapture.rows, 'baseline rows', errors)
       }
     }
-    // A p99 is only comparable across the same measurement configuration.
+    // A p99 is only comparable across the same measurement configuration of
+    // the MATCHED runner-class capture (#417/R467). An additional capture
+    // carries its own measurement block and must not be validated against the
+    // primary capture's parameters.
     const reportParams = isPlainObject(report?.meta?.parameters) ? report.meta.parameters : null
-    const baselineParams = isPlainObject(parsedBaseline.measurement) ? parsedBaseline.measurement : null
+    const baselineParams = matchedCapture && isPlainObject(matchedCapture.measurement) ? matchedCapture.measurement : null
     if (reportParams && baselineParams) {
+      const captureLabel = `runner class ${JSON.stringify(matchedCapture.runnerClass)}`
       for (const field of ['repetitions', 'warmup', 'slowDiskDelayMs']) {
         const measured = reportParams[field]
         const recorded = baselineParams[field]
         if (typeof measured !== 'number' || !Number.isFinite(measured)) {
           errors.push(`report meta.parameters.${field} must be a finite number (got ${JSON.stringify(measured)})`)
         } else if (typeof recorded !== 'number' || !Number.isFinite(recorded)) {
-          errors.push(`baseline measurement.${field} must be a finite number (got ${JSON.stringify(recorded)})`)
+          errors.push(`baseline measurement.${field} must be a finite number for ${captureLabel} (got ${JSON.stringify(recorded)})`)
         } else if (measured !== recorded) {
           errors.push(
-            `report measurement ${field}=${JSON.stringify(measured)} differs from the baseline measurement ${field}=${JSON.stringify(recorded)}; run the benchmark with the baseline configuration`,
+            `report measurement ${field}=${JSON.stringify(measured)} differs from the baseline measurement ${field}=${JSON.stringify(recorded)} for ${captureLabel}; run the benchmark with the baseline configuration`,
           )
         }
       }
@@ -516,11 +522,11 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
       if (!Array.isArray(reportFixtures) || !reportFixtures.every((entry) => typeof entry === 'string')) {
         errors.push('report meta.parameters.fixtures must be an array of fixture names')
       } else if (!Array.isArray(baselineFixtures) || !baselineFixtures.every((entry) => typeof entry === 'string')) {
-        errors.push('baseline measurement.fixtures must be an array of fixture names')
+        errors.push(`baseline measurement.fixtures must be an array of fixture names for ${captureLabel}`)
       } else {
         const left = [...reportFixtures].sort().join(',')
         const right = [...baselineFixtures].sort().join(',')
-        if (left !== right) errors.push(`report fixtures (${left}) differ from the baseline fixtures (${right})`)
+        if (left !== right) errors.push(`report fixtures (${left}) differ from the baseline fixtures (${right}) for ${captureLabel}`)
       }
     }
   }
@@ -770,7 +776,7 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
       : null,
     sameRunnerClass: Boolean(matchedCapture && reportRunnerClass && matchedCapture.runnerClass === reportRunnerClass),
     baselineSourceCommit: matchedProvenance?.sourceCommit ?? null,
-    baselineMeasurement: parsedBaseline?.measurement ?? null,
+    baselineMeasurement: matchedCapture?.measurement ?? null,
     reportRecordedAt: typeof report?.meta?.generatedAt === 'string' ? report.meta.generatedAt : null,
     referencedWaivers: requestedIds,
     activeWaivers: activeWaivers.map((waiver) => ({ id: waiver.id, owner: waiver.owner, expires: waiver.expires })),

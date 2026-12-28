@@ -74,16 +74,24 @@ export async function measureReference(options = {}) {
   }
 }
 
+function positiveFinite(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
 /** True when a value is a usable measured reference record. */
 export function isValidReferenceRecord(value) {
-  return (
-    isPlainObject(value) &&
-    typeof value.workload === 'string' &&
-    value.workload.trim().length > 0 &&
-    typeof value.medianMs === 'number' &&
-    Number.isFinite(value.medianMs) &&
-    value.medianMs > 0
-  )
+  if (!isPlainObject(value)) return false
+  if (typeof value.workload !== 'string' || value.workload.trim().length === 0) return false
+  if (!positiveFinite(value.medianMs)) return false
+  if (value.delayMs !== undefined && (!positiveFinite(value.delayMs) || value.delayMs < REFERENCE_DELAY_MS)) return false
+  if (value.nominalMs !== undefined && !positiveFinite(value.nominalMs)) return false
+  if (value.observedMedianMs !== undefined && !positiveFinite(value.observedMedianMs)) return false
+  if (value.maxMs !== undefined && !positiveFinite(value.maxMs)) return false
+  if (value.samplesMs !== undefined) {
+    if (!Array.isArray(value.samplesMs) || value.samplesMs.length === 0) return false
+    if (!value.samplesMs.every((entry) => typeof entry === 'number' && Number.isFinite(entry) && entry >= 0)) return false
+  }
+  return true
 }
 
 /**

@@ -360,8 +360,13 @@ baseline provenance, the F197 noise floor and the shared-host policy.
   because the captured report predates per-row references) as its primary capture, plus a separate
   complete coherent local Windows capture (`local:local:windows-10:windows-x64:node24`, own clean
   source commit, 84 rows, CPU/image context, per-row `referenceMs` and measured `reference`) in
-  `additionalCaptures`. No row is copied between captures. The old mixed-host baseline, the M323
-  78-row/389 ms recapture and the #349 direct-tool baselines are history only.
+  `additionalCaptures`. Every capture carries its own complete `measurement` block (parameters,
+  fixtures and required `reference` record/null), preserved by `captureFromBaseline` and validated
+  by `parseBaseline` for primary and additional captures alike; the gate validates incoming report
+  parameters against the matched capture's measurement, never the primary Linux measurement for a
+  Windows report. The Windows additional capture's measurement and 84 per-row reference values are
+  real harness measurements. No row is copied between captures. The old mixed-host baseline, the
+  M323 78-row/389 ms recapture and the #349 direct-tool baselines are history only.
 - **Same-class comparison only (implemented).** `evaluatePerfGate` selects the baseline capture
   whose runner class equals the report's; a report with no runner class, mixed row classes or a
   class absent from the baseline captures is an explicit error and no breach is computed against
@@ -379,13 +384,20 @@ baseline provenance, the F197 noise floor and the shared-host policy.
   use the nominal healthy 10 ms reference fallback; tolerance 0 and legacy unprovenanced synthetic
   baselines stay static. A code regression does not slow the timer reference, so injected sustained
   regressions fail on every runner class; tests pin Linux CI, Windows and macOS classes.
-- **Determinism check (implemented).** `scripts/bench/determinism.mjs` provides
-  `checkVerdictDeterminism`/`assertVerdictDeterminism`: repeated evaluations of the same calibration
-  workload or release commit must keep one verdict; a flip fails and names the differing run.
-  `tests/perf-runner-class.test.mjs` drives repeated healthy/load-varied calibration reports to a
-  stable PASS, repeated injected regressions to a stable FAIL, and a synthetic flip to a detected
-  failure, with fake timers only (no wall-clock assertions). `perf:gate` itself still never runs the
-  benchmark.
+- **Determinism check (implemented and wired in R467).** `scripts/bench/determinism.mjs` provides
+  `checkVerdictDeterminism`/`assertVerdictDeterminism`, and the production
+  `scripts/perf-gate.mjs --reports <path>,<path>...` mode (repeatable, two or more distinct real
+  report files from independent measurements) is the actual consumer: each file is evaluated by
+  the production gate, matched same-class baseline, thresholds and waivers; the command publishes a
+  JSON/text summary (`stable`, `flipped`, `outcome` = `stable-pass`/`stable-fail`/`flipped`,
+  `verdicts`, per-run errors/breaches and `determinism.flips`) and exits 0 only when every run
+  passes, 1 on a stable failure or a verdict flip, and 2 on usage errors. It never re-evaluates one
+  report object N times and never runs the benchmark. `tests/perf-runner-class.test.mjs` drives the
+  production CLI with real report files in a temporary Git repository where one run passes and one
+  fails, proving the flip is detected with nonzero exit, plus stable-pass, stable-fail and usage
+  cases; the pure `checkVerdictDeterminism` calibration-workload cases remain supplementary unit
+  coverage with no wall-clock assertions. The check is not currently a separate CI workflow step;
+  no remote repeated CI run is claimed.
 - **Not claimed.** Repeated real GitHub-hosted runs were not executed from this mission; the
   deterministic tests cover verdict stability and the real Windows harness was run on the committed
   Windows capture class. A future Linux CI run that reports a runner class other than the recorded
