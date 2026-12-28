@@ -28,6 +28,12 @@ export const REFERENCE_NOMINAL_MS = 10
 export const REFERENCE_SAMPLES_PER_PROBE = 2
 /** Upper bound on load scaling so an extreme outlier cannot disable the gate. */
 export const MAX_LOAD_FACTOR = 8
+/**
+ * Ordinary timer-resolution jitter below this ratio stays fully static. A
+ * measured reference at least 25% slower than the baseline reference is
+ * treated as visible runner load and scaled explicitly.
+ */
+export const REFERENCE_LOAD_THRESHOLD = 1.25
 
 function median(values) {
   const sorted = [...values].sort((left, right) => left - right)
@@ -82,8 +88,9 @@ export function isValidReferenceRecord(value) {
 
 /**
  * Load factor from measured and baseline reference latencies. A healthy run
- * (measured at or below the baseline reference) yields exactly 1; a slower
- * runner yields the measured/baseline ratio, capped at MAX_LOAD_FACTOR.
+ * (measured at or below the baseline reference, or within ordinary timer
+ * jitter below REFERENCE_LOAD_THRESHOLD) yields exactly 1; a slower runner
+ * yields the measured/baseline ratio, capped at MAX_LOAD_FACTOR.
  * @param {number | null | undefined} measuredReferenceMs
  * @param {number | null | undefined} baselineReferenceMs
  */
@@ -91,6 +98,6 @@ export function loadFactorFor(measuredReferenceMs, baselineReferenceMs) {
   if (typeof measuredReferenceMs !== 'number' || !Number.isFinite(measuredReferenceMs) || measuredReferenceMs <= 0) return 1
   if (typeof baselineReferenceMs !== 'number' || !Number.isFinite(baselineReferenceMs) || baselineReferenceMs <= 0) return 1
   const ratio = measuredReferenceMs / baselineReferenceMs
-  if (!Number.isFinite(ratio) || ratio <= 1) return 1
+  if (!Number.isFinite(ratio) || ratio < REFERENCE_LOAD_THRESHOLD) return 1
   return round(Math.min(MAX_LOAD_FACTOR, ratio), 4)
 }

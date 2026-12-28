@@ -1,6 +1,6 @@
 # ADR 0017: Latency SLOs, a fixture-matrix benchmark and a dual performance gate
 
-- Status: Accepted — implemented in part: #347 (measurement harness), #348 (tunable `perf` config, advisory doctor latency row, dual CI gate) and #349 (Phase-1 sync fast path and bounded diff/doctor) are implemented; the #272 umbrella remains open
+- Status: Accepted — implemented in part: #347 (measurement harness), #348 (tunable `perf` config, advisory doctor latency row, dual CI gate), #349 (Phase-1 sync fast path and bounded diff/doctor) and #417 (portable runner-class-aware gate and coherent baseline provenance, see the 2026-12-28 amendment) are implemented; the #272 umbrella remains open
 - Date: 2026-12-16
 - Deciders: Tower owner (accepted 2026-12-16; grilled 2026-12-16); proposed by the Tower lead
 - Ref: #272, #347, #348, #349, #259, #260, #262
@@ -329,6 +329,67 @@ baseline provenance, the F197 noise floor and the shared-host policy.
   the 2026-12-16 decision above that "no async tool exists at this commit" describe that decision
   time only. The current `scripts/perf-baseline.json` is the M323 78-row `tower_script` recapture (worst
   p99 389 ms); the earlier M291 11,150 ms row and #349 90-row `dad096a` direct-tool baseline are history, not current evidence.
+
+### Amendment — 2026-12-28 (#417 portable runner-class-aware gate and coherent baseline provenance)
+
+- **Status:** implementation amended; the decision (dual gate, deliberate waivers, sustained
+  regressions fail) is unchanged. This amendment supersedes the earlier status paragraphs above that
+  describe the mixed-host Windows baseline or the `scripts/perf-baseline.json` v1 flat file.
+- **Observed failure.** Release `3.0.0-rc.4` perf reports on the same commit passed and failed on
+  different rows: Windows-era rows and separately Linux-recaptured cleanup rows were combined in one
+  84-row baseline, and small shared-runner rows (15–41 ms baselines on `large`/`large-diff`) crossed
+  both allowances on one run and returned normal on another. The baseline provenance named one
+  Windows commit but its rows no longer came from one measurement environment.
+- **Runner-class provenance (implemented).** `scripts/bench/runner-class.mjs` derives a stable
+  portable class from provider, runner label, normalised image family, OS family, architecture and
+  Node major, and records non-identifying context (runner image version, CPU model/count/memory and
+  POSIX load average when exposed). CPU model and instantaneous load are context, not class
+  identity, because one labelled shared-runner fleet varies both; volatile timestamps never enter the
+  baseline. The harness stamps `meta.runner`/`meta.runnerClass` and every row with the class and
+  records the in-job reference sample. `.github/workflows/test.yml` declares
+  `DSH_PERF_RUNNER_LABEL: ubuntu-latest` and stays on `runs-on: ubuntu-latest`; the contract check
+  rejects removing/changing that label or runner class and hard-coded gate-tolerance overrides.
+- **Coherent baseline v2 (implemented).** `dsh-tower.bench-tools.baseline` v2 adds
+  `provenance.runnerClass`/`provenance.runner`, per-row `runnerClass`, measurement `reference`, and
+  optional `additionalCaptures`. `toBaseline` requires report runner provenance and cannot stamp a
+  foreign row; `parseBaseline` rejects missing runner provenance, a row whose `runnerClass` differs
+  from its capture (`mixed-host baseline rows cannot be silently committed`) and duplicate capture
+  classes. `scripts/perf-baseline.json` stores the complete coherent primary Linux CI capture
+  (GitHub-hosted `ubuntu-latest`, `ubuntu-26`, `linux-x64`, Node 24, clean source `7e321da`, 84 rows,
+  worst p99 276 ms on `many-worktree` cleanup, slow-disk measured delay 334 ms, `reference:null`
+  because the captured report predates per-row references) as its primary capture, plus a separate
+  complete coherent local Windows capture (`local:local:windows-10:windows-x64:node24`, own clean
+  source commit, 84 rows, CPU/image context, per-row `referenceMs` and measured `reference`) in
+  `additionalCaptures`. No row is copied between captures. The old mixed-host baseline, the M323
+  78-row/389 ms recapture and the #349 direct-tool baselines are history only.
+- **Same-class comparison only (implemented).** `evaluatePerfGate` selects the baseline capture
+  whose runner class equals the report's; a report with no runner class, mixed row classes or a
+  class absent from the baseline captures is an explicit error and no breach is computed against
+  foreign timings. The summary and `--json` output surface the report/baseline runner provenance,
+  all captured classes and `sameRunnerClass`; a cross-class error prints the provenance line and
+  `no cross-class comparison applied`.
+- **Bounded noise, not raised tolerance (implemented).** The existing 200% relative tolerance, 50 ms
+  absolute noise floor, sustained p50+p99 bound and strict tolerance 0 semantics are retained and
+  scoped to the same-class capture. Because a shared runner can stall for tens of milliseconds
+  without code change, the harness measures a code-independent 10 ms timer reference immediately
+  before and after every row. For positive tolerance, a measured reference at least 1.25× the
+  same-class baseline reference scales the baseline p99/p50 explicitly by that ratio (cap 8×); every
+  affected row is listed in `loadAdjustments` and printed as a `[runner-load]` note, breach text
+  carries the factor, and the absolute ceiling is never scaled. Captures predating per-row references
+  use the nominal healthy 10 ms reference fallback; tolerance 0 and legacy unprovenanced synthetic
+  baselines stay static. A code regression does not slow the timer reference, so injected sustained
+  regressions fail on every runner class; tests pin Linux CI, Windows and macOS classes.
+- **Determinism check (implemented).** `scripts/bench/determinism.mjs` provides
+  `checkVerdictDeterminism`/`assertVerdictDeterminism`: repeated evaluations of the same calibration
+  workload or release commit must keep one verdict; a flip fails and names the differing run.
+  `tests/perf-runner-class.test.mjs` drives repeated healthy/load-varied calibration reports to a
+  stable PASS, repeated injected regressions to a stable FAIL, and a synthetic flip to a detected
+  failure, with fake timers only (no wall-clock assertions). `perf:gate` itself still never runs the
+  benchmark.
+- **Not claimed.** Repeated real GitHub-hosted runs were not executed from this mission; the
+  deterministic tests cover verdict stability and the real Windows harness was run on the committed
+  Windows capture class. A future Linux CI run that reports a runner class other than the recorded
+  primary capture is an explicit error prompting a deliberate recapture, not a silent pass.
 
 See [config.md](../reference/config.md#performance-thresholds-perf-348) for
 the keys, [testing.md](../reference/testing.md#dual-performance-gate-348) for

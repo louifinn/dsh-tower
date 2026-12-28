@@ -491,7 +491,7 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
           `report runner class ${JSON.stringify(reportRunnerClass)} does not match any baseline runner class (${baselineCaptures.map((capture) => capture.runnerClass).join(', ')}); cross-class wall-clock timings are not comparable — run the benchmark on a recorded runner class or recapture the baseline on this runner class`,
         )
       } else {
-        baselineRows = indexRows(matchedCapture.rows, `baseline rows for runner class ${reportRunnerClass}`, errors)
+        baselineRows = indexRows(matchedCapture.rows, 'baseline rows', errors)
       }
     }
     // A p99 is only comparable across the same measurement configuration.

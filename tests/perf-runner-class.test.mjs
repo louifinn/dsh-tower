@@ -364,6 +364,7 @@ test('cross-class reports are explicit errors; timings from another runner are n
   delete untagged.meta.runner
   delete untagged.meta.runnerClass
   delete untagged.meta.environment
+  for (const entry of untagged.rows) delete entry.runnerClass
   const noClass = evaluatePerfGate({ report: untagged, baseline, thresholds: DEFAULT_PERF, today: TODAY })
   assert.equal(noClass.ok, false)
   assert.ok(noClass.errors.some((error) => /report has no runner-class provenance/.test(error)))
@@ -409,6 +410,8 @@ test('explicit in-job reference load scaling explains shared-runner stalls witho
   assert.equal(REFERENCE_NOMINAL_MS, 10)
   assert.equal(loadFactorFor(10, 10), 1)
   assert.equal(loadFactorFor(9, 10), 1)
+  assert.equal(loadFactorFor(12, 10), 1, 'ordinary timer jitter below the documented 25% load threshold stays static')
+  assert.equal(loadFactorFor(13, 10), 1.3)
   assert.equal(loadFactorFor(30, 10), 3)
   assert.equal(loadFactorFor(9999, 10), MAX_LOAD_FACTOR)
   assert.equal(loadFactorFor(null, 10), 1)

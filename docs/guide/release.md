@@ -379,31 +379,44 @@ step is what records its URL.
 The separate `perf` CI job guards shared-runner performance with a **dual gate**, never with a
 precise wall-clock SLO. It runs the tool-latency benchmark from #347 at the committed baseline's
 configuration (`node scripts/bench-tools.mjs --reps 15 --warmup 2 --json <report>`) and then
-`node scripts/perf-gate.mjs --report <report> --record-latest`. The gate resolves its two thresholds
+`node scripts/perf-gate.mjs --report <report> --record-latest`. The job declares
+`DSH_PERF_RUNNER_LABEL: ubuntu-latest`, and the harness combines that with the GitHub-hosted image,
+OS/architecture and Node major so the report names
+`github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24`; the gate only compares it with the
+baseline capture of that exact runner class. A report from any other class is an explicit
+cross-class error, never a silent foreign-host comparison. The gate resolves its two thresholds
 from the `perf` config section defaults (`resolveTowerConfig({})`, see
 [config.md](../reference/config.md#performance-thresholds-perf-348)):
 
 - **coarse absolute ceiling** `perf.ciCoarseCeilingMs` (default 30000 ms): a measured p99 above it
   fails as `[absolute-ceiling]`, naming tool/view/fixture/variant, measured p99, ceiling and
-  baseline p99. The committed facade baseline is 84 real `tower_script` rows from clean `15a23d2`
-  with harness defaults `--reps 15 --warmup 2`, originally measured on a shared Windows host; its
-  six `repo.cleanup` rows were recaptured from the Linux CI perf report, where `many-worktree`
-  cleanup is the worst row at p99 276 ms. 30,000 ms is about 108× that worst row. (The M323
-  78-row `c3ef7d5` baseline, worst p99 389 ms, and the #349-era 90-row `dad096a` baseline on
-  removed direct tools, worst p99 252 ms, are history only.) It is a coarse catastrophic bound, not the 300 ms hot-tool goal;
+  baseline p99. The committed primary capture is the complete 84 real `tower_script` rows from
+  clean `7e321da` measured on the GitHub-hosted `ubuntu-latest` CI runner (image `ubuntu-26.04`
+  version `20261214.36.1`, linux/x64, Node v24.9.0) with harness defaults `--reps 15 --warmup 2`;
+  its worst row is `many-worktree` cleanup at p99 276 ms, and 30,000 ms is about 108× that worst
+  row. The ceiling is never scaled by runner load. (The previous mixed-host 84-row Windows
+  `15a23d2` baseline with separately recaptured Linux cleanup rows, the M323 78-row `c3ef7d5`
+  baseline worst p99 389 ms, and the #349-era 90-row `dad096a` baseline on removed direct tools,
+  worst p99 252 ms, are history only.) It is a coarse catastrophic bound, not the 300 ms hot-tool
+  goal;
 - **baseline regression** `perf.baselineRegressionTolerancePct` (default 200%): for a positive
   tolerance a row fails as `[baseline-regression]` only on a **sustained** slowdown — measured p99
   **and** measured median p50 must each exceed `allowed = baseline + max(baseline × tolerancePct /
-  100, 50 ms)`, computed from the matching baseline statistic, so the fixed **50 ms absolute noise
-  floor** still guards sub-noise baselines. Thus 4 ms → 18 ms passes at the default, the exact floor
-  boundary 4 ms → 54 ms passes and 4 ms → 55 ms breaches on both statistics; a genuine jump beyond
-  the floor still breaches and a large baseline (400 ms → 1200 ms allowed) keeps its relative
-  allowance. The median bound exists because a five-sample p99 is the row maximum: a lone shared
-  runner hiccup (`[5, 5, 362, 5, 5]` measured in CI against a 28 ms baseline) passes and is
-  reported as an ignored `[tail-spike]` note, while a slowdown that also moves the median fails.
-  Tolerance `0` stays strict (any p99 increase fails, no floor, no median bound) and a zero baseline
-  with any positive measurement is an unbounded regression. The failure names measured and baseline
-  p99, tolerance, computed regression, noise floor, allowed p99 and the same p50 fields.
+  100, 50 ms)`, computed from the matching baseline statistic of the same runner-class capture, so
+  the fixed **50 ms absolute noise floor** still guards sub-noise baselines. Thus 4 ms → 18 ms
+  passes at the default, the exact floor boundary 4 ms → 54 ms passes and 4 ms → 55 ms breaches on
+  both statistics; a genuine jump beyond the floor still breaches and a large baseline (400 ms →
+  1200 ms allowed) keeps its relative allowance. The median bound exists because a five-sample p99
+  is the row maximum: a lone shared runner hiccup (`[5, 5, 362, 5, 5]` measured in CI against a
+  28 ms baseline) passes and is reported as an ignored `[tail-spike]` note, while a slowdown that
+  also moves the median fails. Every measured row carries an in-job timer reference sample
+  (`referenceMs`); when it is at least 1.25× the same-class baseline reference, the gate explicitly
+  scales the baseline p99/p50 by that ratio (capped at 8×) and reports `[runner-load]`/
+  `loadAdjustments` and the factor in any breach text — never silently. A code regression does not
+  slow that reference workload. Tolerance `0` stays strict (any p99 increase fails, no floor, no
+  median bound, no load scaling) and a zero baseline with any positive measurement is an unbounded
+  regression. The failure names measured and baseline p99, tolerance, computed regression, noise
+  floor, allowed p99 and the same p50 fields, plus load reference/factor when scaled.
 
 The target SLOs (`perf.syncP99TargetMs`, default 1000 ms, and the async acceptance
 `perf.asyncAcceptanceP99TargetMs`, default 200 ms, reported as not applicable because the
@@ -413,18 +426,22 @@ either. Async admission stays ADR 0013's separate gate.
 The canonical `npm run check` and `npm test` chains do not run the benchmark or the gate.
 
 The committed baseline is [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), in the
-#347 baseline format (`dsh-tower.bench-tools.baseline` v1); the #347 harness is the measurement
-oracle. The committed baseline's original rows were measured on a shared Windows host (not a quiet
-lab) at `--reps 15 --warmup 2`; its six `repo.cleanup` rows are the nearest-rank observations from
-the Linux CI perf report, because that filesystem made them several times slower than the Windows
-capture. The `perf` CI job runs on `ubuntu-latest`, so most rows measure faster there while cleanup
-can measure slower; the ceiling and the noise floor — not a cross-host ratio — decide what is a
-failure. Refresh a changed row only from a clean measured report on the host that runs the gate (or a
-comparable shared host), with the same bounded configuration, and commit the new file with the
-measurement host and commit. Do not hand-edit its p99 numbers, schema or
-measurement block. The gate refuses a report whose schema/version, row set or measurement
-parameters (`repetitions`, `warmup`, `slowDiskDelayMs`, fixtures) differ from the baseline, as well
-as missing or malformed reports, baselines or waiver files.
+#417 baseline v2 format (`dsh-tower.bench-tools.baseline` v2); the #347 harness is the measurement
+oracle. Each capture records one coherent measurement environment in `provenance.runner` (provider,
+runner label, normalised image family/version, OS/architecture, Node major, CPU/load context when
+recorded) and tags every row with that `runnerClass`; `parseBaseline` refuses missing provenance
+and any mixed-host row. The primary capture is the complete coherent Linux CI measurement above
+(84 rows, clean `7e321da`); a separate complete local Windows capture
+(`local:local:windows-10:windows-x64:node24`, own clean source commit, CPU/load context and per-row
+`referenceMs`, worst clean row the Windows `many-worktree` cleanup) is kept explicitly in
+`additionalCaptures`, never spliced into or compared with the Linux capture. Refresh a capture only
+from a clean measured report on that runner class with the same bounded configuration and runner
+label/image, then commit the whole file with the measurement host, class and commit; never copy
+individual rows from another host and never hand-edit p99 numbers, schema or measurement blocks.
+The gate refuses a report whose runner class has no matching capture, missing or mixed-host
+provenance, a schema/version mismatch, a row set or measurement parameters (`repetitions`, `warmup`,
+`slowDiskDelayMs`, fixtures) differing from the baseline, and missing or malformed reports,
+baselines or waiver files.
 
 A breach fails the run unless the invocation **explicitly references** a waiver by id. Waiver
 records live in [`scripts/perf-waivers.json`](../../scripts/perf-waivers.json) (currently empty,

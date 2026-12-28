@@ -163,9 +163,12 @@ node scripts/stress.mjs --concurrency 8    # 施加更大压力
 工具延迟基准是延迟计划的开发者专用测量基准：它在六种确定性 fixture 形态上，用**真实的、已注册的 Tower handler**
 产出逐工具、逐视图的实测延迟分布。它在本地只能手动选择性运行：`npm run bench:tools` 不属于 `npm test`、`npm run check`、
 必需 CI 上下文或任何发布门禁。自 #348 起，独立的 CI `perf` 任务运行有界基准与双轨性能门禁，doctor 的 `perf-latency`
-行报告最新一次已记录运行（见[双轨性能门禁（#348）](#双轨性能门禁348)）。已提交的门禁基线是在共享 Windows
-主机上测得，而不是在安静实验室中测得，因此门禁策略与其实际运行环境一致；#347 框架是产出报告的测量预言机。
-噪声受控或定时精度基准上的精确 SLO 跟踪仍属于后续工作，且不是已提交基线。#349 的 Phase-1 同步快路径已实现，并在本矩阵上完成实测——见[同步快路径实测（#349）](#同步快路径实测349历史直接工具测量)
+行报告最新一次已记录运行（见[双轨性能门禁（#348）](#双轨性能门禁348)）。自 #417 起，已提交的门禁基线按
+runner class 区分且每次采集保持一致：主采集是完整的 84 行 Linux CI 测量
+（`github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24`），另有一份独立的完整本地 Windows 采集
+（`local:local:windows-10:windows-x64:node24`）作为单独类别保存，而不是把不同主机的行拼接在一起。门禁只把报告与
+同一 runner class 的基线采集比较，并在报告与门禁输出中展示 runner 出处（OS、label、image，以及记录到的 CPU/load
+上下文）；#347 框架仍是产出报告的测量预言机。噪声受控或定时精度基准上的精确 SLO 跟踪仍属于后续工作，且不是已提交基线。#349 的 Phase-1 同步快路径已实现，并在本矩阵上完成实测——见[同步快路径实测（#349）](#同步快路径实测349历史直接工具测量)
 与[性能报告 #349](../../operations/perf-349.md)。它的确定性单元测试（`tests/bench-tools.test.mjs`）会在离线套件中运行，
 但其中**没有任何墙钟断言**。
 
@@ -321,14 +324,17 @@ shim 从不制造或修改样本。
 完整报告 JSON 的 schema 为 `dsh-tower.bench-tools.report`，版本 `1`：
 
 - `meta` —— 明确的元数据，不属于基线数据：`generatedAt`（易变 ISO 时间戳）、`harness`、`harnessVersion`、
-  `fixtureVersion`、`source`（基准检出目录的 `commit`/`dirty`）、`environment`（`node`/`platform`/`arch`）与
-  `parameters`（`fixtures`、`repetitions`、`warmup`、`slowDiskDelayMs`、`quantileMethod`、`timingEnvelope`、
-  `sample`）。
+  `fixtureVersion`、`source`（基准检出目录的 `commit`/`dirty`）、`environment`（`node`/`platform`/`arch`）、
+  `runner`/`runnerClass`（#417：provider、runner label、规范化 image 家族及 image 版本、OS 家族、架构、Node 主版本、
+  CPU 型号/核数/内存，以及 OS 暴露时的 load average）、`calibration`（作业内计时器参考样本：workload、配置延迟、名义健康
+  延迟、逐行参考值、中位数与最大值）与 `parameters`（`fixtures`、`repetitions`、`warmup`、`slowDiskDelayMs`、
+  `quantileMethod`、`timingEnvelope`、`sample`）。
 - `fixtures[]` —— `{ id, shape, actual }`，包含精确声明形态与实际构建大小。
 - `rows[]` —— 每个 `(fixture, tool, view, variant)` 一条：`calls`（仅实测调用；预热被丢弃）、`stats`
   （毫秒 `p50`、`p95`、`p99`、`min`、`max`）、`samplesMs`（按调用顺序的原始实测 `durationMs` 样本）、`flags`
-  （`truncated`、`degraded`、`budgetExceeded`：该行**任一**实测调用返回该条件即为 true）与 `flagCounts`
-  （在 `calls` 中有多少条）。
+  （`truncated`、`degraded`、`budgetExceeded`：该行**任一**实测调用返回该条件即为 true）、`flagCounts`
+  （在 `calls` 中有多少条）、`runnerClass`（从 `meta.runner` 盖印的类别），以及 `referenceMs`（#417：紧接该行之前和之后
+  测得的作业内计时器参考样本；runner 负载较高时，门禁用它显式缩放正容差的余量）。
 - `blocking[]` —— 历史上故意阻塞工具的同形行；自 3.0.0 起没有此类注册工具，因此始终为空。
 - `slowDisk` —— 自检结果（未选择 `injected-slow-disk` 时为 `null`）：`ok`、`reason`、`delayMs`、`hits`、
   `minHitsPerProbe`、`measuredDelayMs`、`nominalDelayMs`、`requiredMeasuredDelayMs`、`injectedSamples`
@@ -349,7 +355,7 @@ shim 从不制造或修改样本。
 <!-- r417-historical:begin: #349 direct-tool measurements, superseded by the 84-row facade baseline -->
 ### 同步快路径实测（#349，历史直接工具测量）
 
-> **仅属历史。** 本小节的 before/after 数字测的是已移除的 2.x 直接工具，只作为优化历史保留，并不代表当前 live 工具名或当前基线；请以上方 84 行 #406/R446 facade 重采为准。
+> **仅属历史。** 本小节的 before/after 数字测的是已移除的 2.x 直接工具，只作为优化历史保留，并不代表当前 live 工具名或当前基线；请以上方 #417 runner-class facade 采集为准。
 
 实测 before/after 表见[性能报告 #349](../../operations/perf-349.md)。before 数字来自完整六 fixture 矩阵、框架默认参数
 （`--reps 15 --warmup 2`，基线提交 `d91b72a`）；after 数字来自干净提交
@@ -365,25 +371,46 @@ preflight 227 ms、`tower_mission` note 206 ms、`tower_send` queued worker 193 
 
 ### 提交基线格式
 
-`--baseline <path>`（或纯函数 `toBaseline(report)` / `serializeBaseline(report)`）输出 #348 门禁消费的稳定已提交
-格式：schema `dsh-tower.bench-tools.baseline`，版本 `1`，键为 `schema`、`version`、`provenance`
-（`harnessVersion`、`fixtureVersion`、`sourceCommit`、`sourceDirty`）、`measurement`（`repetitions`、`warmup`、
-`slowDiskDelayMs`、`quantileMethod`、`timingEnvelope`、`sample`、`fixtures`）、`fixtures`、`rows`、`blocking`、
-`slowDisk`、`coverage`。基线只包含可比较的测量数据：易变的 `generatedAt` 时间戳与 `environment`
-（`node`/`platform`/`arch`）留在完整报告的元数据中，绝不进入基线；`parseBaseline(text)` 校验 schema、版本与行形态，
-并拒绝注入易变时间戳。已提交基线为
-[`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，以框架作为测量基准：原始行在**共享 Windows 主机**上
-（不是安静实验室）测得上后，六个 `repo.cleanup` 行再由 Linux CI 报告重采。#406/R446 已针对 3.0 facade 重新采集，使用框架默认参数 `--reps 15 --warmup 2`，来源为干净提交
-`15a23d2fbb27fae64b3738b53c64aa0e3383eada`（`sourceDirty:false`）。每个 fixture 有 14 条真实 `tower_script`
-调用行，六个 fixture 共 **84 条调用 SLO 行**，包含新增的实测 `repo.cleanup` 行；每一行都通过已注册的 `tower_script`
-调用生成的 `tower.*` 方法，已移除的 2.x 工具名不再是实测行。七个读关注点（status、roster、diff、preflight、findings、
-doctor、cleanup）使用关注点标签；`tower_mode` 与可选的 `tower_reload` 是仅有的两个带原因 N/A 工具。六个 `repo.cleanup` 行依 Linux CI 性能报告重采后，基线最差
-行为 `many-worktree/tower_script[cleanup]`，p99 **276 ms**；慢盘自检 hits 33、nominal 330 ms、实测 in-shim 延迟
-**483 ms**；`npm run perf:gate` 会与已提交基线往返核对。之前的 M323 重采（同一参数下从干净
-`c3ef7d5361d04b6f973e707da57301df5e8c49ca` 测得 78 行，最差 p99 389 ms）仅属历史；更早的 #349 90 行 `dad096a`
-（`--reps 5 --warmup 1`，最差 252 ms）与 72 行 `8d5eed3`（11,150 ms）基线只记录在
-[#349 性能报告](../../operations/perf-349.md)作为历史，它们测的是已移除的 2.x 工具，不再是当前基线。策略阈值只存在于 `perf` 配置小节与门禁中，绝不进入基线文档。只有明确
-需要更新文档所载测量配置时，才在运行门禁的主机（或可比的共享主机）上用上述参数重新生成相应基线行，并在同一变更中更新文档。
+`--baseline <path>`（或纯函数 `toBaseline(report)` / `serializeBaseline(report)`）输出 #348/#417 门禁消费的稳定
+已提交格式：schema `dsh-tower.bench-tools.baseline`，版本 `2`，键为 `schema`、`version`、`provenance`
+（`harnessVersion`、`fixtureVersion`、`sourceCommit`、`sourceDirty`、`runnerClass`、`runner`）、`measurement`
+（`repetitions`、`warmup`、`slowDiskDelayMs`、`quantileMethod`、`timingEnvelope`、`sample`、`fixtures`、
+`reference`）、`fixtures`、`rows`、`blocking`、`slowDisk`、`coverage`，以及可选的 `additionalCaptures`
+数组（保存其它 runner class 的采集）。每次采集对应一个一致的测量环境：`provenance.runner` 记录 provider、runner
+label、规范化 image 家族/版本、OS 家族、架构、Node 主版本，以及记录到的 CPU/load 上下文；每一行都带有与出处相同的
+`runnerClass`，新框架生成的行还带有实测的 `referenceMs`。易变的 `generatedAt` 时间戳与原始报告 `environment` 留在完整报告
+元数据中；`parseBaseline(text)` 校验 schema、版本、行形态、runner 出处与每行/每次采集的类别，显式拒绝注入易变时间戳、缺少
+runner 出处，以及任何 `runnerClass` 与所属采集不一致的行（`mixed-host baseline rows cannot be silently committed`）。
+`toBaseline` 不可能产出、`parseBaseline` 也不可能接受混合两个主机的单次采集；不同类别只能作为显式分开的采集保存
+（`withAdditionalCaptures` / `captureFromBaseline` 拒绝重复类别）。
+
+已提交基线必须在运行门禁的 runner class 上完整采集，绝不能从开发机拼接行。已提交基线为
+[`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，以框架作为测量基准、使用框架默认参数
+`--reps 15 --warmup 2`：每个 fixture 有 14 条真实 `tower_script` 调用 SLO 行，六个 fixture 每个 runner class
+**84 行**（含实测 `repo.cleanup` 读关注点）。每一行都通过已注册的 `tower_script` 调用生成的 `tower.*` 方法，已移除的 2.x
+工具名不再是实测行。七个读关注点（status、roster、diff、preflight、findings、doctor、cleanup）保留各自标签；
+`tower_mode` 与可选的 `tower_reload` 是仅有的两个带原因 N/A 工具。#417 将其重采为两份一致的采集（共 168 行测量）：
+
+- **主 Linux CI 采集**（`provenance.sourceCommit` 为干净提交
+  `7e321da12787474b661bfe645cb2c3aab4c04579`，`sourceDirty:false`，类别
+  `github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24`）：GitHub 托管 `ubuntu-latest` 上的 `perf` 任务输出的完整
+  84 行报告（runner image `ubuntu-26.04` 版本 `20261214.36.1`，Node v24.9.0，linux/x64；CI 日志未记录 CPU 型号和
+  POSIX load average，因此这些上下文字段如实为 `null`）。最差行是 `many-worktree/tower_script[cleanup]`，p99 **276 ms**，因此默认 `perf.ciCoarseCeilingMs` 30,000 ms 约为该最差行的 **108 倍**。慢盘自检 hits 33、nominal
+  330 ms、实测 in-shim 延迟 **334 ms**。该采集早于逐行参考样本，`measurement.reference` 为 `null`；门禁保守地使用计时器
+  workload 的名义健康延迟 10 ms 作为参考回退。
+- **附加本地 Windows 采集**（`additionalCaptures[0]`，类别 `local:local:windows-10:windows-x64:node24`，其自身出处
+  记录干净源码提交）：真实框架在 Windows 主机上的另一份完整一致的 84 行采集，记录 OS/label/image（`windows-10` /
+  `10.0.26200`）、Node v24.22.3、CPU 型号/核数/内存，load 如实为 `null`（Windows 不暴露 POSIX load average），以及来自
+  作业内计时器 workload 的逐行 `referenceMs`/`measurement.reference`。其干净采集最慢行是 Windows `many-worktree`
+  cleanup 行（仍低于同一个 30,000 ms 上限）；它是显式分开的类别，绝不与 Linux 采集比较或被拼接进去。所有采样值、标记、
+  artifact 与出处都在 [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，`npm run perf:gate` 会往返核对。
+
+之前的混合主机基线（干净 Windows `15a23d2` 的 84 行，其中六个 Linux cleanup 行单独重采）、M323 重采（同一参数下从干净
+`c3ef7d5361d04b6f973e707da57301df5e8c49ca` 测得 78 行，最差 p99 389 ms）、更早的 #349 90 行 `dad096a`
+（`--reps 5 --warmup 1`，最差 252 ms）与 72 行 `8d5eed3`（11,150 ms）基线只属历史，不再是当前基线（后两者记录在
+[#349 性能报告](../../operations/perf-349.md)）。策略阈值只存在于 `perf` 配置小节与门禁中，绝不进入基线文档。只有明确
+需要更新文档所载测量配置时，才在运行门禁的 CI runner class 上用上述参数与同一 runner label/image 重新生成对应采集，并在
+同一变更中更新文档；绝不从其它主机复制单行。
 
 ## 双轨性能门禁（#348）
 
@@ -399,19 +426,27 @@ doctor、cleanup）使用关注点标签；`tower_mode` 与可选的 `tower_relo
   因为 #347 框架只记录同步调用行、不测量异步工具，即使 2.13.0 已新增可选异步工具。该框架也不测量异步受理或按任务
   种类的 job 延迟。它记录同步实测 p99，提示性 doctor 行将最新记录报告与同步目标比较；共享 runner 绝不把它们当作硬性目标。
 - **CI 双轨门禁** 描述共享 runner 何时失败：粗粒度绝对上限 `perf.ciCoarseCeilingMs`（自然数 `1..600000`，默认
-  `30000` ms，约为已提交 84 行 facade 基线的 276 ms 最差行（干净 `15a23d2`；六个 `repo.cleanup` 行由 Linux CI 重采，其余来自共享 Windows 主机）的 **108 倍**）加上由
-  `perf.baselineRegressionTolerancePct`（自然数 `0..1000`，默认 `200` %）驱动的基线回归规则。容差为正时，只有
-  **持续性**变慢才算回归：实测 p99 **与**实测中位数 p50 都必须超过各自按对应基线统计量算出的余量
-  `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`，因此固定的 **50 ms 绝对噪声底** 仍然保护
+  `30000` ms，约为已提交主 Linux CI 采集 84 行中 276 ms 最差行的 **108 倍**；该采集来自干净 `7e321da`，类别
+  `github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24`，`--reps 15 --warmup 2`）加上由
+  `perf.baselineRegressionTolerancePct`（自然数 `0..1000`，默认 `200` %）驱动的基线回归规则，并且**只与同一 runner
+  class 的基线采集比较**。其它类别的报告是显式的跨类错误；来自另一个 OS、runner label/image 或不支持主机的墙钟计时绝不
+  静默比较。容差为正时，只有 **持续性**变慢才算回归：实测 p99 **与**实测中位数 p50 都必须超过各自按对应基线统计量算出的
+  余量 `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`，因此固定的 **50 ms 绝对噪声底** 仍然保护
   低于噪声水平的基线（`allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`）。默认 200%
   下 4 ms 行允许到 54 ms（4 ms → 18 ms 通过；4 ms → 54 ms 恰好是边界并通过；4 ms → 55 ms 违规），而 400 ms 行仍
   允许到 1200 ms。噪声底只是共享 runner 上单数字毫秒调度抖动的防护，绝不是允许漂移：真正超出噪声底的跳升仍会
   违规。中位数约束存在的原因是：五个样本算出的 p99 就是行最大值，共享 runner 上单个调度打嗝（CI 实测
   `[5, 5, 362, 5, 5]` 对 28 ms 基线）否则会被判成 13 倍回归。这样的行会通过，并以具名 `[tail-spike]` 提示说明它
-  被忽略，因此门禁绝不隐藏自己跳过的内容；同时推动中位数的变慢仍会失败。容差 `0` 对 p99 保持严格的“任何增长都
-  违规”语义且不使用噪声底，也不应用中位数约束；基线 p99 为 0 而实测为正时属于无界回归。门禁绝不读取
-  `perf.syncP99TargetMs`，也**不**强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标：它只检查粗粒度上限与基线
-  回归规则。
+  被忽略，因此门禁绝不隐藏自己跳过的内容；同时推动中位数的变慢仍会失败。
+  **作业内参考样本（#417）：** 框架在每一实测行之前和之后都会测一个与代码无关的极小 10 ms 计时器 workload（`referenceMs`；
+  报告还记录 `calibration` 摘要）。容差为正时，若该实测参考值至少达到同一 runner class 基线参考值的文档化 1.25 倍负载阈值，
+  门禁在用相对容差与 50 ms 噪声底之前，先按实测比值缩放基线 p99 和 p50（上限 8 倍）。这不是静默放宽容差：每个受影响行都会
+  出现在 JSON 的 `loadAdjustments` 数组中，并以 `[runner-load]` 提示列出实测/基线参考值与生效基线，任何违规文本也带上
+  该系数。绝对上限绝不缩放；代码回归不会拖慢参考 workload，因此正常负载下的持续性回归仍会失败。早于逐行参考样本的基线行
+  （主 Linux CI 采集）回退到 workload 名义健康延迟 10 ms；没有真实 runner 出处的旧式合成基线保持完全静态。容差 `0` 对
+  p99 保持严格的“任何增长都违规”语义，不使用噪声底也不应用负载缩放；基线 p99 为 0 而实测为正时属于无界回归。门禁绝不
+  读取 `perf.syncP99TargetMs`，也**不**强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标：它只在匹配的 runner
+  class 上检查粗粒度上限与基线回归规则。
 - **异步准入** 仍由 ADR 0013 的独立门禁管理：同步 p95 > 120 秒、超过 5% 的调用接近声明截止时间、或超过 10% 的
   合并中 git 互斥锁等待 > 60 秒，并须有优化档案与独立 `fully-optimized` 裁定。这些数字不是 `perf` 键，本子任务不做
   任何异步转换。详见 [ADR 0017](../../adr/0017-latency-slos-and-perf-gate.md) 与
@@ -441,7 +476,7 @@ node scripts/perf-gate.mjs --report perf-report.json --json
 | 参数 | 含义 |
 |---|---|
 | `--report <path>` | 完整报告 JSON。默认：`<state dir>/perf-latest.json`，即每个仓库的 Tower 状态路径 `<git-common-dir>/dsh-tower/perf-latest.json`。 |
-| `--baseline <path>` | #347 基线格式的基线文件。默认：`scripts/perf-baseline.json`。 |
+| `--baseline <path>` | #347/#417 基线 v2 格式（带 runner class 采集）的基线文件。默认：`scripts/perf-baseline.json`。 |
 | `--waiver <id>` | 按 id 引用一条豁免记录；可重复或用逗号分隔（`--waiver W-1,W-2`）。不带该参数时任何豁免都不压制违规。 |
 | `--waivers <path>` | 豁免记录文件。默认：`scripts/perf-waivers.json`。 |
 | `--record-latest` | 报告解析为带预期报告 schema 与版本的 JSON 对象后，将其原样复制到 `<state dir>/perf-latest.json`（必要时创建状态目录）。违规运行也会被记录，让 doctor 行如实警告；格式错误的行或缺少/不可用来源信息的报告也会被复制，但 doctor 行只如实给出 `warn`，绝不报告通过。绝不改写输入报告。 |
@@ -467,14 +502,23 @@ node scripts/perf-gate.mjs --report perf-report.json --json
   跳升仍违规，且它绝不放宽大基线的相对余量。若某行 p99 超限而中位数仍在余量内，它会通过并被具名报告为被忽略的
   `[tail-spike]` 提示，因为五个样本算出的 p99 就是行最大值，单个共享 runner 打嗝属于噪声而非漂移。
   `perf.baselineRegressionTolerancePct: 0` 保持严格语义：超过基线 p99 的任何增长都违规，噪声底不生效，也不应用中位数
-  约束。基线 p99 为 0 而实测 p99 为正时属于无界回归。已提交基线与门禁都在共享 Windows 主机上测量/运行；#347 框架仍是
-  测量预言机。
+  约束与负载缩放。基线 p99 为 0 而实测 p99 为正时属于无界回归。容差为正时，实测作业内参考值若至少达到同一 runner class
+  基线参考值的 1.25 倍，会显式缩放基线 p99 和 p50 并报告 `[runner-load]`/`loadAdjustments`；绝对上限绝不缩放。#347
+  框架仍是测量预言机。
+- **Runner class 出处：** 报告的 `meta.runner`（或行标签）指向一个 runner class；只有基线中精确匹配该 class 的采集才
+  会被比较。没有 runner class 出处的报告、行之间混合类别或与 `meta.runner` 不一致的报告、基线采集里找不到的报告类别，
+  以及缺少或与所属采集不一致的 `runnerClass` 行/采集，都是显式错误。跨类错误不会对外来计时做任何违规比较；门禁打印
+  `perf gate: provenance — ...` 行命名双方（记录到的 label、image、Node、CPU/load 上下文），并注明
+  `no cross-class comparison applied`；同类运行注明 `same-class comparison`。
 - **两类独立：** 每一行都独立评估两类违规，因此同一行可同时带有两类。只比较 `rows`（调用 SLO 行）；`blocking` 为空，并按契约留在调用 SLO 之外。
 - **显式错误，绝不静默通过：** 报告必须是 schema `dsh-tower.bench-tools.report` v1、`rows` 非空且每行 `stats.p99`
-  为数值；基线必须能解析为 `dsh-tower.bench-tools.baseline` v1。重复行、报告中有基线没有的行、基线中有报告没有的行，
-  以及报告测量参数（`repetitions`、`warmup`、`slowDiskDelayMs`、fixture 集合）与基线测量不一致，全部是错误。通过时
-  只输出一行 `perf gate: PASS`，包含行数、阈值（上限、相对容差以及正容差时的基线噪声底）、豁免数、被忽略的 tail-spike
-  数与最慢实测 p99。
+  为数值；基线必须能解析为带 runner 出处且每次采集只有一个一致 runner class 的
+  `dsh-tower.bench-tools.baseline` v2。重复行、报告中有同类基线没有的行、基线中有报告没有的行、报告测量参数
+  （`repetitions`、`warmup`、`slowDiskDelayMs`、fixture 集合）与基线测量不一致、混合主机的行、缺少 runner 出处以及跨类
+  报告，全部是错误。通过时输出一行 `perf gate: PASS`，包含行数、同一 runner class、阈值（上限、相对容差以及正容差时的
+  基线噪声底）、显式缩放负载的行数（若有）、豁免数、被忽略的 tail-spike 数与最慢实测 p99；下一行是 provenance 行。
+  `--json` 同时暴露 `reportRunner`、`baselineRunner`、`baselineRunnerClasses`、`loadAdjustments` 与
+  `sameRunnerClass`。
 
 ### 豁免记录
 
@@ -534,7 +578,10 @@ node scripts/perf-gate.mjs --report perf-report.json --json
 
 [`.github/workflows/test.yml`](../../../.github/workflows/test.yml) 有独立的 `perf` 任务（上下文 `perf`，
 `ubuntu-latest`，Node 24.9，`timeout-minutes: 45`，`cache: npm`）。它不属于四个必需的 canonical 上下文，也不在
-`npm run check` 与 `npm test` 中运行。每次 push、pull request 与定时/手动运行都会执行 `npm ci`、有界基准
+`npm run check` 与 `npm test` 中运行。自 #417 起该任务用任务级 `DSH_PERF_RUNNER_LABEL: ubuntu-latest` 声明 runner
+类别；框架把它与 GitHub 托管 image（`ImageOS`/`ImageVersion`）、OS、架构和 Node 主版本组合，使报告类别匹配已提交的
+主采集（`github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24`），而不是静默地与外来主机比较。每次 push、pull
+request 与定时/手动运行都会执行 `npm ci`、有界基准
 （`node scripts/bench-tools.mjs --reps 15 --warmup 2 --json "$RUNNER_TEMP/perf-report.json" ...`），随后运行门禁
 （`node scripts/perf-gate.mjs --report "$RUNNER_TEMP/perf-report.json" --record-latest`）。豁免 id 只能通过显式引用的仓库变量
 `PERF_WAIVER_IDS`（逗号分隔，默认空）传入，该步骤将其转换为 `--waiver <id>` 参数；不存在自动豁免。定时与手动运行
@@ -542,16 +589,21 @@ node scripts/perf-gate.mjs --report perf-report.json --json
 `always()` 条件，前面的步骤失败时它会被跳过。该报告仅用于提示性跟踪；没有任何门禁读取它，push/PR 运行保持
 与已提交基线匹配的有限样本。报告以 `perf-reports` artifact 上传并保留 7 天。共享 runner 任务只执行粗粒度上限加
 基线回归门禁，绝不提及或断言 `perf.syncP99TargetMs`。夜间失败报告器同样监视 `perf`。`scripts/check-workflow.mjs`
-与 `tests/workflow-contract.test.mjs` 钉住任务存在、步骤顺序、测量参数、显式豁免变量，以及基准/门禁不得出现在
-`npm run check` 或 canonical 腿中；`evaluatePackageWire` 拒绝将重基准或门禁加入 `check`/`test`。
+与 `tests/workflow-contract.test.mjs` 钉住任务存在、步骤顺序、测量参数、显式豁免变量、记录到的 runner 类别
+（`runs-on: ubuntu-latest` 加 `DSH_PERF_RUNNER_LABEL: ubuntu-latest`）、不得在任务中硬编码阈值覆盖，以及基准/门禁不得
+出现在 `npm run check` 或 canonical 腿中；`evaluatePackageWire` 拒绝将重基准或门禁加入 `check`/`test`。
 
 ### 确定性测试
 
 `tests/perf-config.test.mjs` 钉住 perf 默认值、类型/边界拒绝、组件分类与生成参考覆盖；`tests/perf-gate.test.mjs`
 用合成报告、基线与豁免以及显式 `today` 驱动纯门禁（绝对、相对、双类、边界、豁免范围/匹配、未引用/未知/过期/
-格式错误/一刀切记录、缺失或不匹配行、参数漂移、格式错误输入），并针对已提交基线做 CLI 往返；`tests/doctor-perf.test.mjs`
-覆盖缺失、格式错误、超大、通过与违规运行、有界输出和仅作提示的行为；`tests/workflow-contract.test.mjs` 覆盖 CI
-任务。没有任何测试断言墙钟延迟。
+格式错误/一刀切记录、缺失或不匹配行、参数漂移、格式错误输入），并针对已提交基线做 CLI 往返；`tests/perf-runner-class.test.mjs`
+（#417）钉住 Linux/Windows/macOS 输入上的可移植 runner class 推导、逐行基线出处与混合主机拒绝（含真实临时 Git 的 CLI
+往返）、仅同类比较、注入的持续性回归在每个主机类别上都失败、参考负载缩放显式报告且不隐藏大回归也不缩放上限、
+`checkVerdictDeterminism` 在重复校准 workload 上的翻转检测（相同输入绝不翻转；检测到翻转会失败并命名该次运行），以及
+已提交采集的一致性；这些测试只用假定时器/注入上下文。`tests/doctor-perf.test.mjs` 覆盖缺失、格式错误、超大、通过与
+违规运行、有界输出、runner class 出处展示和仅作提示的行为；`tests/workflow-contract.test.mjs` 覆盖 CI 任务，包括删除
+或更改 perf 任务 runner 类别的篡改测试。没有任何测试断言墙钟延迟。
 
 ## 信任边界
 

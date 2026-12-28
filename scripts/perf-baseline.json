@@ -1,11 +1,38 @@
 {
   "schema": "dsh-tower.bench-tools.baseline",
-  "version": 1,
+  "version": 2,
   "provenance": {
     "harnessVersion": 1,
     "fixtureVersion": 1,
-    "sourceCommit": "15a23d2fbb27fae64b3738b53c64aa0e3383eada",
-    "sourceDirty": false
+    "sourceCommit": "7e321da12787474b661bfe645cb2c3aab4c04579",
+    "sourceDirty": false,
+    "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24",
+    "runner": {
+      "schemaVersion": 1,
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24",
+      "provider": "github-actions",
+      "label": "ubuntu-latest",
+      "os": "linux",
+      "platform": "linux",
+      "arch": "x64",
+      "node": "v24.9.0",
+      "nodeMajor": "24",
+      "image": {
+        "id": "ubuntu-26",
+        "label": "ubuntu-26.04",
+        "version": "20261214.36.1",
+        "source": "github-actions:ImageOS/ImageVersion"
+      },
+      "cpu": null,
+      "load": null,
+      "ci": {
+        "provider": "github-actions",
+        "hosted": "github-hosted",
+        "workflow": "test",
+        "job": "perf",
+        "event": "pull_request"
+      }
+    }
   },
   "measurement": {
     "repetitions": 15,
@@ -21,7 +48,8 @@
       "many-worktree",
       "large-diff",
       "injected-slow-disk"
-    ]
+    ],
+    "reference": null
   },
   "fixtures": [
     {
@@ -45,8 +73,8 @@
         }
       },
       "actual": {
-        "stateBytes": 7653,
-        "activityBytes": 1317,
+        "stateBytes": 7507,
+        "activityBytes": 1315,
         "activityLinesTotal": 16,
         "missions": 4,
         "tasks": 8,
@@ -80,8 +108,8 @@
         }
       },
       "actual": {
-        "stateBytes": 23704,
-        "activityBytes": 4338,
+        "stateBytes": 23410,
+        "activityBytes": 4336,
         "activityLinesTotal": 54,
         "missions": 12,
         "tasks": 48,
@@ -115,8 +143,8 @@
         }
       },
       "actual": {
-        "stateBytes": 130092,
-        "activityBytes": 28355,
+        "stateBytes": 129280,
+        "activityBytes": 28353,
         "activityLinesTotal": 362,
         "missions": 60,
         "tasks": 480,
@@ -150,8 +178,8 @@
         }
       },
       "actual": {
-        "stateBytes": 48334,
-        "activityBytes": 11363,
+        "stateBytes": 46782,
+        "activityBytes": 11361,
         "activityLinesTotal": 146,
         "missions": 24,
         "tasks": 72,
@@ -185,8 +213,8 @@
         }
       },
       "actual": {
-        "stateBytes": 28113,
-        "activityBytes": 6206,
+        "stateBytes": 27893,
+        "activityBytes": 6204,
         "activityLinesTotal": 78,
         "missions": 16,
         "tasks": 64,
@@ -254,8 +282,8 @@
         }
       },
       "actual": {
-        "stateBytes": 23800,
-        "activityBytes": 4338,
+        "stateBytes": 23506,
+        "activityBytes": 4336,
         "activityLinesTotal": 54,
         "missions": 12,
         "tasks": 48,
@@ -277,68 +305,27 @@
       "variant": "dashboard",
       "calls": 15,
       "stats": {
-        "p50": 8,
-        "p95": 10,
-        "p99": 10,
-        "min": 7,
-        "max": 10
+        "p50": 5,
+        "p95": 6,
+        "p99": 6,
+        "min": 4,
+        "max": 6
       },
       "samplesMs": [
-        8,
-        8,
-        10,
-        8,
-        8,
-        8,
-        8,
-        7,
-        7,
-        8,
-        8,
-        8,
-        7,
-        7,
-        8
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "small",
-      "tool": "tower_script",
-      "view": "status",
-      "variant": "mission-detail",
-      "calls": 15,
-      "stats": {
-        "p50": 6,
-        "p95": 7,
-        "p99": 7,
-        "min": 6,
-        "max": 7
-      },
-      "samplesMs": [
-        7,
-        7,
+        6,
+        5,
+        5,
+        6,
+        5,
         6,
         6,
-        6,
-        7,
-        6,
-        6,
-        7,
-        6,
-        6,
-        7,
-        6,
-        6,
+        5,
+        5,
+        4,
+        5,
+        4,
+        4,
+        5,
         6
       ],
       "flags": {
@@ -350,77 +337,37 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "small",
       "tool": "tower_script",
-      "view": "roster",
-      "variant": "default",
+      "view": "status",
+      "variant": "mission-detail",
       "calls": 15,
       "stats": {
-        "p50": 5,
-        "p95": 5,
-        "p99": 5,
-        "min": 4,
-        "max": 5
+        "p50": 4,
+        "p95": 7,
+        "p99": 7,
+        "min": 3,
+        "max": 7
       },
       "samplesMs": [
+        4,
+        4,
+        4,
         5,
+        6,
         5,
-        5,
-        5,
-        5,
+        4,
         4,
         5,
         4,
-        5,
-        5,
         4,
-        5,
-        5,
+        3,
         4,
-        4
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "small",
-      "tool": "tower_script",
-      "view": "diff",
-      "variant": "patch",
-      "calls": 15,
-      "stats": {
-        "p50": 8,
-        "p95": 13,
-        "p99": 13,
-        "min": 7,
-        "max": 13
-      },
-      "samplesMs": [
-        8,
-        8,
-        7,
-        8,
-        13,
-        8,
-        8,
-        7,
-        7,
-        8,
-        7,
-        8,
-        7,
-        8,
+        4,
         7
       ],
       "flags": {
@@ -432,37 +379,38 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "small",
       "tool": "tower_script",
-      "view": "preflight",
+      "view": "roster",
       "variant": "default",
       "calls": 15,
       "stats": {
-        "p50": 8,
-        "p95": 10,
-        "p99": 10,
-        "min": 7,
-        "max": 10
+        "p50": 3,
+        "p95": 5,
+        "p99": 5,
+        "min": 3,
+        "max": 5
       },
       "samplesMs": [
-        9,
-        9,
-        8,
-        9,
-        8,
-        9,
-        10,
-        8,
-        8,
-        9,
-        7,
-        8,
-        8,
-        9,
-        8
+        4,
+        3,
+        3,
+        4,
+        3,
+        3,
+        3,
+        4,
+        3,
+        5,
+        3,
+        3,
+        4,
+        3,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -473,36 +421,79 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "small",
       "tool": "tower_script",
-      "view": "findings",
-      "variant": "mission",
+      "view": "diff",
+      "variant": "patch",
       "calls": 15,
       "stats": {
         "p50": 4,
-        "p95": 6,
-        "p99": 6,
+        "p95": 5,
+        "p99": 5,
         "min": 3,
-        "max": 6
+        "max": 5
       },
       "samplesMs": [
-        3,
-        4,
-        4,
         4,
         4,
         4,
         5,
         3,
         4,
-        5,
         3,
-        6,
+        3,
+        4,
+        3,
+        4,
+        3,
+        3,
+        5,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_script",
+      "view": "preflight",
+      "variant": "default",
+      "calls": 15,
+      "stats": {
+        "p50": 4,
+        "p95": 7,
+        "p99": 7,
+        "min": 3,
+        "max": 7
+      },
+      "samplesMs": [
         5,
         4,
+        4,
+        5,
+        4,
+        4,
+        5,
+        7,
+        4,
+        4,
+        4,
+        3,
+        4,
+        3,
         5
       ],
       "flags": {
@@ -514,37 +505,38 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "small",
       "tool": "tower_script",
-      "view": "doctor",
-      "variant": "default",
+      "view": "findings",
+      "variant": "mission",
       "calls": 15,
       "stats": {
-        "p50": 15,
-        "p95": 19,
-        "p99": 19,
-        "min": 14,
-        "max": 19
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
       },
       "samplesMs": [
-        15,
-        14,
-        14,
-        14,
-        14,
-        19,
-        17,
-        16,
-        16,
-        14,
-        14,
-        16,
-        15,
-        15,
-        16
+        3,
+        3,
+        2,
+        3,
+        2,
+        3,
+        3,
+        2,
+        2,
+        3,
+        2,
+        3,
+        2,
+        3,
+        4
       ],
       "flags": {
         "truncated": false,
@@ -555,7 +547,50 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_script",
+      "view": "doctor",
+      "variant": "default",
+      "calls": 15,
+      "stats": {
+        "p50": 7,
+        "p95": 10,
+        "p99": 10,
+        "min": 6,
+        "max": 10
+      },
+      "samplesMs": [
+        9,
+        7,
+        7,
+        8,
+        7,
+        7,
+        7,
+        7,
+        10,
+        8,
+        8,
+        8,
+        6,
+        7,
+        9
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "small",
@@ -596,7 +631,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "small",
@@ -605,28 +641,28 @@
       "variant": "list",
       "calls": 15,
       "stats": {
-        "p50": 4,
-        "p95": 4,
-        "p99": 4,
-        "min": 4,
-        "max": 4
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4
+        3,
+        3,
+        3,
+        2,
+        3,
+        3,
+        2,
+        3,
+        3,
+        2,
+        3,
+        2,
+        3,
+        3,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -637,7 +673,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "small",
@@ -646,28 +683,28 @@
       "variant": "status",
       "calls": 15,
       "stats": {
-        "p50": 4,
-        "p95": 5,
-        "p99": 5,
-        "min": 3,
-        "max": 5
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
       },
       "samplesMs": [
         3,
-        4,
-        4,
-        4,
-        3,
-        4,
+        2,
         4,
         3,
-        4,
-        4,
-        4,
-        4,
-        4,
+        2,
+        2,
         3,
-        5
+        3,
+        3,
+        2,
+        3,
+        3,
+        3,
+        3,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -678,7 +715,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "small",
@@ -687,28 +725,28 @@
       "variant": "tower-jobs",
       "calls": 15,
       "stats": {
-        "p50": 4,
+        "p50": 3,
         "p95": 5,
         "p99": 5,
-        "min": 3,
+        "min": 2,
         "max": 5
       },
       "samplesMs": [
-        4,
+        3,
+        2,
+        3,
+        3,
+        3,
+        2,
+        3,
+        3,
+        3,
+        2,
+        3,
+        2,
         3,
         5,
-        3,
-        4,
-        3,
-        4,
-        4,
-        4,
-        3,
-        5,
-        3,
-        4,
-        4,
-        4
+        3
       ],
       "flags": {
         "truncated": false,
@@ -719,7 +757,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "small",
@@ -728,150 +767,27 @@
       "variant": "note",
       "calls": 15,
       "stats": {
-        "p50": 15,
-        "p95": 18,
-        "p99": 18,
-        "min": 13,
-        "max": 18
+        "p50": 6,
+        "p95": 9,
+        "p99": 9,
+        "min": 5,
+        "max": 9
       },
       "samplesMs": [
-        17,
-        15,
-        16,
-        15,
-        16,
-        16,
-        18,
-        13,
-        14,
-        16,
-        14,
-        13,
-        14,
-        15,
-        14
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "small",
-      "tool": "tower_script",
-      "view": null,
-      "variant": "queued-worker",
-      "calls": 15,
-      "stats": {
-        "p50": 22,
-        "p95": 24,
-        "p99": 24,
-        "min": 20,
-        "max": 24
-      },
-      "samplesMs": [
-        20,
-        21,
-        22,
-        22,
-        22,
-        20,
-        22,
-        24,
-        20,
-        24,
-        21,
-        21,
-        20,
-        22,
-        23
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "small",
-      "tool": "tower_script",
-      "view": null,
-      "variant": "tower-read",
-      "calls": 15,
-      "stats": {
-        "p50": 4,
-        "p95": 5,
-        "p99": 5,
-        "min": 4,
-        "max": 5
-      },
-      "samplesMs": [
-        4,
-        4,
-        4,
-        5,
-        4,
-        4,
-        4,
-        5,
-        4,
-        4,
-        5,
-        5,
-        4,
-        4,
-        4
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "medium",
-      "tool": "tower_script",
-      "view": "status",
-      "variant": "dashboard",
-      "calls": 15,
-      "stats": {
-        "p50": 9,
-        "p95": 11,
-        "p99": 11,
-        "min": 8,
-        "max": 11
-      },
-      "samplesMs": [
+        6,
         8,
-        11,
-        9,
-        8,
-        10,
-        10,
-        8,
-        10,
-        10,
-        9,
-        10,
-        9,
-        10,
-        9,
+        6,
+        5,
+        7,
+        6,
+        6,
+        6,
+        7,
+        6,
+        6,
+        5,
+        6,
+        7,
         9
       ],
       "flags": {
@@ -883,36 +799,37 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
-      "fixture": "medium",
+      "fixture": "small",
       "tool": "tower_script",
-      "view": "status",
-      "variant": "mission-detail",
+      "view": null,
+      "variant": "queued-worker",
       "calls": 15,
       "stats": {
-        "p50": 6,
+        "p50": 8,
         "p95": 9,
         "p99": 9,
         "min": 6,
         "max": 9
       },
       "samplesMs": [
-        6,
-        6,
+        8,
+        8,
         9,
+        9,
+        8,
+        9,
+        8,
+        8,
+        8,
+        9,
+        8,
         7,
         6,
         7,
-        6,
-        6,
-        6,
-        6,
-        6,
-        6,
-        7,
-        6,
         6
       ],
       "flags": {
@@ -924,78 +841,80 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_script",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 15,
+      "stats": {
+        "p50": 3,
+        "p95": 8,
+        "p99": 8,
+        "min": 2,
+        "max": 8
+      },
+      "samplesMs": [
+        8,
+        5,
+        2,
+        3,
+        3,
+        2,
+        3,
+        3,
+        2,
+        6,
+        2,
+        3,
+        2,
+        3,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "medium",
       "tool": "tower_script",
-      "view": "roster",
-      "variant": "default",
+      "view": "status",
+      "variant": "dashboard",
       "calls": 15,
       "stats": {
         "p50": 5,
-        "p95": 6,
-        "p99": 6,
-        "min": 4,
-        "max": 6
-      },
-      "samplesMs": [
-        6,
-        5,
-        5,
-        5,
-        4,
-        5,
-        5,
-        5,
-        5,
-        5,
-        5,
-        6,
-        6,
-        4,
-        5
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "medium",
-      "tool": "tower_script",
-      "view": "diff",
-      "variant": "patch",
-      "calls": 15,
-      "stats": {
-        "p50": 9,
         "p95": 9,
         "p99": 9,
-        "min": 8,
+        "min": 4,
         "max": 9
       },
       "samplesMs": [
+        6,
         9,
-        9,
+        7,
+        4,
+        5,
+        5,
+        4,
+        6,
+        5,
         8,
-        9,
-        8,
-        8,
-        8,
-        9,
-        8,
-        9,
-        8,
-        9,
-        9,
-        9,
-        9
+        5,
+        4,
+        5,
+        7,
+        4
       ],
       "flags": {
         "truncated": false,
@@ -1006,75 +925,35 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "medium",
       "tool": "tower_script",
-      "view": "preflight",
-      "variant": "default",
-      "calls": 15,
-      "stats": {
-        "p50": 10,
-        "p95": 14,
-        "p99": 14,
-        "min": 9,
-        "max": 14
-      },
-      "samplesMs": [
-        10,
-        9,
-        10,
-        10,
-        9,
-        9,
-        10,
-        10,
-        9,
-        10,
-        9,
-        11,
-        9,
-        14,
-        10
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "medium",
-      "tool": "tower_script",
-      "view": "findings",
-      "variant": "mission",
+      "view": "status",
+      "variant": "mission-detail",
       "calls": 15,
       "stats": {
         "p50": 4,
-        "p95": 5,
-        "p99": 5,
+        "p95": 7,
+        "p99": 7,
         "min": 3,
-        "max": 5
+        "max": 7
       },
       "samplesMs": [
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        5,
-        4,
         4,
         4,
         3,
         4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        6,
+        7,
+        5,
         4,
         4,
         4
@@ -1088,37 +967,38 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "medium",
       "tool": "tower_script",
-      "view": "doctor",
+      "view": "roster",
       "variant": "default",
       "calls": 15,
       "stats": {
-        "p50": 21,
-        "p95": 22,
-        "p99": 22,
-        "min": 20,
-        "max": 22
+        "p50": 3,
+        "p95": 8,
+        "p99": 8,
+        "min": 2,
+        "max": 8
       },
       "samplesMs": [
-        20,
-        21,
-        20,
-        21,
-        21,
-        22,
-        21,
-        21,
-        20,
-        21,
-        20,
-        20,
-        20,
-        21,
-        21
+        2,
+        4,
+        3,
+        3,
+        3,
+        3,
+        2,
+        3,
+        3,
+        3,
+        3,
+        8,
+        3,
+        3,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -1129,7 +1009,176 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_script",
+      "view": "diff",
+      "variant": "patch",
+      "calls": 15,
+      "stats": {
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 3,
+        "max": 4
+      },
+      "samplesMs": [
+        4,
+        3,
+        3,
+        3,
+        3,
+        3,
+        4,
+        3,
+        3,
+        3,
+        3,
+        4,
+        3,
+        3,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_script",
+      "view": "preflight",
+      "variant": "default",
+      "calls": 15,
+      "stats": {
+        "p50": 4,
+        "p95": 8,
+        "p99": 8,
+        "min": 4,
+        "max": 8
+      },
+      "samplesMs": [
+        4,
+        4,
+        4,
+        5,
+        4,
+        4,
+        4,
+        5,
+        4,
+        4,
+        4,
+        4,
+        4,
+        8,
+        5
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_script",
+      "view": "findings",
+      "variant": "mission",
+      "calls": 15,
+      "stats": {
+        "p50": 3,
+        "p95": 5,
+        "p99": 5,
+        "min": 2,
+        "max": 5
+      },
+      "samplesMs": [
+        3,
+        2,
+        3,
+        3,
+        3,
+        2,
+        3,
+        2,
+        3,
+        2,
+        4,
+        2,
+        3,
+        2,
+        5
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_script",
+      "view": "doctor",
+      "variant": "default",
+      "calls": 15,
+      "stats": {
+        "p50": 8,
+        "p95": 13,
+        "p99": 13,
+        "min": 7,
+        "max": 13
+      },
+      "samplesMs": [
+        8,
+        8,
+        8,
+        8,
+        9,
+        9,
+        8,
+        12,
+        7,
+        7,
+        13,
+        9,
+        8,
+        9,
+        7
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "medium",
@@ -1170,7 +1219,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "medium",
@@ -1179,28 +1229,28 @@
       "variant": "list",
       "calls": 15,
       "stats": {
-        "p50": 5,
-        "p95": 5,
-        "p99": 5,
-        "min": 4,
-        "max": 5
+        "p50": 4,
+        "p95": 4,
+        "p99": 4,
+        "min": 3,
+        "max": 4
       },
       "samplesMs": [
-        5,
-        5,
-        5,
-        5,
-        5,
-        5,
         4,
-        5,
-        5,
+        3,
+        3,
+        3,
         4,
-        5,
-        5,
         4,
-        5,
-        4
+        4,
+        4,
+        4,
+        4,
+        3,
+        3,
+        4,
+        4,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -1211,7 +1261,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "medium",
@@ -1220,28 +1271,28 @@
       "variant": "status",
       "calls": 15,
       "stats": {
-        "p50": 4,
-        "p95": 5,
-        "p99": 5,
-        "min": 4,
-        "max": 5
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
       },
       "samplesMs": [
+        3,
+        2,
+        3,
+        3,
+        3,
         4,
+        3,
+        3,
         4,
-        5,
-        5,
-        4,
-        4,
-        4,
-        5,
-        4,
-        5,
-        4,
-        4,
-        4,
-        5,
-        4
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -1252,7 +1303,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "medium",
@@ -1261,28 +1313,28 @@
       "variant": "tower-jobs",
       "calls": 15,
       "stats": {
-        "p50": 4,
-        "p95": 6,
-        "p99": 6,
-        "min": 4,
-        "max": 6
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
       },
       "samplesMs": [
         4,
-        6,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4
+        2,
+        3,
+        3,
+        3,
+        2,
+        2,
+        3,
+        2,
+        3,
+        2,
+        3,
+        2,
+        2,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -1293,7 +1345,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "medium",
@@ -1302,28 +1355,28 @@
       "variant": "note",
       "calls": 15,
       "stats": {
-        "p50": 15,
-        "p95": 17,
-        "p99": 17,
-        "min": 15,
-        "max": 17
+        "p50": 6,
+        "p95": 11,
+        "p99": 11,
+        "min": 5,
+        "max": 11
       },
       "samplesMs": [
-        15,
-        15,
-        16,
-        15,
-        16,
-        15,
-        15,
-        16,
-        15,
-        16,
-        15,
-        17,
-        15,
-        15,
-        15
+        5,
+        5,
+        6,
+        7,
+        7,
+        11,
+        8,
+        6,
+        6,
+        5,
+        6,
+        6,
+        7,
+        7,
+        5
       ],
       "flags": {
         "truncated": false,
@@ -1334,7 +1387,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "medium",
@@ -1343,28 +1397,28 @@
       "variant": "queued-worker",
       "calls": 15,
       "stats": {
-        "p50": 23,
-        "p95": 26,
-        "p99": 26,
-        "min": 22,
-        "max": 26
+        "p50": 7,
+        "p95": 17,
+        "p99": 17,
+        "min": 7,
+        "max": 17
       },
       "samplesMs": [
-        23,
-        23,
-        22,
-        23,
-        25,
-        24,
-        24,
-        22,
-        24,
-        23,
-        23,
-        24,
-        24,
-        23,
-        26
+        7,
+        7,
+        7,
+        7,
+        7,
+        8,
+        7,
+        7,
+        17,
+        8,
+        8,
+        10,
+        7,
+        8,
+        7
       ],
       "flags": {
         "truncated": false,
@@ -1375,7 +1429,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "medium",
@@ -1384,28 +1439,28 @@
       "variant": "tower-read",
       "calls": 15,
       "stats": {
-        "p50": 4,
-        "p95": 5,
-        "p99": 5,
-        "min": 4,
-        "max": 5
+        "p50": 3,
+        "p95": 11,
+        "p99": 11,
+        "min": 2,
+        "max": 11
       },
       "samplesMs": [
+        8,
+        11,
+        11,
+        8,
+        9,
         4,
-        4,
-        4,
-        5,
-        4,
-        4,
-        5,
-        4,
-        5,
-        5,
-        4,
-        4,
-        4,
-        5,
-        4
+        2,
+        3,
+        3,
+        2,
+        3,
+        3,
+        3,
+        3,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -1416,7 +1471,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1425,68 +1481,27 @@
       "variant": "dashboard",
       "calls": 15,
       "stats": {
-        "p50": 16,
-        "p95": 19,
-        "p99": 19,
-        "min": 15,
-        "max": 19
-      },
-      "samplesMs": [
-        17,
-        16,
-        17,
-        16,
-        17,
-        17,
-        16,
-        16,
-        17,
-        19,
-        15,
-        17,
-        16,
-        16,
-        16
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "large",
-      "tool": "tower_script",
-      "view": "status",
-      "variant": "mission-detail",
-      "calls": 15,
-      "stats": {
         "p50": 8,
-        "p95": 9,
-        "p99": 9,
-        "min": 8,
-        "max": 9
+        "p95": 13,
+        "p99": 13,
+        "min": 7,
+        "max": 13
       },
       "samplesMs": [
+        8,
+        7,
+        9,
+        8,
+        7,
+        13,
+        7,
         9,
         8,
         8,
         8,
-        9,
         8,
-        9,
+        10,
         8,
-        8,
-        8,
-        8,
-        9,
-        8,
-        9,
         8
       ],
       "flags": {
@@ -1498,7 +1513,50 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_script",
+      "view": "status",
+      "variant": "mission-detail",
+      "calls": 15,
+      "stats": {
+        "p50": 7,
+        "p95": 11,
+        "p99": 11,
+        "min": 6,
+        "max": 11
+      },
+      "samplesMs": [
+        6,
+        6,
+        7,
+        6,
+        6,
+        7,
+        7,
+        7,
+        7,
+        8,
+        10,
+        11,
+        10,
+        7,
+        6
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1507,28 +1565,28 @@
       "variant": "default",
       "calls": 15,
       "stats": {
-        "p50": 6,
-        "p95": 8,
-        "p99": 8,
-        "min": 6,
-        "max": 8
+        "p50": 5,
+        "p95": 6,
+        "p99": 6,
+        "min": 5,
+        "max": 6
       },
       "samplesMs": [
+        5,
+        5,
+        5,
+        5,
         6,
+        5,
+        5,
+        5,
+        5,
+        5,
         6,
-        6,
-        6,
-        7,
-        6,
-        8,
-        6,
-        6,
-        7,
-        7,
-        6,
-        7,
-        7,
-        7
+        5,
+        5,
+        5,
+        5
       ],
       "flags": {
         "truncated": false,
@@ -1539,7 +1597,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1548,28 +1607,28 @@
       "variant": "patch",
       "calls": 15,
       "stats": {
-        "p50": 11,
-        "p95": 12,
-        "p99": 12,
-        "min": 11,
-        "max": 12
+        "p50": 5,
+        "p95": 8,
+        "p99": 8,
+        "min": 4,
+        "max": 8
       },
       "samplesMs": [
-        12,
-        11,
-        11,
-        11,
-        11,
-        12,
-        11,
-        11,
-        11,
-        12,
-        11,
-        12,
-        11,
-        11,
-        12
+        5,
+        5,
+        4,
+        5,
+        5,
+        4,
+        5,
+        4,
+        5,
+        5,
+        4,
+        5,
+        8,
+        6,
+        6
       ],
       "flags": {
         "truncated": false,
@@ -1580,7 +1639,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1589,28 +1649,28 @@
       "variant": "default",
       "calls": 15,
       "stats": {
-        "p50": 14,
-        "p95": 18,
-        "p99": 18,
-        "min": 13,
-        "max": 18
+        "p50": 6,
+        "p95": 10,
+        "p99": 10,
+        "min": 5,
+        "max": 10
       },
       "samplesMs": [
-        14,
-        15,
-        15,
-        14,
-        14,
-        14,
-        14,
-        15,
-        14,
-        13,
-        14,
-        16,
-        18,
-        14,
-        16
+        6,
+        6,
+        6,
+        6,
+        6,
+        7,
+        6,
+        7,
+        10,
+        6,
+        6,
+        9,
+        5,
+        6,
+        6
       ],
       "flags": {
         "truncated": false,
@@ -1621,7 +1681,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1630,28 +1691,28 @@
       "variant": "mission",
       "calls": 15,
       "stats": {
-        "p50": 6,
-        "p95": 7,
-        "p99": 7,
-        "min": 5,
-        "max": 7
+        "p50": 4,
+        "p95": 5,
+        "p99": 5,
+        "min": 3,
+        "max": 5
       },
       "samplesMs": [
-        7,
-        6,
+        4,
+        4,
+        4,
+        3,
+        4,
+        4,
         5,
         5,
         5,
-        6,
-        6,
-        7,
-        6,
-        6,
-        6,
-        7,
-        6,
-        6,
-        7
+        4,
+        4,
+        4,
+        3,
+        4,
+        4
       ],
       "flags": {
         "truncated": false,
@@ -1662,7 +1723,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1671,28 +1733,28 @@
       "variant": "default",
       "calls": 15,
       "stats": {
-        "p50": 48,
-        "p95": 73,
-        "p99": 73,
-        "min": 39,
-        "max": 73
+        "p50": 13,
+        "p95": 17,
+        "p99": 17,
+        "min": 11,
+        "max": 17
       },
       "samplesMs": [
-        40,
-        42,
-        39,
-        45,
-        44,
-        70,
-        63,
-        73,
-        61,
-        48,
-        48,
-        48,
-        63,
-        50,
-        50
+        13,
+        11,
+        13,
+        13,
+        14,
+        13,
+        14,
+        16,
+        16,
+        17,
+        14,
+        13,
+        12,
+        13,
+        15
       ],
       "flags": {
         "truncated": false,
@@ -1703,7 +1765,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1744,7 +1807,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1753,28 +1817,28 @@
       "variant": "list",
       "calls": 15,
       "stats": {
-        "p50": 7,
-        "p95": 8,
-        "p99": 8,
-        "min": 6,
-        "max": 8
+        "p50": 6,
+        "p95": 11,
+        "p99": 11,
+        "min": 5,
+        "max": 11
       },
       "samplesMs": [
-        7,
-        7,
-        7,
         6,
-        7,
-        7,
-        7,
-        6,
-        8,
+        5,
         6,
         6,
-        7,
-        7,
-        7,
-        7
+        5,
+        6,
+        11,
+        5,
+        6,
+        5,
+        6,
+        5,
+        6,
+        5,
+        6
       ],
       "flags": {
         "truncated": false,
@@ -1785,7 +1849,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1794,28 +1859,28 @@
       "variant": "status",
       "calls": 15,
       "stats": {
-        "p50": 6,
-        "p95": 7,
-        "p99": 7,
-        "min": 5,
-        "max": 7
+        "p50": 4,
+        "p95": 8,
+        "p99": 8,
+        "min": 4,
+        "max": 8
       },
       "samplesMs": [
-        7,
-        6,
-        6,
-        6,
-        6,
-        6,
-        6,
-        6,
-        6,
+        4,
+        4,
+        4,
+        4,
         5,
-        6,
-        6,
-        6,
-        6,
-        7
+        4,
+        5,
+        4,
+        4,
+        8,
+        4,
+        4,
+        5,
+        5,
+        4
       ],
       "flags": {
         "truncated": false,
@@ -1826,7 +1891,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1835,28 +1901,28 @@
       "variant": "tower-jobs",
       "calls": 15,
       "stats": {
-        "p50": 6,
-        "p95": 7,
-        "p99": 7,
-        "min": 5,
-        "max": 7
+        "p50": 4,
+        "p95": 5,
+        "p99": 5,
+        "min": 4,
+        "max": 5
       },
       "samplesMs": [
-        6,
+        4,
         5,
-        6,
-        6,
-        6,
-        6,
-        6,
-        7,
+        4,
+        4,
+        4,
+        4,
+        4,
         5,
-        6,
-        6,
-        6,
-        6,
-        6,
-        5
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4
       ],
       "flags": {
         "truncated": false,
@@ -1867,7 +1933,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1876,28 +1943,28 @@
       "variant": "note",
       "calls": 15,
       "stats": {
-        "p50": 22,
-        "p95": 23,
-        "p99": 23,
-        "min": 20,
-        "max": 23
+        "p50": 11,
+        "p95": 13,
+        "p99": 13,
+        "min": 9,
+        "max": 13
       },
       "samplesMs": [
-        22,
-        20,
-        21,
-        21,
-        23,
-        21,
-        22,
-        21,
-        23,
-        20,
-        23,
-        22,
-        22,
-        21,
-        23
+        11,
+        10,
+        11,
+        11,
+        10,
+        11,
+        10,
+        10,
+        12,
+        13,
+        10,
+        9,
+        13,
+        10,
+        12
       ],
       "flags": {
         "truncated": false,
@@ -1908,7 +1975,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1917,28 +1985,28 @@
       "variant": "queued-worker",
       "calls": 15,
       "stats": {
-        "p50": 34,
-        "p95": 41,
-        "p99": 41,
-        "min": 31,
-        "max": 41
+        "p50": 58,
+        "p95": 74,
+        "p99": 74,
+        "min": 16,
+        "max": 74
       },
       "samplesMs": [
-        32,
-        34,
-        37,
-        41,
-        34,
-        33,
-        32,
-        32,
-        31,
-        34,
-        32,
-        34,
-        32,
-        34,
-        37
+        17,
+        16,
+        51,
+        64,
+        61,
+        58,
+        59,
+        57,
+        57,
+        74,
+        67,
+        54,
+        62,
+        54,
+        61
       ],
       "flags": {
         "truncated": false,
@@ -1949,7 +2017,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large",
@@ -1958,191 +2027,27 @@
       "variant": "tower-read",
       "calls": 15,
       "stats": {
-        "p50": 6,
-        "p95": 9,
-        "p99": 9,
-        "min": 6,
-        "max": 9
-      },
-      "samplesMs": [
-        6,
-        6,
-        7,
-        6,
-        7,
-        6,
-        6,
-        6,
-        6,
-        6,
-        6,
-        9,
-        7,
-        7,
-        7
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "many-worktree",
-      "tool": "tower_script",
-      "view": "status",
-      "variant": "dashboard",
-      "calls": 15,
-      "stats": {
-        "p50": 21,
-        "p95": 25,
-        "p99": 25,
-        "min": 19,
-        "max": 25
-      },
-      "samplesMs": [
-        20,
-        19,
-        20,
-        21,
-        19,
-        21,
-        21,
-        20,
-        21,
-        20,
-        23,
-        22,
-        21,
-        25,
-        20
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "many-worktree",
-      "tool": "tower_script",
-      "view": "status",
-      "variant": "mission-detail",
-      "calls": 15,
-      "stats": {
-        "p50": 7,
-        "p95": 9,
-        "p99": 9,
-        "min": 6,
-        "max": 9
-      },
-      "samplesMs": [
-        7,
-        8,
-        7,
-        7,
-        7,
-        7,
-        7,
-        6,
-        7,
-        7,
-        9,
-        7,
-        6,
-        7,
-        7
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "many-worktree",
-      "tool": "tower_script",
-      "view": "roster",
-      "variant": "default",
-      "calls": 15,
-      "stats": {
-        "p50": 5,
-        "p95": 6,
-        "p99": 6,
-        "min": 5,
-        "max": 6
-      },
-      "samplesMs": [
-        6,
-        5,
-        5,
-        5,
-        6,
-        5,
-        5,
-        5,
-        5,
-        5,
-        5,
-        6,
-        5,
-        5,
-        5
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "many-worktree",
-      "tool": "tower_script",
-      "view": "diff",
-      "variant": "patch",
-      "calls": 15,
-      "stats": {
         "p50": 13,
-        "p95": 14,
-        "p99": 14,
-        "min": 11,
-        "max": 14
+        "p95": 21,
+        "p99": 21,
+        "min": 12,
+        "max": 21
       },
       "samplesMs": [
+        21,
         13,
-        12,
-        13,
-        11,
-        13,
-        12,
-        12,
-        13,
+        15,
         14,
-        13,
+        18,
+        14,
+        16,
+        14,
+        12,
         13,
         12,
         13,
-        14,
+        13,
+        13,
         13
       ],
       "flags": {
@@ -2154,77 +2059,37 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "many-worktree",
       "tool": "tower_script",
-      "view": "preflight",
-      "variant": "default",
+      "view": "status",
+      "variant": "dashboard",
       "calls": 15,
       "stats": {
-        "p50": 14,
-        "p95": 15,
-        "p99": 15,
-        "min": 13,
-        "max": 15
+        "p50": 6,
+        "p95": 10,
+        "p99": 10,
+        "min": 5,
+        "max": 10
       },
       "samplesMs": [
-        14,
-        14,
-        14,
-        13,
-        15,
-        14,
-        14,
-        14,
-        13,
-        13,
-        14,
-        13,
-        13,
-        13,
-        14
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "many-worktree",
-      "tool": "tower_script",
-      "view": "findings",
-      "variant": "mission",
-      "calls": 15,
-      "stats": {
-        "p50": 5,
-        "p95": 6,
-        "p99": 6,
-        "min": 4,
-        "max": 6
-      },
-      "samplesMs": [
-        5,
-        5,
-        5,
-        5,
-        5,
-        4,
-        4,
-        5,
-        4,
+        6,
+        6,
+        6,
         6,
         5,
-        4,
-        4,
-        4,
+        6,
+        6,
+        6,
+        5,
+        6,
+        6,
+        6,
+        10,
+        6,
         5
       ],
       "flags": {
@@ -2236,37 +2101,38 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "many-worktree",
       "tool": "tower_script",
-      "view": "doctor",
-      "variant": "default",
+      "view": "status",
+      "variant": "mission-detail",
       "calls": 15,
       "stats": {
-        "p50": 57,
-        "p95": 62,
-        "p99": 62,
-        "min": 55,
-        "max": 62
+        "p50": 5,
+        "p95": 5,
+        "p99": 5,
+        "min": 4,
+        "max": 5
       },
       "samplesMs": [
-        56,
-        57,
-        57,
-        56,
-        62,
-        59,
-        57,
-        56,
-        59,
-        58,
-        61,
-        55,
-        56,
-        56,
-        56
+        5,
+        4,
+        5,
+        5,
+        5,
+        4,
+        5,
+        4,
+        5,
+        5,
+        4,
+        5,
+        4,
+        5,
+        5
       ],
       "flags": {
         "truncated": false,
@@ -2277,7 +2143,218 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_script",
+      "view": "roster",
+      "variant": "default",
+      "calls": 15,
+      "stats": {
+        "p50": 4,
+        "p95": 7,
+        "p99": 7,
+        "min": 3,
+        "max": 7
+      },
+      "samplesMs": [
+        7,
+        3,
+        4,
+        4,
+        3,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_script",
+      "view": "diff",
+      "variant": "patch",
+      "calls": 15,
+      "stats": {
+        "p50": 4,
+        "p95": 8,
+        "p99": 8,
+        "min": 4,
+        "max": 8
+      },
+      "samplesMs": [
+        4,
+        4,
+        5,
+        4,
+        4,
+        5,
+        4,
+        4,
+        4,
+        4,
+        8,
+        4,
+        4,
+        4,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_script",
+      "view": "preflight",
+      "variant": "default",
+      "calls": 15,
+      "stats": {
+        "p50": 5,
+        "p95": 6,
+        "p99": 6,
+        "min": 5,
+        "max": 6
+      },
+      "samplesMs": [
+        5,
+        6,
+        5,
+        6,
+        5,
+        5,
+        6,
+        5,
+        6,
+        5,
+        5,
+        6,
+        5,
+        5,
+        5
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_script",
+      "view": "findings",
+      "variant": "mission",
+      "calls": 15,
+      "stats": {
+        "p50": 3,
+        "p95": 7,
+        "p99": 7,
+        "min": 3,
+        "max": 7
+      },
+      "samplesMs": [
+        3,
+        3,
+        4,
+        3,
+        3,
+        6,
+        4,
+        7,
+        3,
+        4,
+        3,
+        3,
+        4,
+        3,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_script",
+      "view": "doctor",
+      "variant": "default",
+      "calls": 15,
+      "stats": {
+        "p50": 12,
+        "p95": 16,
+        "p99": 16,
+        "min": 11,
+        "max": 16
+      },
+      "samplesMs": [
+        12,
+        12,
+        13,
+        11,
+        13,
+        16,
+        11,
+        11,
+        13,
+        12,
+        12,
+        12,
+        11,
+        12,
+        12
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "many-worktree",
@@ -2318,7 +2395,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "many-worktree",
@@ -2327,68 +2405,27 @@
       "variant": "list",
       "calls": 15,
       "stats": {
-        "p50": 5,
-        "p95": 6,
-        "p99": 6,
-        "min": 4,
-        "max": 6
-      },
-      "samplesMs": [
-        6,
-        6,
-        5,
-        5,
-        5,
-        5,
-        6,
-        4,
-        6,
-        5,
-        4,
-        5,
-        5,
-        5,
-        5
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "many-worktree",
-      "tool": "tower_script",
-      "view": null,
-      "variant": "status",
-      "calls": 15,
-      "stats": {
         "p50": 4,
-        "p95": 5,
-        "p99": 5,
+        "p95": 7,
+        "p99": 7,
         "min": 4,
-        "max": 5
+        "max": 7
       },
       "samplesMs": [
         4,
-        5,
         4,
         4,
         4,
-        5,
-        4,
-        5,
-        4,
-        5,
         4,
         4,
-        5,
-        5,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        7,
         4
       ],
       "flags": {
@@ -2400,7 +2437,50 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_script",
+      "view": null,
+      "variant": "status",
+      "calls": 15,
+      "stats": {
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 3,
+        "max": 4
+      },
+      "samplesMs": [
+        3,
+        4,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        4,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "many-worktree",
@@ -2409,28 +2489,28 @@
       "variant": "tower-jobs",
       "calls": 15,
       "stats": {
-        "p50": 4,
-        "p95": 8,
-        "p99": 8,
-        "min": 4,
-        "max": 8
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 3,
+        "max": 4
       },
       "samplesMs": [
-        8,
+        3,
+        3,
+        3,
         4,
-        5,
+        3,
         4,
+        3,
+        3,
+        3,
         4,
+        3,
         4,
-        4,
-        5,
-        4,
-        4,
-        4,
-        4,
-        5,
-        4,
-        5
+        3,
+        3,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -2441,7 +2521,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "many-worktree",
@@ -2450,28 +2531,28 @@
       "variant": "note",
       "calls": 15,
       "stats": {
-        "p50": 17,
-        "p95": 24,
-        "p99": 24,
-        "min": 16,
-        "max": 24
+        "p50": 7,
+        "p95": 9,
+        "p99": 9,
+        "min": 7,
+        "max": 9
       },
       "samplesMs": [
-        17,
-        16,
-        17,
-        16,
-        16,
-        16,
-        16,
-        17,
-        20,
-        20,
-        24,
-        23,
-        24,
-        18,
-        17
+        7,
+        8,
+        9,
+        7,
+        7,
+        8,
+        7,
+        8,
+        7,
+        8,
+        7,
+        8,
+        7,
+        8,
+        7
       ],
       "flags": {
         "truncated": false,
@@ -2482,7 +2563,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "many-worktree",
@@ -2491,28 +2573,28 @@
       "variant": "queued-worker",
       "calls": 15,
       "stats": {
-        "p50": 26,
-        "p95": 37,
-        "p99": 37,
-        "min": 24,
-        "max": 37
+        "p50": 12,
+        "p95": 52,
+        "p99": 52,
+        "min": 10,
+        "max": 52
       },
       "samplesMs": [
-        26,
-        27,
-        24,
-        25,
-        25,
-        26,
-        25,
-        26,
-        24,
-        30,
-        29,
-        26,
-        27,
-        37,
-        27
+        13,
+        11,
+        11,
+        10,
+        12,
+        11,
+        12,
+        11,
+        10,
+        41,
+        52,
+        42,
+        39,
+        39,
+        38
       ],
       "flags": {
         "truncated": false,
@@ -2523,7 +2605,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "many-worktree",
@@ -2532,26 +2615,68 @@
       "variant": "tower-read",
       "calls": 15,
       "stats": {
+        "p50": 12,
+        "p95": 18,
+        "p99": 18,
+        "min": 9,
+        "max": 18
+      },
+      "samplesMs": [
+        18,
+        12,
+        12,
+        11,
+        12,
+        16,
+        11,
+        15,
+        12,
+        13,
+        12,
+        12,
+        9,
+        12,
+        11
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_script",
+      "view": "status",
+      "variant": "dashboard",
+      "calls": 15,
+      "stats": {
         "p50": 5,
-        "p95": 6,
-        "p99": 6,
+        "p95": 8,
+        "p99": 8,
         "min": 4,
-        "max": 6
+        "max": 8
       },
       "samplesMs": [
         5,
         5,
         5,
+        4,
         5,
         4,
-        6,
-        6,
-        5,
+        8,
         5,
         6,
+        6,
         5,
-        5,
-        5,
+        6,
+        6,
         5,
         6
       ],
@@ -2564,48 +2689,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "large-diff",
-      "tool": "tower_script",
-      "view": "status",
-      "variant": "dashboard",
-      "calls": 15,
-      "stats": {
-        "p50": 11,
-        "p95": 13,
-        "p99": 13,
-        "min": 10,
-        "max": 13
       },
-      "samplesMs": [
-        12,
-        12,
-        12,
-        11,
-        11,
-        12,
-        11,
-        13,
-        11,
-        11,
-        12,
-        10,
-        11,
-        11,
-        11
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large-diff",
@@ -2614,27 +2699,27 @@
       "variant": "mission-detail",
       "calls": 15,
       "stats": {
-        "p50": 6,
+        "p50": 4,
         "p95": 7,
         "p99": 7,
-        "min": 6,
+        "min": 4,
         "max": 7
       },
       "samplesMs": [
-        6,
-        7,
-        6,
-        7,
-        6,
-        7,
-        6,
-        7,
-        6,
-        6,
-        6,
-        6,
-        7,
-        6,
+        4,
+        4,
+        4,
+        4,
+        4,
+        5,
+        4,
+        4,
+        4,
+        5,
+        4,
+        4,
+        5,
+        4,
         7
       ],
       "flags": {
@@ -2646,7 +2731,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large-diff",
@@ -2655,25 +2741,109 @@
       "variant": "default",
       "calls": 15,
       "stats": {
-        "p50": 5,
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 3,
+        "max": 4
+      },
+      "samplesMs": [
+        3,
+        4,
+        3,
+        3,
+        4,
+        3,
+        3,
+        4,
+        3,
+        4,
+        4,
+        3,
+        3,
+        4,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_script",
+      "view": "diff",
+      "variant": "patch",
+      "calls": 15,
+      "stats": {
+        "p50": 4,
         "p95": 7,
         "p99": 7,
-        "min": 4,
+        "min": 3,
         "max": 7
       },
       "samplesMs": [
         4,
         5,
         4,
+        4,
+        3,
+        4,
+        4,
+        4,
+        3,
+        4,
+        4,
+        4,
+        4,
+        4,
+        7
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_script",
+      "view": "preflight",
+      "variant": "default",
+      "calls": 15,
+      "stats": {
+        "p50": 4,
+        "p95": 5,
+        "p99": 5,
+        "min": 3,
+        "max": 5
+      },
+      "samplesMs": [
         5,
         4,
-        7,
-        5,
+        4,
+        4,
+        4,
         4,
         5,
-        5,
-        5,
-        5,
+        4,
+        4,
+        4,
+        3,
+        4,
         5,
         4,
         5
@@ -2687,37 +2857,38 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large-diff",
       "tool": "tower_script",
-      "view": "diff",
-      "variant": "patch",
+      "view": "findings",
+      "variant": "mission",
       "calls": 15,
       "stats": {
-        "p50": 8,
-        "p95": 10,
-        "p99": 10,
-        "min": 7,
-        "max": 10
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 3,
+        "max": 3
       },
       "samplesMs": [
-        8,
-        8,
-        7,
-        8,
-        8,
-        9,
-        8,
-        8,
-        9,
-        10,
-        8,
-        8,
-        8,
-        8,
-        8
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -2728,35 +2899,36 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large-diff",
       "tool": "tower_script",
-      "view": "preflight",
+      "view": "doctor",
       "variant": "default",
       "calls": 15,
       "stats": {
         "p50": 9,
-        "p95": 13,
-        "p99": 13,
-        "min": 9,
-        "max": 13
+        "p95": 12,
+        "p99": 12,
+        "min": 8,
+        "max": 12
       },
       "samplesMs": [
         9,
-        13,
+        8,
         9,
         10,
         9,
-        9,
-        9,
+        8,
+        8,
         10,
         9,
-        10,
-        10,
+        8,
         9,
-        10,
+        8,
+        12,
         9,
         9
       ],
@@ -2769,89 +2941,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "large-diff",
-      "tool": "tower_script",
-      "view": "findings",
-      "variant": "mission",
-      "calls": 15,
-      "stats": {
-        "p50": 4,
-        "p95": 4,
-        "p99": 4,
-        "min": 3,
-        "max": 4
       },
-      "samplesMs": [
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        3
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
-    },
-    {
-      "fixture": "large-diff",
-      "tool": "tower_script",
-      "view": "doctor",
-      "variant": "default",
-      "calls": 15,
-      "stats": {
-        "p50": 20,
-        "p95": 22,
-        "p99": 22,
-        "min": 20,
-        "max": 22
-      },
-      "samplesMs": [
-        20,
-        20,
-        20,
-        20,
-        20,
-        21,
-        20,
-        21,
-        21,
-        20,
-        20,
-        21,
-        20,
-        21,
-        22
-      ],
-      "flags": {
-        "truncated": false,
-        "degraded": false,
-        "budgetExceeded": false
-      },
-      "flagCounts": {
-        "truncated": 0,
-        "degraded": 0,
-        "budgetExceeded": 0
-      }
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large-diff",
@@ -2892,7 +2983,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large-diff",
@@ -2901,28 +2993,28 @@
       "variant": "list",
       "calls": 15,
       "stats": {
-        "p50": 5,
-        "p95": 5,
-        "p99": 5,
-        "min": 4,
-        "max": 5
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 3,
+        "max": 4
       },
       "samplesMs": [
-        5,
-        5,
         4,
-        5,
+        3,
         4,
+        3,
+        3,
+        3,
         4,
-        5,
-        5,
+        3,
         4,
-        5,
+        3,
+        3,
+        3,
+        3,
         4,
-        4,
-        5,
-        4,
-        5
+        3
       ],
       "flags": {
         "truncated": false,
@@ -2933,7 +3025,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large-diff",
@@ -2942,28 +3035,28 @@
       "variant": "status",
       "calls": 15,
       "stats": {
-        "p50": 4,
-        "p95": 5,
-        "p99": 5,
-        "min": 4,
-        "max": 5
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
       },
       "samplesMs": [
-        4,
-        5,
-        4,
-        5,
-        4,
-        5,
+        3,
         4,
         4,
-        5,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        2,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -2974,7 +3067,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large-diff",
@@ -2983,28 +3077,28 @@
       "variant": "tower-jobs",
       "calls": 15,
       "stats": {
-        "p50": 4,
+        "p50": 3,
         "p95": 6,
         "p99": 6,
-        "min": 4,
+        "min": 2,
         "max": 6
       },
       "samplesMs": [
         4,
-        4,
-        4,
+        2,
+        3,
+        2,
         6,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4,
-        4
+        2,
+        3,
+        2,
+        3,
+        3,
+        3,
+        2,
+        3,
+        3,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -3015,7 +3109,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large-diff",
@@ -3024,28 +3119,28 @@
       "variant": "note",
       "calls": 15,
       "stats": {
-        "p50": 15,
-        "p95": 17,
-        "p99": 17,
-        "min": 15,
-        "max": 17
+        "p50": 6,
+        "p95": 7,
+        "p99": 7,
+        "min": 5,
+        "max": 7
       },
       "samplesMs": [
-        16,
-        15,
-        16,
-        15,
-        16,
-        15,
-        16,
-        15,
-        15,
-        15,
-        15,
-        17,
-        15,
-        15,
-        15
+        7,
+        6,
+        7,
+        7,
+        6,
+        6,
+        6,
+        5,
+        5,
+        5,
+        6,
+        6,
+        6,
+        7,
+        6
       ],
       "flags": {
         "truncated": false,
@@ -3056,7 +3151,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large-diff",
@@ -3065,28 +3161,28 @@
       "variant": "queued-worker",
       "calls": 15,
       "stats": {
-        "p50": 25,
-        "p95": 26,
-        "p99": 26,
-        "min": 22,
-        "max": 26
+        "p50": 10,
+        "p95": 48,
+        "p99": 48,
+        "min": 7,
+        "max": 48
       },
       "samplesMs": [
-        23,
-        22,
-        24,
-        22,
-        24,
-        24,
-        24,
-        25,
-        25,
-        25,
-        25,
-        25,
-        25,
-        26,
-        26
+        17,
+        8,
+        8,
+        7,
+        9,
+        10,
+        11,
+        9,
+        11,
+        9,
+        11,
+        10,
+        9,
+        30,
+        48
       ],
       "flags": {
         "truncated": false,
@@ -3097,7 +3193,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "large-diff",
@@ -3106,28 +3203,28 @@
       "variant": "tower-read",
       "calls": 15,
       "stats": {
-        "p50": 5,
-        "p95": 7,
-        "p99": 7,
-        "min": 4,
-        "max": 7
+        "p50": 3,
+        "p95": 13,
+        "p99": 13,
+        "min": 3,
+        "max": 13
       },
       "samplesMs": [
-        5,
-        4,
-        4,
-        5,
-        4,
-        5,
-        4,
-        4,
-        5,
-        5,
-        7,
-        5,
-        5,
-        4,
-        4
+        9,
+        13,
+        8,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -3138,7 +3235,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3147,28 +3245,28 @@
       "variant": "dashboard",
       "calls": 15,
       "stats": {
-        "p50": 172,
-        "p95": 174,
-        "p99": 174,
-        "min": 169,
-        "max": 174
+        "p50": 122,
+        "p95": 126,
+        "p99": 126,
+        "min": 118,
+        "max": 126
       },
       "samplesMs": [
-        171,
-        170,
-        171,
-        172,
-        174,
-        170,
-        171,
-        174,
-        174,
-        172,
-        172,
-        169,
-        169,
-        174,
-        173
+        126,
+        125,
+        124,
+        123,
+        125,
+        125,
+        122,
+        120,
+        120,
+        121,
+        122,
+        123,
+        120,
+        120,
+        118
       ],
       "flags": {
         "truncated": false,
@@ -3179,7 +3277,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3188,28 +3287,28 @@
       "variant": "mission-detail",
       "calls": 15,
       "stats": {
-        "p50": 141,
-        "p95": 143,
-        "p99": 143,
-        "min": 138,
-        "max": 143
+        "p50": 99,
+        "p95": 101,
+        "p99": 101,
+        "min": 94,
+        "max": 101
       },
       "samplesMs": [
-        142,
-        142,
-        142,
-        141,
-        140,
-        138,
-        139,
-        141,
-        142,
-        140,
-        140,
-        141,
-        143,
-        138,
-        139
+        99,
+        99,
+        99,
+        97,
+        100,
+        99,
+        101,
+        99,
+        100,
+        97,
+        94,
+        101,
+        101,
+        100,
+        99
       ],
       "flags": {
         "truncated": false,
@@ -3220,7 +3319,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3229,28 +3329,28 @@
       "variant": "default",
       "calls": 15,
       "stats": {
-        "p50": 62,
-        "p95": 63,
-        "p99": 63,
-        "min": 62,
-        "max": 63
+        "p50": 44,
+        "p95": 46,
+        "p99": 46,
+        "min": 43,
+        "max": 46
       },
       "samplesMs": [
-        63,
-        62,
-        62,
-        62,
-        63,
-        62,
-        62,
-        63,
-        63,
-        63,
-        62,
-        63,
-        62,
-        63,
-        62
+        46,
+        44,
+        44,
+        44,
+        45,
+        44,
+        45,
+        44,
+        44,
+        43,
+        43,
+        45,
+        46,
+        46,
+        45
       ],
       "flags": {
         "truncated": false,
@@ -3261,7 +3361,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3270,28 +3371,28 @@
       "variant": "patch",
       "calls": 15,
       "stats": {
-        "p50": 78,
-        "p95": 80,
-        "p99": 80,
-        "min": 77,
-        "max": 80
+        "p50": 56,
+        "p95": 58,
+        "p99": 58,
+        "min": 55,
+        "max": 58
       },
       "samplesMs": [
-        77,
-        79,
-        78,
-        77,
-        79,
-        78,
-        78,
-        78,
-        78,
-        78,
-        78,
-        79,
-        77,
-        80,
-        78
+        56,
+        58,
+        56,
+        57,
+        56,
+        56,
+        56,
+        55,
+        55,
+        57,
+        55,
+        56,
+        55,
+        55,
+        55
       ],
       "flags": {
         "truncated": false,
@@ -3302,7 +3403,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3311,28 +3413,28 @@
       "variant": "default",
       "calls": 15,
       "stats": {
-        "p50": 156,
-        "p95": 158,
-        "p99": 158,
-        "min": 154,
-        "max": 158
+        "p50": 111,
+        "p95": 113,
+        "p99": 113,
+        "min": 107,
+        "max": 113
       },
       "samplesMs": [
-        157,
-        156,
-        157,
-        156,
-        156,
-        158,
-        157,
-        155,
-        155,
-        156,
-        155,
-        156,
-        155,
-        154,
-        156
+        112,
+        111,
+        111,
+        107,
+        110,
+        108,
+        113,
+        110,
+        111,
+        112,
+        109,
+        109,
+        112,
+        113,
+        111
       ],
       "flags": {
         "truncated": false,
@@ -3343,7 +3445,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3352,28 +3455,28 @@
       "variant": "mission",
       "calls": 15,
       "stats": {
-        "p50": 47,
-        "p95": 48,
-        "p99": 48,
-        "min": 45,
-        "max": 48
+        "p50": 34,
+        "p95": 35,
+        "p99": 35,
+        "min": 33,
+        "max": 35
       },
       "samplesMs": [
-        47,
-        47,
-        48,
-        47,
-        47,
-        45,
-        48,
-        48,
-        45,
-        47,
-        46,
-        47,
-        47,
-        47,
-        47
+        34,
+        33,
+        33,
+        35,
+        34,
+        35,
+        33,
+        35,
+        34,
+        33,
+        33,
+        35,
+        35,
+        35,
+        34
       ],
       "flags": {
         "truncated": false,
@@ -3384,7 +3487,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3393,28 +3497,28 @@
       "variant": "default",
       "calls": 15,
       "stats": {
-        "p50": 218,
-        "p95": 220,
-        "p99": 220,
-        "min": 215,
-        "max": 220
+        "p50": 147,
+        "p95": 153,
+        "p99": 153,
+        "min": 144,
+        "max": 153
       },
       "samplesMs": [
-        217,
-        219,
-        218,
-        219,
-        217,
-        219,
-        218,
-        217,
-        219,
-        220,
-        215,
-        217,
-        219,
-        217,
-        219
+        153,
+        147,
+        144,
+        147,
+        147,
+        147,
+        147,
+        149,
+        147,
+        146,
+        151,
+        149,
+        149,
+        148,
+        153
       ],
       "flags": {
         "truncated": false,
@@ -3425,7 +3529,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3466,7 +3571,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3475,28 +3581,28 @@
       "variant": "list",
       "calls": 15,
       "stats": {
-        "p50": 78,
-        "p95": 80,
-        "p99": 80,
-        "min": 76,
-        "max": 80
+        "p50": 56,
+        "p95": 58,
+        "p99": 58,
+        "min": 55,
+        "max": 58
       },
       "samplesMs": [
-        77,
-        79,
-        77,
-        78,
-        78,
-        78,
-        80,
-        78,
-        78,
-        79,
-        78,
-        76,
-        77,
-        78,
-        77
+        57,
+        56,
+        56,
+        56,
+        55,
+        56,
+        56,
+        56,
+        56,
+        56,
+        58,
+        56,
+        56,
+        57,
+        56
       ],
       "flags": {
         "truncated": false,
@@ -3507,7 +3613,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3516,28 +3623,28 @@
       "variant": "status",
       "calls": 15,
       "stats": {
-        "p50": 63,
-        "p95": 64,
-        "p99": 64,
-        "min": 61,
-        "max": 64
+        "p50": 44,
+        "p95": 45,
+        "p99": 45,
+        "min": 43,
+        "max": 45
       },
       "samplesMs": [
-        63,
-        63,
-        62,
-        62,
-        63,
-        63,
-        62,
-        62,
-        64,
-        61,
-        62,
-        63,
-        63,
-        63,
-        64
+        44,
+        45,
+        45,
+        43,
+        43,
+        43,
+        43,
+        43,
+        44,
+        44,
+        44,
+        44,
+        44,
+        45,
+        45
       ],
       "flags": {
         "truncated": false,
@@ -3548,7 +3655,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3557,28 +3665,28 @@
       "variant": "tower-jobs",
       "calls": 15,
       "stats": {
-        "p50": 47,
-        "p95": 48,
-        "p99": 48,
-        "min": 45,
-        "max": 48
+        "p50": 34,
+        "p95": 37,
+        "p99": 37,
+        "min": 32,
+        "max": 37
       },
       "samplesMs": [
-        47,
-        45,
-        48,
-        48,
-        46,
-        47,
-        46,
-        47,
-        47,
-        45,
-        45,
-        46,
-        47,
-        48,
-        47
+        34,
+        34,
+        35,
+        33,
+        33,
+        34,
+        33,
+        37,
+        34,
+        34,
+        33,
+        33,
+        33,
+        34,
+        32
       ],
       "flags": {
         "truncated": false,
@@ -3589,7 +3697,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3598,28 +3707,28 @@
       "variant": "note",
       "calls": 15,
       "stats": {
-        "p50": 203,
-        "p95": 216,
-        "p99": 216,
-        "min": 187,
-        "max": 216
+        "p50": 136,
+        "p95": 149,
+        "p99": 149,
+        "min": 132,
+        "max": 149
       },
       "samplesMs": [
-        207,
-        205,
-        188,
-        187,
-        189,
-        202,
-        203,
-        203,
-        205,
-        202,
-        203,
-        202,
-        205,
-        216,
-        204
+        136,
+        136,
+        144,
+        135,
+        135,
+        134,
+        140,
+        143,
+        135,
+        133,
+        144,
+        136,
+        149,
+        136,
+        132
       ],
       "flags": {
         "truncated": false,
@@ -3630,7 +3739,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3639,28 +3749,28 @@
       "variant": "queued-worker",
       "calls": 15,
       "stats": {
-        "p50": 172,
-        "p95": 195,
-        "p99": 195,
-        "min": 159,
-        "max": 195
+        "p50": 114,
+        "p95": 125,
+        "p99": 125,
+        "min": 104,
+        "max": 125
       },
       "samplesMs": [
-        170,
-        170,
-        173,
-        172,
-        171,
-        159,
-        170,
-        174,
-        169,
-        195,
-        169,
-        172,
-        172,
-        188,
-        191
+        121,
+        111,
+        109,
+        104,
+        111,
+        116,
+        114,
+        121,
+        109,
+        110,
+        120,
+        125,
+        121,
+        125,
+        110
       ],
       "flags": {
         "truncated": false,
@@ -3671,7 +3781,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     },
     {
       "fixture": "injected-slow-disk",
@@ -3680,28 +3791,28 @@
       "variant": "tower-read",
       "calls": 15,
       "stats": {
-        "p50": 47,
-        "p95": 49,
-        "p99": 49,
-        "min": 45,
-        "max": 49
+        "p50": 34,
+        "p95": 40,
+        "p99": 40,
+        "min": 32,
+        "max": 40
       },
       "samplesMs": [
-        48,
-        48,
-        47,
-        47,
-        47,
-        47,
-        49,
-        46,
-        47,
-        46,
-        48,
-        47,
-        47,
-        45,
-        49
+        36,
+        38,
+        40,
+        34,
+        34,
+        36,
+        35,
+        33,
+        33,
+        33,
+        33,
+        33,
+        34,
+        32,
+        34
       ],
       "flags": {
         "truncated": false,
@@ -3712,7 +3823,8 @@
         "truncated": 0,
         "degraded": 0,
         "budgetExceeded": 0
-      }
+      },
+      "runnerClass": "github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24"
     }
   ],
   "blocking": [],
@@ -3724,24 +3836,24 @@
     "delayMs": 10,
     "hits": 33,
     "minHitsPerProbe": 11,
-    "measuredDelayMs": 483,
+    "measuredDelayMs": 334,
     "nominalDelayMs": 330,
     "requiredMeasuredDelayMs": 55,
     "injectedSamples": [
       {
-        "durationMs": 275,
+        "durationMs": 131,
         "hits": 11,
-        "delayedMs": 160
+        "delayedMs": 111
       },
       {
-        "durationMs": 179,
+        "durationMs": 119,
         "hits": 11,
-        "delayedMs": 165
+        "delayedMs": 111
       },
       {
-        "durationMs": 173,
+        "durationMs": 121,
         "hits": 11,
-        "delayedMs": 158
+        "delayedMs": 112
       }
     ]
   },
@@ -3792,5 +3904,3979 @@
       ]
     },
     "problems": []
-  }
+  },
+  "additionalCaptures": [
+    {
+      "runnerClass": "local:local:windows-10:windows-x64:node24",
+      "provenance": {
+        "harnessVersion": 1,
+        "fixtureVersion": 1,
+        "sourceCommit": "f9a93e8ad11fdaf43e3fc1075bbb8a96f6782ecd",
+        "sourceDirty": false,
+        "runnerClass": "local:local:windows-10:windows-x64:node24",
+        "runner": {
+          "schemaVersion": 1,
+          "runnerClass": "local:local:windows-10:windows-x64:node24",
+          "provider": "local",
+          "label": "local",
+          "os": "windows",
+          "platform": "win32",
+          "arch": "x64",
+          "node": "v24.22.3",
+          "nodeMajor": "24",
+          "image": {
+            "id": "windows-10",
+            "label": "windows-10.0.26200",
+            "version": "10.0.26200",
+            "source": "node:os.release"
+          },
+          "cpu": {
+            "model": "13th Gen Intel(R) Core(TM) i7-13700KF",
+            "count": 24,
+            "totalMemoryBytes": 34132393984
+          },
+          "load": null,
+          "ci": null
+        }
+      },
+      "fixtures": [
+        {
+          "id": "small",
+          "shape": {
+            "missions": 4,
+            "tasksPerMission": 2,
+            "totalTasks": 8,
+            "activeWorktrees": 1,
+            "mergedMissions": 1,
+            "completedMissions": 1,
+            "plannedMissions": 1,
+            "rosterEntries": 2,
+            "reviewRounds": 3,
+            "reviewFindings": 2,
+            "activityLines": 10,
+            "diff": {
+              "files": 1,
+              "bytesPerFile": 96,
+              "addedBytes": 96
+            }
+          },
+          "actual": {
+            "stateBytes": 7653,
+            "activityBytes": 1317,
+            "activityLinesTotal": 16,
+            "missions": 4,
+            "tasks": 8,
+            "reviews": 3,
+            "reviewFindings": 2,
+            "rosterEntries": 2,
+            "linkedWorktrees": 1,
+            "baseCommit": "b80161c8d5836f43edce19df962f93b8fdec6c40",
+            "diffBranchTip": "7592038d6e7e58a025f30f70ad81a359df1d4288",
+            "diffAddedBytes": 96
+          }
+        },
+        {
+          "id": "medium",
+          "shape": {
+            "missions": 12,
+            "tasksPerMission": 4,
+            "totalTasks": 48,
+            "activeWorktrees": 3,
+            "mergedMissions": 4,
+            "completedMissions": 3,
+            "plannedMissions": 2,
+            "rosterEntries": 6,
+            "reviewRounds": 9,
+            "reviewFindings": 12,
+            "activityLines": 40,
+            "diff": {
+              "files": 10,
+              "bytesPerFile": 1024,
+              "addedBytes": 10240
+            }
+          },
+          "actual": {
+            "stateBytes": 23704,
+            "activityBytes": 4338,
+            "activityLinesTotal": 54,
+            "missions": 12,
+            "tasks": 48,
+            "reviews": 9,
+            "reviewFindings": 12,
+            "rosterEntries": 6,
+            "linkedWorktrees": 3,
+            "baseCommit": "b80161c8d5836f43edce19df962f93b8fdec6c40",
+            "diffBranchTip": "463c9dbe3f8ba9d9dc45cc188c7d3fe8dad50204",
+            "diffAddedBytes": 10240
+          }
+        },
+        {
+          "id": "large",
+          "shape": {
+            "missions": 60,
+            "tasksPerMission": 8,
+            "totalTasks": 480,
+            "activeWorktrees": 10,
+            "mergedMissions": 20,
+            "completedMissions": 16,
+            "plannedMissions": 14,
+            "rosterEntries": 20,
+            "reviewRounds": 42,
+            "reviewFindings": 72,
+            "activityLines": 300,
+            "diff": {
+              "files": 24,
+              "bytesPerFile": 1024,
+              "addedBytes": 24576
+            }
+          },
+          "actual": {
+            "stateBytes": 130092,
+            "activityBytes": 28355,
+            "activityLinesTotal": 362,
+            "missions": 60,
+            "tasks": 480,
+            "reviews": 42,
+            "reviewFindings": 72,
+            "rosterEntries": 20,
+            "linkedWorktrees": 10,
+            "baseCommit": "b80161c8d5836f43edce19df962f93b8fdec6c40",
+            "diffBranchTip": "f8da09c9641b799b16544199b08355a3ea96e62f",
+            "diffAddedBytes": 24576
+          }
+        },
+        {
+          "id": "many-worktree",
+          "shape": {
+            "missions": 24,
+            "tasksPerMission": 3,
+            "totalTasks": 72,
+            "activeWorktrees": 20,
+            "mergedMissions": 2,
+            "completedMissions": 2,
+            "plannedMissions": 0,
+            "rosterEntries": 24,
+            "reviewRounds": 8,
+            "reviewFindings": 12,
+            "activityLines": 120,
+            "diff": {
+              "files": 8,
+              "bytesPerFile": 512,
+              "addedBytes": 4096
+            }
+          },
+          "actual": {
+            "stateBytes": 48334,
+            "activityBytes": 11363,
+            "activityLinesTotal": 146,
+            "missions": 24,
+            "tasks": 72,
+            "reviews": 8,
+            "reviewFindings": 12,
+            "rosterEntries": 24,
+            "linkedWorktrees": 20,
+            "baseCommit": "b80161c8d5836f43edce19df962f93b8fdec6c40",
+            "diffBranchTip": "f0c6bf70c7111abda00abbf0f714bc0d58d9eed0",
+            "diffAddedBytes": 4096
+          }
+        },
+        {
+          "id": "large-diff",
+          "shape": {
+            "missions": 16,
+            "tasksPerMission": 4,
+            "totalTasks": 64,
+            "activeWorktrees": 2,
+            "mergedMissions": 4,
+            "completedMissions": 4,
+            "plannedMissions": 6,
+            "rosterEntries": 6,
+            "reviewRounds": 10,
+            "reviewFindings": 12,
+            "activityLines": 60,
+            "diff": {
+              "files": 120,
+              "bytesPerFile": 2048,
+              "addedBytes": 245760
+            }
+          },
+          "actual": {
+            "stateBytes": 28113,
+            "activityBytes": 6206,
+            "activityLinesTotal": 78,
+            "missions": 16,
+            "tasks": 64,
+            "reviews": 10,
+            "reviewFindings": 12,
+            "rosterEntries": 6,
+            "linkedWorktrees": 2,
+            "baseCommit": "b80161c8d5836f43edce19df962f93b8fdec6c40",
+            "diffBranchTip": "fbd3afb31d8288e9f5d9a4624f0b5aa9d62624f4",
+            "diffAddedBytes": 245760
+          }
+        },
+        {
+          "id": "injected-slow-disk",
+          "shape": {
+            "missions": 12,
+            "tasksPerMission": 4,
+            "totalTasks": 48,
+            "activeWorktrees": 3,
+            "mergedMissions": 4,
+            "completedMissions": 3,
+            "plannedMissions": 2,
+            "rosterEntries": 6,
+            "reviewRounds": 9,
+            "reviewFindings": 12,
+            "activityLines": 40,
+            "diff": {
+              "files": 10,
+              "bytesPerFile": 1024,
+              "addedBytes": 10240
+            },
+            "injection": {
+              "delayMs": 10,
+              "seam": "StorePort (createStorePort) injected via createDefaultDeps({ store })",
+              "wrappedMethods": [
+                "acquireCommitLock",
+                "appendJsonl",
+                "appendLockHold",
+                "appendText",
+                "clearStateCommitLock",
+                "copyFileExclusive",
+                "ensureDir",
+                "exists",
+                "inspectActivityLog",
+                "lstat",
+                "readActivityTail",
+                "readGitLock",
+                "readJson",
+                "readStateCommitLock",
+                "readStateLock",
+                "readText",
+                "readTextTail",
+                "readdir",
+                "releaseCommitLock",
+                "rename",
+                "renameWithRetry",
+                "rmdir",
+                "stat",
+                "symlink",
+                "unlink",
+                "writeJsonAtomic",
+                "writeStateLocked",
+                "writeText"
+              ]
+            }
+          },
+          "actual": {
+            "stateBytes": 23800,
+            "activityBytes": 4338,
+            "activityLinesTotal": 54,
+            "missions": 12,
+            "tasks": 48,
+            "reviews": 9,
+            "reviewFindings": 12,
+            "rosterEntries": 6,
+            "linkedWorktrees": 3,
+            "baseCommit": "b80161c8d5836f43edce19df962f93b8fdec6c40",
+            "diffBranchTip": "463c9dbe3f8ba9d9dc45cc188c7d3fe8dad50204",
+            "diffAddedBytes": 10240
+          }
+        }
+      ],
+      "rows": [
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "dashboard",
+          "calls": 15,
+          "stats": {
+            "p50": 8,
+            "p95": 9,
+            "p99": 9,
+            "min": 7,
+            "max": 9
+          },
+          "samplesMs": [
+            8,
+            8,
+            8,
+            8,
+            8,
+            9,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            9,
+            7
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.915,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "mission-detail",
+          "calls": 15,
+          "stats": {
+            "p50": 7,
+            "p95": 8,
+            "p99": 8,
+            "min": 6,
+            "max": 8
+          },
+          "samplesMs": [
+            7,
+            7,
+            7,
+            6,
+            7,
+            7,
+            8,
+            7,
+            7,
+            6,
+            7,
+            8,
+            7,
+            7,
+            6
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.474,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": "roster",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 6,
+            "p99": 6,
+            "min": 4,
+            "max": 6
+          },
+          "samplesMs": [
+            5,
+            5,
+            5,
+            6,
+            5,
+            4,
+            6,
+            5,
+            4,
+            6,
+            4,
+            5,
+            5,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.623,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": "diff",
+          "variant": "patch",
+          "calls": 15,
+          "stats": {
+            "p50": 8,
+            "p95": 9,
+            "p99": 9,
+            "min": 8,
+            "max": 9
+          },
+          "samplesMs": [
+            8,
+            9,
+            8,
+            8,
+            9,
+            8,
+            8,
+            8,
+            8,
+            8,
+            8,
+            9,
+            8,
+            8,
+            8
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 16.854,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": "preflight",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 9,
+            "p95": 10,
+            "p99": 10,
+            "min": 9,
+            "max": 10
+          },
+          "samplesMs": [
+            10,
+            10,
+            9,
+            9,
+            10,
+            9,
+            9,
+            10,
+            9,
+            10,
+            9,
+            9,
+            9,
+            10,
+            9
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 16.014,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": "findings",
+          "variant": "mission",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 5,
+            "p99": 5,
+            "min": 4,
+            "max": 5
+          },
+          "samplesMs": [
+            5,
+            5,
+            4,
+            4,
+            5,
+            5,
+            4,
+            5,
+            4,
+            5,
+            4,
+            4,
+            4,
+            5,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.99,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": "doctor",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 17,
+            "p95": 23,
+            "p99": 23,
+            "min": 16,
+            "max": 23
+          },
+          "samplesMs": [
+            18,
+            18,
+            17,
+            17,
+            16,
+            23,
+            18,
+            17,
+            17,
+            17,
+            18,
+            16,
+            16,
+            17,
+            16
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 20.001,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": "cleanup",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 270,
+            "p95": 276,
+            "p99": 276,
+            "min": 260,
+            "max": 276
+          },
+          "samplesMs": [
+            264,
+            270,
+            272,
+            276,
+            261,
+            260,
+            265,
+            272,
+            265,
+            261,
+            262,
+            275,
+            270,
+            276,
+            273
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 20.169,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "list",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 6,
+            "p99": 6,
+            "min": 4,
+            "max": 6
+          },
+          "samplesMs": [
+            5,
+            6,
+            4,
+            5,
+            4,
+            5,
+            4,
+            5,
+            5,
+            5,
+            4,
+            5,
+            5,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.751,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "status",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 7,
+            "p99": 7,
+            "min": 4,
+            "max": 7
+          },
+          "samplesMs": [
+            5,
+            4,
+            5,
+            4,
+            5,
+            5,
+            4,
+            5,
+            6,
+            7,
+            5,
+            5,
+            5,
+            4,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.865,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-jobs",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 7,
+            "p99": 7,
+            "min": 4,
+            "max": 7
+          },
+          "samplesMs": [
+            5,
+            6,
+            6,
+            7,
+            4,
+            5,
+            4,
+            5,
+            4,
+            5,
+            4,
+            5,
+            4,
+            4,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.661,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "note",
+          "calls": 15,
+          "stats": {
+            "p50": 17,
+            "p95": 22,
+            "p99": 22,
+            "min": 16,
+            "max": 22
+          },
+          "samplesMs": [
+            18,
+            17,
+            19,
+            18,
+            17,
+            16,
+            16,
+            17,
+            16,
+            16,
+            16,
+            21,
+            17,
+            16,
+            22
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.858,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "queued-worker",
+          "calls": 15,
+          "stats": {
+            "p50": 32,
+            "p95": 210,
+            "p99": 210,
+            "min": 26,
+            "max": 210
+          },
+          "samplesMs": [
+            31,
+            46,
+            35,
+            41,
+            210,
+            33,
+            30,
+            32,
+            26,
+            35,
+            30,
+            31,
+            27,
+            32,
+            26
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 20.068,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "small",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-read",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 8,
+            "p99": 8,
+            "min": 4,
+            "max": 8
+          },
+          "samplesMs": [
+            5,
+            5,
+            4,
+            5,
+            5,
+            5,
+            8,
+            5,
+            6,
+            5,
+            4,
+            5,
+            4,
+            6,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.818,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "dashboard",
+          "calls": 15,
+          "stats": {
+            "p50": 10,
+            "p95": 18,
+            "p99": 18,
+            "min": 9,
+            "max": 18
+          },
+          "samplesMs": [
+            14,
+            10,
+            10,
+            9,
+            10,
+            9,
+            11,
+            11,
+            10,
+            9,
+            11,
+            18,
+            10,
+            9,
+            10
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.505,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "mission-detail",
+          "calls": 15,
+          "stats": {
+            "p50": 7,
+            "p95": 8,
+            "p99": 8,
+            "min": 6,
+            "max": 8
+          },
+          "samplesMs": [
+            7,
+            6,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            8,
+            7,
+            7
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.087,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": "roster",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 6,
+            "p99": 6,
+            "min": 5,
+            "max": 6
+          },
+          "samplesMs": [
+            6,
+            5,
+            5,
+            6,
+            5,
+            5,
+            6,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.651,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": "diff",
+          "variant": "patch",
+          "calls": 15,
+          "stats": {
+            "p50": 9,
+            "p95": 9,
+            "p99": 9,
+            "min": 8,
+            "max": 9
+          },
+          "samplesMs": [
+            8,
+            9,
+            9,
+            9,
+            8,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            9
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 20.331,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": "preflight",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 10,
+            "p95": 13,
+            "p99": 13,
+            "min": 9,
+            "max": 13
+          },
+          "samplesMs": [
+            11,
+            10,
+            10,
+            13,
+            11,
+            10,
+            10,
+            10,
+            11,
+            10,
+            11,
+            9,
+            10,
+            10,
+            10
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.798,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": "findings",
+          "variant": "mission",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 5,
+            "p99": 5,
+            "min": 4,
+            "max": 5
+          },
+          "samplesMs": [
+            5,
+            4,
+            4,
+            5,
+            4,
+            4,
+            5,
+            5,
+            4,
+            5,
+            5,
+            4,
+            5,
+            4,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.097,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": "doctor",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 22,
+            "p95": 29,
+            "p99": 29,
+            "min": 21,
+            "max": 29
+          },
+          "samplesMs": [
+            29,
+            23,
+            21,
+            21,
+            21,
+            21,
+            22,
+            22,
+            21,
+            22,
+            23,
+            23,
+            22,
+            22,
+            23
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.978,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": "cleanup",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 818,
+            "p95": 898,
+            "p99": 898,
+            "min": 785,
+            "max": 898
+          },
+          "samplesMs": [
+            791,
+            785,
+            790,
+            839,
+            857,
+            874,
+            878,
+            898,
+            818,
+            824,
+            791,
+            799,
+            803,
+            786,
+            838
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.972,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "list",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 7,
+            "p99": 7,
+            "min": 5,
+            "max": 7
+          },
+          "samplesMs": [
+            5,
+            6,
+            5,
+            6,
+            7,
+            5,
+            6,
+            5,
+            5,
+            6,
+            5,
+            5,
+            5,
+            6,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.356,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "status",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 7,
+            "p99": 7,
+            "min": 4,
+            "max": 7
+          },
+          "samplesMs": [
+            5,
+            4,
+            5,
+            4,
+            7,
+            5,
+            4,
+            5,
+            5,
+            5,
+            4,
+            6,
+            4,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.526,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-jobs",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 5,
+            "p99": 5,
+            "min": 4,
+            "max": 5
+          },
+          "samplesMs": [
+            5,
+            4,
+            4,
+            4,
+            5,
+            5,
+            4,
+            4,
+            5,
+            4,
+            5,
+            5,
+            4,
+            5,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.864,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "note",
+          "calls": 15,
+          "stats": {
+            "p50": 19,
+            "p95": 25,
+            "p99": 25,
+            "min": 17,
+            "max": 25
+          },
+          "samplesMs": [
+            17,
+            20,
+            20,
+            18,
+            19,
+            19,
+            18,
+            18,
+            17,
+            18,
+            25,
+            19,
+            22,
+            18,
+            19
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.687,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "queued-worker",
+          "calls": 15,
+          "stats": {
+            "p50": 30,
+            "p95": 34,
+            "p99": 34,
+            "min": 25,
+            "max": 34
+          },
+          "samplesMs": [
+            30,
+            31,
+            27,
+            30,
+            26,
+            34,
+            27,
+            30,
+            28,
+            30,
+            31,
+            26,
+            28,
+            25,
+            30
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 16.364,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "medium",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-read",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 11,
+            "p99": 11,
+            "min": 4,
+            "max": 11
+          },
+          "samplesMs": [
+            5,
+            5,
+            9,
+            4,
+            5,
+            5,
+            4,
+            5,
+            4,
+            5,
+            5,
+            5,
+            4,
+            11,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.332,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "dashboard",
+          "calls": 15,
+          "stats": {
+            "p50": 16,
+            "p95": 17,
+            "p99": 17,
+            "min": 15,
+            "max": 17
+          },
+          "samplesMs": [
+            17,
+            16,
+            15,
+            16,
+            16,
+            17,
+            16,
+            17,
+            16,
+            17,
+            16,
+            16,
+            16,
+            15,
+            16
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.761,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "mission-detail",
+          "calls": 15,
+          "stats": {
+            "p50": 9,
+            "p95": 13,
+            "p99": 13,
+            "min": 9,
+            "max": 13
+          },
+          "samplesMs": [
+            13,
+            9,
+            9,
+            10,
+            9,
+            9,
+            9,
+            10,
+            9,
+            10,
+            9,
+            9,
+            10,
+            9,
+            10
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 14.684,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "roster",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 7,
+            "p95": 11,
+            "p99": 11,
+            "min": 6,
+            "max": 11
+          },
+          "samplesMs": [
+            7,
+            7,
+            8,
+            7,
+            6,
+            7,
+            11,
+            7,
+            7,
+            6,
+            9,
+            9,
+            7,
+            8,
+            7
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.925,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "diff",
+          "variant": "patch",
+          "calls": 15,
+          "stats": {
+            "p50": 12,
+            "p95": 13,
+            "p99": 13,
+            "min": 10,
+            "max": 13
+          },
+          "samplesMs": [
+            12,
+            11,
+            12,
+            11,
+            12,
+            12,
+            11,
+            13,
+            12,
+            13,
+            11,
+            12,
+            12,
+            10,
+            12
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.968,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "preflight",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 13,
+            "p95": 16,
+            "p99": 16,
+            "min": 11,
+            "max": 16
+          },
+          "samplesMs": [
+            15,
+            15,
+            16,
+            13,
+            12,
+            11,
+            13,
+            11,
+            14,
+            14,
+            13,
+            12,
+            13,
+            13,
+            13
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.725,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "findings",
+          "variant": "mission",
+          "calls": 15,
+          "stats": {
+            "p50": 6,
+            "p95": 8,
+            "p99": 8,
+            "min": 5,
+            "max": 8
+          },
+          "samplesMs": [
+            7,
+            5,
+            5,
+            6,
+            6,
+            6,
+            5,
+            5,
+            6,
+            8,
+            6,
+            5,
+            6,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.284,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "doctor",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 42,
+            "p95": 44,
+            "p99": 44,
+            "min": 38,
+            "max": 44
+          },
+          "samplesMs": [
+            43,
+            43,
+            43,
+            40,
+            42,
+            41,
+            43,
+            38,
+            44,
+            43,
+            39,
+            43,
+            41,
+            41,
+            42
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.469,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": "cleanup",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 2468,
+            "p95": 2581,
+            "p99": 2581,
+            "min": 2436,
+            "max": 2581
+          },
+          "samplesMs": [
+            2581,
+            2437,
+            2459,
+            2460,
+            2436,
+            2444,
+            2466,
+            2490,
+            2478,
+            2470,
+            2497,
+            2515,
+            2452,
+            2468,
+            2504
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.439,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "list",
+          "calls": 15,
+          "stats": {
+            "p50": 6,
+            "p95": 9,
+            "p99": 9,
+            "min": 6,
+            "max": 9
+          },
+          "samplesMs": [
+            7,
+            6,
+            6,
+            6,
+            6,
+            7,
+            9,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6,
+            7
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.19,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "status",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 7,
+            "p99": 7,
+            "min": 4,
+            "max": 7
+          },
+          "samplesMs": [
+            6,
+            5,
+            4,
+            5,
+            5,
+            5,
+            6,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            7,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 16.753,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-jobs",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 7,
+            "p99": 7,
+            "min": 4,
+            "max": 7
+          },
+          "samplesMs": [
+            6,
+            4,
+            5,
+            5,
+            4,
+            4,
+            5,
+            4,
+            5,
+            5,
+            7,
+            5,
+            4,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.822,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "note",
+          "calls": 15,
+          "stats": {
+            "p50": 20,
+            "p95": 25,
+            "p99": 25,
+            "min": 17,
+            "max": 25
+          },
+          "samplesMs": [
+            20,
+            23,
+            23,
+            19,
+            18,
+            17,
+            18,
+            20,
+            18,
+            25,
+            19,
+            17,
+            22,
+            20,
+            21
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 20.135,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "queued-worker",
+          "calls": 15,
+          "stats": {
+            "p50": 32,
+            "p95": 39,
+            "p99": 39,
+            "min": 28,
+            "max": 39
+          },
+          "samplesMs": [
+            32,
+            37,
+            30,
+            32,
+            28,
+            39,
+            31,
+            30,
+            33,
+            37,
+            32,
+            29,
+            32,
+            38,
+            29
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 14.961,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-read",
+          "calls": 15,
+          "stats": {
+            "p50": 6,
+            "p95": 10,
+            "p99": 10,
+            "min": 5,
+            "max": 10
+          },
+          "samplesMs": [
+            7,
+            5,
+            6,
+            10,
+            6,
+            10,
+            6,
+            6,
+            6,
+            6,
+            7,
+            6,
+            6,
+            10,
+            6
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.4,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "dashboard",
+          "calls": 15,
+          "stats": {
+            "p50": 18,
+            "p95": 22,
+            "p99": 22,
+            "min": 16,
+            "max": 22
+          },
+          "samplesMs": [
+            17,
+            17,
+            19,
+            18,
+            22,
+            21,
+            20,
+            17,
+            18,
+            18,
+            18,
+            16,
+            17,
+            19,
+            18
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 20.158,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "mission-detail",
+          "calls": 15,
+          "stats": {
+            "p50": 7,
+            "p95": 9,
+            "p99": 9,
+            "min": 6,
+            "max": 9
+          },
+          "samplesMs": [
+            8,
+            6,
+            7,
+            7,
+            7,
+            7,
+            6,
+            7,
+            7,
+            6,
+            7,
+            6,
+            7,
+            7,
+            9
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.425,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "roster",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 8,
+            "p99": 8,
+            "min": 5,
+            "max": 8
+          },
+          "samplesMs": [
+            7,
+            5,
+            5,
+            5,
+            6,
+            5,
+            5,
+            6,
+            5,
+            5,
+            5,
+            5,
+            5,
+            8,
+            7
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.211,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "diff",
+          "variant": "patch",
+          "calls": 15,
+          "stats": {
+            "p50": 13,
+            "p95": 16,
+            "p99": 16,
+            "min": 11,
+            "max": 16
+          },
+          "samplesMs": [
+            14,
+            12,
+            15,
+            11,
+            11,
+            11,
+            13,
+            12,
+            13,
+            12,
+            13,
+            12,
+            13,
+            16,
+            13
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.492,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "preflight",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 14,
+            "p95": 15,
+            "p99": 15,
+            "min": 12,
+            "max": 15
+          },
+          "samplesMs": [
+            13,
+            14,
+            13,
+            14,
+            14,
+            14,
+            15,
+            14,
+            13,
+            15,
+            14,
+            14,
+            14,
+            12,
+            14
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 20.764,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "findings",
+          "variant": "mission",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 6,
+            "p99": 6,
+            "min": 4,
+            "max": 6
+          },
+          "samplesMs": [
+            5,
+            4,
+            5,
+            5,
+            5,
+            4,
+            5,
+            4,
+            5,
+            4,
+            5,
+            6,
+            4,
+            4,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 20.293,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "doctor",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 54,
+            "p95": 59,
+            "p99": 59,
+            "min": 52,
+            "max": 59
+          },
+          "samplesMs": [
+            58,
+            55,
+            54,
+            54,
+            55,
+            52,
+            53,
+            54,
+            55,
+            53,
+            57,
+            59,
+            56,
+            53,
+            53
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 16.614,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": "cleanup",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 5108,
+            "p95": 5297,
+            "p99": 5297,
+            "min": 5017,
+            "max": 5297
+          },
+          "samplesMs": [
+            5050,
+            5019,
+            5211,
+            5143,
+            5121,
+            5236,
+            5297,
+            5239,
+            5071,
+            5017,
+            5027,
+            5070,
+            5108,
+            5218,
+            5085
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.609,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "list",
+          "calls": 15,
+          "stats": {
+            "p50": 6,
+            "p95": 7,
+            "p99": 7,
+            "min": 5,
+            "max": 7
+          },
+          "samplesMs": [
+            6,
+            5,
+            5,
+            6,
+            5,
+            5,
+            5,
+            6,
+            5,
+            6,
+            5,
+            6,
+            6,
+            6,
+            7
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.298,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "status",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 9,
+            "p99": 9,
+            "min": 4,
+            "max": 9
+          },
+          "samplesMs": [
+            6,
+            5,
+            5,
+            5,
+            4,
+            5,
+            5,
+            5,
+            4,
+            5,
+            5,
+            9,
+            7,
+            8,
+            9
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.221,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-jobs",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 5,
+            "p99": 5,
+            "min": 4,
+            "max": 5
+          },
+          "samplesMs": [
+            5,
+            5,
+            4,
+            5,
+            4,
+            5,
+            4,
+            5,
+            4,
+            5,
+            4,
+            5,
+            5,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 20.258,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "note",
+          "calls": 15,
+          "stats": {
+            "p50": 17,
+            "p95": 35,
+            "p99": 35,
+            "min": 16,
+            "max": 35
+          },
+          "samplesMs": [
+            18,
+            16,
+            17,
+            17,
+            16,
+            18,
+            17,
+            18,
+            18,
+            16,
+            16,
+            35,
+            17,
+            22,
+            18
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.244,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "queued-worker",
+          "calls": 15,
+          "stats": {
+            "p50": 31,
+            "p95": 34,
+            "p99": 34,
+            "min": 25,
+            "max": 34
+          },
+          "samplesMs": [
+            32,
+            31,
+            27,
+            34,
+            28,
+            31,
+            32,
+            34,
+            31,
+            27,
+            33,
+            25,
+            31,
+            27,
+            31
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 16.663,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "many-worktree",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-read",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 9,
+            "p99": 9,
+            "min": 4,
+            "max": 9
+          },
+          "samplesMs": [
+            9,
+            5,
+            5,
+            6,
+            7,
+            5,
+            5,
+            4,
+            5,
+            5,
+            8,
+            5,
+            5,
+            6,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.516,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "dashboard",
+          "calls": 15,
+          "stats": {
+            "p50": 10,
+            "p95": 11,
+            "p99": 11,
+            "min": 9,
+            "max": 11
+          },
+          "samplesMs": [
+            10,
+            10,
+            10,
+            10,
+            11,
+            10,
+            11,
+            11,
+            11,
+            11,
+            11,
+            9,
+            10,
+            10,
+            10
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 16.148,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "mission-detail",
+          "calls": 15,
+          "stats": {
+            "p50": 7,
+            "p95": 8,
+            "p99": 8,
+            "min": 6,
+            "max": 8
+          },
+          "samplesMs": [
+            7,
+            7,
+            7,
+            6,
+            7,
+            7,
+            6,
+            7,
+            6,
+            7,
+            8,
+            6,
+            7,
+            6,
+            7
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.774,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "roster",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 7,
+            "p99": 7,
+            "min": 4,
+            "max": 7
+          },
+          "samplesMs": [
+            5,
+            5,
+            5,
+            5,
+            7,
+            5,
+            7,
+            5,
+            5,
+            6,
+            5,
+            5,
+            5,
+            5,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.511,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "diff",
+          "variant": "patch",
+          "calls": 15,
+          "stats": {
+            "p50": 9,
+            "p95": 17,
+            "p99": 17,
+            "min": 8,
+            "max": 17
+          },
+          "samplesMs": [
+            9,
+            9,
+            9,
+            8,
+            9,
+            8,
+            9,
+            9,
+            9,
+            17,
+            9,
+            8,
+            9,
+            9,
+            8
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.186,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "preflight",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 10,
+            "p95": 11,
+            "p99": 11,
+            "min": 9,
+            "max": 11
+          },
+          "samplesMs": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            11,
+            10,
+            10,
+            9,
+            10,
+            9,
+            9,
+            9,
+            10,
+            9
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 14.765,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "findings",
+          "variant": "mission",
+          "calls": 15,
+          "stats": {
+            "p50": 4,
+            "p95": 6,
+            "p99": 6,
+            "min": 4,
+            "max": 6
+          },
+          "samplesMs": [
+            4,
+            4,
+            5,
+            4,
+            4,
+            5,
+            4,
+            5,
+            4,
+            5,
+            6,
+            5,
+            4,
+            5,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.55,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "doctor",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 20,
+            "p95": 21,
+            "p99": 21,
+            "min": 19,
+            "max": 21
+          },
+          "samplesMs": [
+            19,
+            20,
+            20,
+            19,
+            21,
+            20,
+            21,
+            20,
+            20,
+            20,
+            19,
+            20,
+            21,
+            20,
+            19
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.606,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": "cleanup",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 546,
+            "p95": 573,
+            "p99": 573,
+            "min": 536,
+            "max": 573
+          },
+          "samplesMs": [
+            540,
+            562,
+            558,
+            553,
+            560,
+            564,
+            573,
+            546,
+            538,
+            536,
+            563,
+            538,
+            543,
+            539,
+            543
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.108,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "list",
+          "calls": 15,
+          "stats": {
+            "p50": 6,
+            "p95": 9,
+            "p99": 9,
+            "min": 5,
+            "max": 9
+          },
+          "samplesMs": [
+            6,
+            5,
+            6,
+            5,
+            5,
+            7,
+            7,
+            6,
+            7,
+            7,
+            7,
+            9,
+            6,
+            7,
+            6
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.619,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "status",
+          "calls": 15,
+          "stats": {
+            "p50": 5,
+            "p95": 6,
+            "p99": 6,
+            "min": 5,
+            "max": 6
+          },
+          "samplesMs": [
+            6,
+            5,
+            6,
+            5,
+            6,
+            5,
+            5,
+            5,
+            6,
+            6,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.885,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-jobs",
+          "calls": 15,
+          "stats": {
+            "p50": 6,
+            "p95": 10,
+            "p99": 10,
+            "min": 5,
+            "max": 10
+          },
+          "samplesMs": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            6,
+            6,
+            7,
+            8,
+            9,
+            10,
+            10,
+            7,
+            5,
+            5
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 18.407,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "note",
+          "calls": 15,
+          "stats": {
+            "p50": 17,
+            "p95": 26,
+            "p99": 26,
+            "min": 16,
+            "max": 26
+          },
+          "samplesMs": [
+            17,
+            17,
+            17,
+            16,
+            20,
+            16,
+            16,
+            17,
+            17,
+            17,
+            17,
+            26,
+            17,
+            18,
+            21
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.554,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "queued-worker",
+          "calls": 15,
+          "stats": {
+            "p50": 32,
+            "p95": 48,
+            "p99": 48,
+            "min": 25,
+            "max": 48
+          },
+          "samplesMs": [
+            28,
+            25,
+            29,
+            26,
+            46,
+            44,
+            41,
+            44,
+            48,
+            39,
+            40,
+            25,
+            31,
+            27,
+            32
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.391,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "large-diff",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-read",
+          "calls": 15,
+          "stats": {
+            "p50": 6,
+            "p95": 11,
+            "p99": 11,
+            "min": 4,
+            "max": 11
+          },
+          "samplesMs": [
+            7,
+            11,
+            6,
+            6,
+            7,
+            6,
+            8,
+            7,
+            5,
+            6,
+            10,
+            5,
+            7,
+            5,
+            4
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.274,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "dashboard",
+          "calls": 15,
+          "stats": {
+            "p50": 175,
+            "p95": 185,
+            "p99": 185,
+            "min": 171,
+            "max": 185
+          },
+          "samplesMs": [
+            179,
+            174,
+            176,
+            174,
+            174,
+            174,
+            172,
+            180,
+            185,
+            171,
+            175,
+            175,
+            175,
+            174,
+            176
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 14.199,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": "status",
+          "variant": "mission-detail",
+          "calls": 15,
+          "stats": {
+            "p50": 143,
+            "p95": 158,
+            "p99": 158,
+            "min": 140,
+            "max": 158
+          },
+          "samplesMs": [
+            145,
+            143,
+            141,
+            140,
+            143,
+            141,
+            143,
+            144,
+            158,
+            143,
+            142,
+            144,
+            140,
+            143,
+            143
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.725,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": "roster",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 64,
+            "p95": 78,
+            "p99": 78,
+            "min": 61,
+            "max": 78
+          },
+          "samplesMs": [
+            64,
+            65,
+            61,
+            64,
+            63,
+            63,
+            64,
+            63,
+            63,
+            78,
+            64,
+            64,
+            64,
+            63,
+            63
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.334,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": "diff",
+          "variant": "patch",
+          "calls": 15,
+          "stats": {
+            "p50": 80,
+            "p95": 94,
+            "p99": 94,
+            "min": 78,
+            "max": 94
+          },
+          "samplesMs": [
+            81,
+            78,
+            91,
+            80,
+            81,
+            78,
+            79,
+            94,
+            79,
+            79,
+            79,
+            80,
+            80,
+            81,
+            80
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 14.46,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": "preflight",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 159,
+            "p95": 193,
+            "p99": 193,
+            "min": 157,
+            "max": 193
+          },
+          "samplesMs": [
+            158,
+            158,
+            158,
+            159,
+            159,
+            159,
+            193,
+            186,
+            157,
+            159,
+            159,
+            159,
+            158,
+            158,
+            159
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.198,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": "findings",
+          "variant": "mission",
+          "calls": 15,
+          "stats": {
+            "p50": 47,
+            "p95": 48,
+            "p99": 48,
+            "min": 45,
+            "max": 48
+          },
+          "samplesMs": [
+            47,
+            45,
+            47,
+            48,
+            47,
+            47,
+            48,
+            47,
+            47,
+            48,
+            47,
+            47,
+            48,
+            48,
+            48
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.671,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": "doctor",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 221,
+            "p95": 224,
+            "p99": 224,
+            "min": 217,
+            "max": 224
+          },
+          "samplesMs": [
+            221,
+            224,
+            220,
+            217,
+            219,
+            220,
+            223,
+            220,
+            222,
+            221,
+            223,
+            222,
+            223,
+            221,
+            219
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.421,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": "cleanup",
+          "variant": "default",
+          "calls": 15,
+          "stats": {
+            "p50": 965,
+            "p95": 986,
+            "p99": 986,
+            "min": 932,
+            "max": 986
+          },
+          "samplesMs": [
+            984,
+            983,
+            969,
+            962,
+            970,
+            965,
+            953,
+            986,
+            950,
+            982,
+            952,
+            965,
+            949,
+            932,
+            949
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.76,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "list",
+          "calls": 15,
+          "stats": {
+            "p50": 79,
+            "p95": 93,
+            "p99": 93,
+            "min": 77,
+            "max": 93
+          },
+          "samplesMs": [
+            80,
+            80,
+            80,
+            79,
+            79,
+            78,
+            80,
+            93,
+            77,
+            78,
+            79,
+            79,
+            78,
+            79,
+            80
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.714,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "status",
+          "calls": 15,
+          "stats": {
+            "p50": 63,
+            "p95": 64,
+            "p99": 64,
+            "min": 62,
+            "max": 64
+          },
+          "samplesMs": [
+            63,
+            63,
+            63,
+            63,
+            63,
+            63,
+            64,
+            64,
+            64,
+            63,
+            62,
+            64,
+            64,
+            63,
+            64
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.811,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-jobs",
+          "calls": 15,
+          "stats": {
+            "p50": 47,
+            "p95": 49,
+            "p99": 49,
+            "min": 46,
+            "max": 49
+          },
+          "samplesMs": [
+            49,
+            48,
+            47,
+            47,
+            48,
+            47,
+            48,
+            47,
+            48,
+            49,
+            46,
+            47,
+            46,
+            47,
+            48
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.755,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "note",
+          "calls": 15,
+          "stats": {
+            "p50": 207,
+            "p95": 223,
+            "p99": 223,
+            "min": 188,
+            "max": 223
+          },
+          "samplesMs": [
+            206,
+            220,
+            190,
+            207,
+            210,
+            204,
+            207,
+            206,
+            188,
+            210,
+            220,
+            223,
+            207,
+            220,
+            204
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 17.241,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "queued-worker",
+          "calls": 15,
+          "stats": {
+            "p50": 174,
+            "p95": 248,
+            "p99": 248,
+            "min": 156,
+            "max": 248
+          },
+          "samplesMs": [
+            248,
+            221,
+            179,
+            156,
+            188,
+            173,
+            175,
+            167,
+            162,
+            174,
+            192,
+            174,
+            156,
+            177,
+            170
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 19.051,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        },
+        {
+          "fixture": "injected-slow-disk",
+          "tool": "tower_script",
+          "view": null,
+          "variant": "tower-read",
+          "calls": 15,
+          "stats": {
+            "p50": 48,
+            "p95": 63,
+            "p99": 63,
+            "min": 45,
+            "max": 63
+          },
+          "samplesMs": [
+            45,
+            47,
+            50,
+            48,
+            63,
+            48,
+            48,
+            48,
+            48,
+            51,
+            51,
+            53,
+            49,
+            46,
+            46
+          ],
+          "flags": {
+            "truncated": false,
+            "degraded": false,
+            "budgetExceeded": false
+          },
+          "flagCounts": {
+            "truncated": 0,
+            "degraded": 0,
+            "budgetExceeded": 0
+          },
+          "referenceMs": 15.648,
+          "runnerClass": "local:local:windows-10:windows-x64:node24"
+        }
+      ],
+      "blocking": [],
+      "slowDisk": {
+        "fixture": "injected-slow-disk",
+        "seam": "StorePort (createStorePort) injected via createDefaultDeps({ store })",
+        "ok": true,
+        "reason": null,
+        "delayMs": 10,
+        "hits": 33,
+        "minHitsPerProbe": 11,
+        "measuredDelayMs": 500,
+        "nominalDelayMs": 330,
+        "requiredMeasuredDelayMs": 55,
+        "injectedSamples": [
+          {
+            "durationMs": 246,
+            "hits": 11,
+            "delayedMs": 170
+          },
+          {
+            "durationMs": 188,
+            "hits": 11,
+            "delayedMs": 171
+          },
+          {
+            "durationMs": 175,
+            "hits": 11,
+            "delayedMs": 159
+          }
+        ]
+      },
+      "coverage": {
+        "registeredTools": [
+          "tower_mode",
+          "tower_reload",
+          "tower_script"
+        ],
+        "measuredTools": [
+          "tower_script"
+        ],
+        "blockingTools": [],
+        "na": [
+          {
+            "tool": "tower_mode",
+            "reason": "public Host-entry session mode affordance registered directly by index.js; its read/write is session ownership plumbing, outside the tower_script handler matrix"
+          },
+          {
+            "tool": "tower_reload",
+            "reason": "optional dev-only HMR plugin reload through the Host hmr bridge; unavailable without HMR and not a Tower data path"
+          }
+        ],
+        "inspectViews": {
+          "registered": [
+            "cleanup",
+            "diff",
+            "doctor",
+            "findings",
+            "preflight",
+            "roster",
+            "status"
+          ],
+          "measured": [
+            "cleanup",
+            "diff",
+            "doctor",
+            "findings",
+            "preflight",
+            "roster",
+            "status"
+          ],
+          "na": [
+            {
+              "view": "plan",
+              "reason": "not a registered tower_inspect view at this commit; INSPECT_VIEWS in domain/vocabulary.js registers only status, roster, diff, preflight, findings, doctor and cleanup"
+            }
+          ]
+        },
+        "problems": []
+      }
+    }
+  ]
 }

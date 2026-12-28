@@ -34,25 +34,42 @@ test('perf defaults are materialized by resolveTowerConfig and are a fixed point
   assert.deepEqual(resolveTowerConfig({ perf: {} }).perf, DEFAULT_PERF)
   assert.equal(resolved.perf.syncP99TargetMs, 1000, 'sync SLO target default is 1000 ms')
   assert.equal(resolved.perf.asyncAcceptanceP99TargetMs, 200, 'async acceptance SLO target default is 200 ms')
-  // Current committed baseline: #406/R446 facade recapture at 15a23d2 on this
-  // Windows host, --reps 15 --warmup 2, 14 tower_script rows x 6 fixtures = 84,
-  // worst p99 276 ms (many-worktree cleanup; six cleanup rows are Linux CI
-  // observations). The 30,000 ms coarse ceiling is about 108x that worst row. The earlier M323 78-row c3ef7d5 recapture
-  // (worst 389 ms) is history only.
+  // #417 committed baseline v2: the primary capture is the coherent 84-row
+  // Linux CI measurement (GitHub-hosted ubuntu-latest, ubuntu-26, linux-x64,
+  // Node 24, source 7e321da, --reps 15 --warmup 2, worst p99 276 ms on
+  // many-worktree cleanup). A separate coherent local Windows capture lives in
+  // additionalCaptures; rows of different hosts are never mixed in one capture.
+  // The 30,000 ms coarse ceiling is about 108x the 276 ms primary worst row.
+  // Earlier mixed-host/Windows/M323 history is not the primary baseline.
   const baseline = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'perf-baseline.json'), 'utf8'))
+  assert.equal(baseline.version, 2)
   assert.equal(baseline.rows.length, 84)
-  assert.match(baseline.provenance.sourceCommit, /^15a23d2/)
+  assert.match(baseline.provenance.sourceCommit, /^7e321da/)
   assert.equal(baseline.provenance.sourceDirty, false)
+  assert.equal(baseline.provenance.runnerClass, 'github-actions:ubuntu-latest:ubuntu-26:linux-x64:node24')
+  assert.equal(baseline.provenance.runner.provider, 'github-actions')
+  assert.equal(baseline.provenance.runner.os, 'linux')
+  assert.equal(baseline.provenance.runner.label, 'ubuntu-latest')
+  assert.equal(baseline.provenance.runner.image.id, 'ubuntu-26')
+  assert.ok(baseline.rows.every((row) => row.runnerClass === baseline.provenance.runnerClass), 'every primary row names the same runner class')
   assert.equal(baseline.measurement.repetitions, 15)
   assert.equal(baseline.measurement.warmup, 2)
   assert.ok(baseline.rows.every((row) => row.tool === 'tower_script'))
   assert.ok(baseline.rows.some((row) => row.view === 'cleanup' && row.variant === 'default'), 'committed baseline includes the measured cleanup read concern')
   assert.equal(baseline.rows.filter((row) => row.view === 'cleanup').length, 6, 'one measured repo.cleanup row per fixture')
   const worst = Math.max(...baseline.rows.map((row) => row.stats.p99))
-  assert.equal(worst, 276, 'committed baseline worst p99 is the measured 276 ms')
-  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 100, 'default CI coarse ceiling sits about 108x above the committed baseline worst p99 276 ms')
+  assert.equal(worst, 276, 'primary Linux CI baseline worst p99 is the measured 276 ms')
+  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 100, 'default CI coarse ceiling sits about 108x above the committed primary baseline worst p99 276 ms')
   assert.ok(resolved.perf.ciCoarseCeilingMs <= 600000)
   assert.ok(resolved.perf.baselineRegressionTolerancePct >= 100, 'default regression tolerance leaves shared-runner noise headroom')
+  assert.ok(Array.isArray(baseline.additionalCaptures) && baseline.additionalCaptures.length >= 1)
+  for (const capture of baseline.additionalCaptures) {
+    assert.equal(capture.runnerClass, capture.provenance.runner.runnerClass)
+    assert.notEqual(capture.runnerClass, baseline.provenance.runnerClass)
+    assert.equal(capture.rows.length, 84)
+    assert.ok(capture.rows.every((row) => row.runnerClass === capture.runnerClass), 'each additional capture stays coherent on its own runner class')
+    assert.equal(capture.provenance.sourceDirty, false)
+  }
 })
 
 test('every perf key is typed, bounded, described and appears in the generated config rows', () => {
