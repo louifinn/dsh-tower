@@ -26,6 +26,7 @@ import { prStatus, refreshPullRequest } from '../app/forge-sync.js'
 import { landPullRequest } from '../app/forge-merge.js'
 import { planAutoReviewEnabled, planReviewGate } from '../domain/plan/review.js'
 import { runtimeState, openTower, watchRepo } from './tool-runtime.js'
+import { withForegroundCleanup } from './cleanup-runtime.js'
 import { requireMissionParticipant, resolveActor } from './authorization.js'
 import { resolveToolRepoRoot, RESOLVED_REPO_ROOT } from './tool-repo.js'
 import { inboxNoteFor } from './tool-inbox.js'
@@ -232,6 +233,13 @@ async function executeFacadeCall(ctx, { row, method, input, exec, signal }) {
           : rawDefinition?.readOnly === true
         const readsOnly = row.access === 'read' || declaredReadOnly
         const skipReconcile = rawDefinition?.skipReconcile === true
+        // #418: every genuinely mutating facade call (including an async job's
+        // acceptance) holds the repo's foreground section until its handler,
+        // wake flush and board/arm work settle. Background job runners enter
+        // the same section for their repository, so Tower's own cleanup can
+        // never commit a competing revision mid-operation. Reads/dry-runs and
+        // skipReconcile self-repairs stay outside.
+        return await withForegroundCleanup(tower, readsOnly ? null : runtimeState.cleanupRuntime, async () => {
         if (!readsOnly && !skipReconcile && typeof jobs?.reconcileAuthorizedMutation === 'function' && !isCancelled(callExec.signal) && tower) {
           await jobs.reconcileAuthorizedMutation(tower, { tool: method })
         }
@@ -277,6 +285,7 @@ async function executeFacadeCall(ctx, { row, method, input, exec, signal }) {
           try { runtimeState.cleanupRuntime?.armInitial?.(tower) } catch { /* scheduling is advisory */ }
         }
         return outcome
+        })
       })
     })
   } catch (error) {

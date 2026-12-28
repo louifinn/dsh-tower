@@ -101,9 +101,10 @@ function makeCtx() {
 test('every tool output satisfies its declared schema across a full mission', async () => {
   const { root, repo } = makeRepo()
   const { ctx, tools, activations } = makeCtx()
-  // #408: isolate this schema walk from the default-on debounced cleanup
-  // round; a real background stamp can otherwise race the immediate teardown.
-  registerTowerTools(ctx, { cleanupRuntime: { runRound: async () => null } })
+  // #408/#418: isolate this schema walk from the default-on debounced cleanup
+  // round with the supported ordinary-host cleanup-off seam: no partial runtime
+  // object is injected and no background state writer competes with teardown.
+  registerTowerTools(ctx, { cleanup: false })
   withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const call = async (name, args, exec = towerExec) => {
