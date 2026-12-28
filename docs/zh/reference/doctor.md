@@ -160,7 +160,7 @@ state 锁持有记录数；括号中的 phase 取自 p95 那条记录。若没�
 subagents 与 HMR 服务、workspace 锁持有者/是否过期、实时 roster、worktree 是否存在/归属/是否脏、
 test-discovery 策略、完成报告大小、归档健康度、旧版快照、batch 与租约。被 `tower.repo.teardown` 正常清理的 mission worktree 会被
 跳过（检查中会注明已移除数量），不会被误报为 missing。仍持有 worktree 且没有实时 roster 行的终态 mission 会得到
-`N terminal mission worktree(s) awaiting teardown; run tower.repo.teardown` 提示；doctor 不会自动移除 worktree，
+`N terminal mission worktree(s) awaiting teardown; in tower_script, run tower.repo.teardown({ dryRun: true }) to preview, then tower.repo.teardown({}) to remove them` 提示，action 给出同一当前 3.0 调用路径（在 `tower_script` 内先预览，再去掉 `dryRun` 执行真正的 teardown）；doctor 不会自动移除 worktree，
 也没有自动 teardown 策略或配置键。`warn` 是提示；`fail` 表示仓库在 spawn/merge 前需要
 
 `caseInsensitive` 是 `tower.repo.init` 在检出目录所在文件系统上一次性探测的结果；`null` 表示“尚未探测”，
@@ -180,7 +180,8 @@ test-discovery 策略、完成报告大小、归档健康度、旧版快照、ba
 worker/reviewer preset 名称、subagents 与 HMR 服务、state 锁年龄/心跳、workspace 锁持有者/是否过期、实时 roster（统计存活行数；带四向判定——`live`、`quiet`、`gone`、`unknown`——的 `liveness` 对象由 `roster` 视图与单 agent `status` 视图逐行携带，因此“在工作但无法观测”的子代理在那里不会被误判为死亡）、
 worktree 是否存在/归属/是否脏、test-discovery 策略、旧版快照、batch、租约，以及可编排代理或落地变更的非 Tower 能力姿态。被 `tower.repo.teardown`
 正常清理的 mission worktree 会被跳过（检查中会注明已移除数量），不会被误报为 missing。仍持有 worktree 且没有实时
-roster 行的终态 mission 会得到 `N terminal mission worktree(s) awaiting teardown; run tower.repo.teardown` 提示；
+roster 行的终态 mission 会得到 `N terminal mission worktree(s) awaiting teardown; in tower_script, run tower.repo.teardown({ dryRun: true }) to preview, then tower.repo.teardown({}) to remove them` 提示，
+action 指向在 `tower_script` 内用 `tower.repo.teardown({ dryRun: true })` 预览、再用 `tower.repo.teardown({})` 移除；
 doctor 不会自动移除 worktree，也没有自动 teardown 策略或配置键。`warn` 是提示；`fail` 表示仓库在 spawn/merge 前需要
 处理。state 加载失败会作为失败的检查报告而不是抛出，因此 doctor 在损坏的仓库上仍然有用。
 
@@ -210,15 +211,18 @@ finding 不会被该 mission 认领为 claimed；其声明保持 pending，直�
 [tools.md](tools.md#合并时闭合-finding343)。
 
 没有任何 state 记录持有的 git 登记由独立的 `worktrees-orphans` 检查报告（#185）：发现时 `warn`
-并给出数量与处置方式（teardown 步骤的 `orphans` 选项），为零时 `pass` 且 detail 为
+并给出数量与处置方式（在 `tower_script` 内先用 `tower.repo.teardown({ orphans: true, dryRun: true })` 预览，再去掉 `dryRun` 重复以执行清扫），为零时 `pass` 且 detail 为
 `no unrecorded worktrees`。该检查把干净检出（可移除）、脏检出（保留）和目录已消失的登记（可
-prune）分开，自身从不移除任何东西；只有显式的 `orphans` 选项会移除，且只处理 worktree root 内的
+prune）分开，自身从不移除任何东西；只有显式的 `orphans: true` 选项会移除，且只处理 worktree root 内的
 干净路径。主检出、所有被 state 引用的路径（mission worktree、sandbox、review checkout）以及 root
 之外的路径都是硬性排除，因此一个检出可以被列出却仍然不可移除。
 
 同一检查还会统计残留目录（#214、#227）：review checkout 的内容被移除后，可能在工作树根目录下留下一个
 普通目录；git 已不再登记它，因此任何 worktree 行都看不到它。这类空壳会以 `warn` 报告，detail 写出
-数量、最多五个目录名，并建议使用带 `orphans: true` 的 `tower.repo.teardown`；该清扫只删除严格位于 root
+数量、最多五个目录名，并给出当前 3.0 的“先预览、再清扫”调用路径：在 `tower_script` 内先运行
+`tower.repo.teardown({ orphans: true, dryRun: true })` 预览 orphan 清扫，再去掉 `dryRun` 重复，仅移除为空
+或只含链接的未登记目录；action 会要求在编排脚本中运行同一预览调用，再去掉 `dryRun` 重复，并说明它绝不
+触碰主检出或 worktree root 之外的路径，也不会自动移除任何东西。该清扫只删除严格位于 root
 内、为空或只包含依赖链接（即 `spawn.nodeModules:"link"` 创建的 `node_modules` junction，其目标必须
 解析到仓库内或 root 内）的目录。其他任何项都会保留该目录，并在原因中点名该项；doctor 自身仍然不做任何
 删除。review checkout 清理会在检出消失后立即删除自己的空壳，因此这条告警针对的是被中断或绕过 Tower 的
@@ -231,7 +235,8 @@ prune）分开，自身从不移除任何东西；只有显式的 `orphans` 选�
 一次从未真正查看过的扫描。
 
 目录枚举是 store 的可选能力（#214）。当配置的 store 不提供该能力时，检查无法判断某个目录是否为空壳，
-因此会以 `warn` 报告这一限制而不是 `pass`：清扫无法处理这些空壳，不支持的 store 也不会被误认为
+因此会以 `warn` 报告这一限制而不是 `pass`：该限制会说明在 `tower_script` 内用 `tower.repo.teardown({ orphans: true })`
+也无法清理这些空 review checkout 空壳，清扫无法处理这些空壳，不支持的 store 也不会被误认为
 工作树根目录干净。
 
 git 记录在 worktree root **之外** 的检出属于其他工具，不属于 Tower（#214）。它仍会出现在同一检查
