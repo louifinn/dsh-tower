@@ -10,6 +10,8 @@ import { TowerToolError } from '../domain/errors.js'
 import { withPlanActionGate } from './plan-action-gate.js'
 import { validateState } from '../domain/state.js'
 import { applyHotEdit } from '../domain/plan/edit.js'
+import { appendPlanRevision, canonicalPlanSnapshot } from '../domain/plan/revisions.js'
+import { isTowerRole } from '../domain/roles.js'
 import {
   ensurePlanState,
   ensureSchedulerState,
@@ -76,7 +78,7 @@ export function armPlanReview(draft, input) {
  * Apply a newly created plan revision (`mission.plan`) to the state draft.
  * Called by app/plan.js before persistence. Returns the new plan revision.
  * @param {Record<string, any>} state
- * @param {{ now: number, config: any }} input
+ * @param {{ now: number, config: any, actor?: any, created?: any[] }} input
  */
 export function registerCreatedPlan(state, input) {
   const config = input.config ?? {}
@@ -84,6 +86,19 @@ export function registerCreatedPlan(state, input) {
   const plan = ensurePlanState(state, now)
   plan.revision += 1
   syncPlanState(state, now)
+  // #444: the initial real plan records revision 1 with its complete canonical
+  // snapshot in this same durable transaction, before any worker can be
+  // scheduled. An existing legacy plan starts its ledger at its next revision.
+  const snapshot = canonicalPlanSnapshot(state)
+  const createdIds = new Set((Array.isArray(input.created) ? input.created : []).map((mission) => mission?.id).filter((id) => typeof id === 'string'))
+  const plannedNodes = createdIds.size > 0 ? snapshot.nodes.filter((node) => createdIds.has(node.id)) : snapshot.nodes
+  appendPlanRevision(state, {
+    revision: plan.revision,
+    previousRevision: plan.revision - 1,
+    operations: [{ op: 'plan', missions: plannedNodes }],
+    actor: input.actor,
+    at: now,
+  })
   const scheduler = ensureSchedulerState(state, now)
   const wf = scheduler.workflow
   if (wf.status === 'idle' || wf.status === 'completed') {
@@ -133,14 +148,26 @@ function planReviewView(state, config) {
   return { ...(isPlainObject(state?.plan?.review) ? state.plan.review : {}), ...planReviewProjection(state, config) }
 }
 
-/** Pure read: bounded plan DAG, revision, readiness, attempts and review state. */
-export async function readPlanDag(tower, input = {}) {
+/**
+ * Pure read: bounded plan DAG, revision, readiness, attempts and review state.
+ * #444 adds `planRevisions` metadata and optional `planReplay`; tower/operator
+ * callers see full operator metadata, other roles a redacted projection.
+ * @param {any} tower
+ * @param {Record<string, any>} [input]
+ * @param {{ actor?: any }} [options]
+ */
+export async function readPlanDag(tower, input = {}, options = {}) {
   const state = await tower.load({ persist: false })
+  const operator = Object.hasOwn(options, 'actor') ? isTowerRole(options.actor?.role) : true
   const view = planReadView(state, {
     config: tower.config,
     offset: Number.isInteger(input.offset) ? input.offset : 0,
     limit: Number.isInteger(input.limit) ? input.limit : 50,
     includeGraph: input.includeGraph !== false,
+    ...(Number.isInteger(input.revision) && input.revision >= 1 ? { revision: input.revision } : {}),
+    ...(Number.isInteger(input.revisionOffset) ? { revisionOffset: input.revisionOffset } : {}),
+    ...(Number.isInteger(input.revisionLimit) ? { revisionLimit: input.revisionLimit } : {}),
+    operator,
   })
   return {
     ...view,
@@ -176,7 +203,7 @@ export async function readSchedulerStatus(tower, input = {}) {
  * One atomic hot-edit transaction with expectedRevision CAS.
  * @param {any} tower
  * @param {{ expectedRevision: number, operations: any[], note?: string, allowMissingScope?: boolean }} input
- * @param {{ reviewRound?: number, humanOpinion?: string, previousFindings?: string[], previousSuggestions?: string[], source?: string, now?: number, afterEdit?: (draft: any) => void }} [options]
+ * @param {{ reviewRound?: number, humanOpinion?: string, previousFindings?: string[], previousSuggestions?: string[], source?: string, now?: number, actor?: any, role?: string, afterEdit?: (draft: any) => void }} [options]
  */
 async function hotEditPlanBody(tower, input, options = {}) {
   const now = Number.isFinite(options.now) ? Number(options.now) : Date.now()
@@ -187,6 +214,8 @@ async function hotEditPlanBody(tower, input, options = {}) {
       now,
       knownTerminalIds,
       read: { commit: state.baseCommit ?? state.snapshotCommit ?? undefined, dirty: [] },
+      actor: options.actor,
+      role: options.role,
     })
     const draft = /** @type {Record<string, any>} */ (result.state)
     const plan = ensurePlanState(draft, now)

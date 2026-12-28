@@ -13,9 +13,9 @@ Tower services directly and never goes through `tower_script`.
 
 | Method | Access/role | Meaning |
 |---|---|---|
-| `mission.planDag({ offset?, limit?, includeGraph? })` | read; all roles | Bounded read of the plan revision, graph `{nodes, edges}`, ready/blocked/running/queue, attempt counts, needs-human queue, holds and plan-review state. Default page 50, max 200 nodes; `total`/`truncated` reported. |
+| `mission.planDag({ offset?, limit?, includeGraph?, revision?, revisionOffset?, revisionLimit? })` | read; all roles | Bounded read of the plan revision, graph `{nodes, edges}`, ready/blocked/running/queue, attempt counts, needs-human queue, holds and plan-review state. Default page 50, max 200 nodes; `total`/`truncated` reported. #444 adds bounded authoritative `planRevisions` metadata (default 20, max 100 entries; `total`/`truncated`/`nextOffset` still report the full retained count) and `planReplay` when `revision` is supplied. Tower sees full operator metadata; other roles see redacted metadata and the canonical snapshot only. |
 | `mission.schedulerStatus({})` | read; all roles | Compact scheduler status without graph paging. |
-| `mission.hotEdit({ expectedRevision, operations, note? })` | admin; tower only | One atomic plan-revision transaction with `expectedRevision` CAS. |
+| `mission.hotEdit({ expectedRevision, operations, note? })` | admin; tower only | One atomic plan-revision transaction with `expectedRevision` CAS. Each accepted edit appends exactly one immutable authoritative revision record; refusals/stale CAS append nothing. |
 | `mission.pauseScheduler({ reason? })` | admin; tower only | Pauses automatic advancement; does not kill a running worker. |
 | `mission.resumeScheduler({ note? })` | admin; tower only | Resumes automatic advancement; paused nodes still need an explicit hot-edit `resume`. |
 | `mission.requestPlanReview({ expectedRevision? })` | action; tower only | When enabled, explicitly arms a pending/stale review for the current revision; never overrides a human decision. |
@@ -90,9 +90,11 @@ references and `scripts/pack-manifest.txt` are updated together.
 keys are validated by `domain/state/schema.js` and `domain/plan/state.js`:
 
 - `plan`: `{ revision, graph: { nodes, edges }, editSeq, reviewSeq, reviews[],
-  review, digest, updatedAt }`. Nodes carry `{ id, title, kind, status, deps,
+  review, digest, updatedAt, revisionLog? }`. Nodes carry `{ id, title, kind, status, deps,
   priority, deferred, paused, addedBy }`; edges are `{ from, to }` per
   dependency. Bounds: 200 nodes, 1000 edges, 50 retained review records.
+  `revisionLog[]` (#444) is the authoritative plan-cycle history and is never
+  capped or trimmed; `reviews[]` remains a bounded display projection.
 - `scheduler`: `{ workflow: { status: idle|active|paused|completed, startedAt,
   pausedAt, pauseReason, campaignRevision }, ready[], blocked[],
   running[], queue[], attempts[], pending[], holds[], needsHuman[],
@@ -116,19 +118,25 @@ evaluates a legacy state with no plan record, so upgrading never auto-spawns
 existing manual missions. The first `mission.plan` or hot edit initializes the
 plan at revision 1+ and activates the workflow.
 
-`plan.digest` is a deterministic digest of plan-bearing mission fields (title,
-kind, scope, task texts, deps, context, references, policy, artifacts,
-deferred) — never operational lifecycle status, so spawning/working/merging
-does not invalidate a pass. A pass is bound to `{revision, digest}`. Hot edits
-bump the revision; a legacy `mission.update` that changes plan-bearing content
-without bumping the revision makes the pass stale by digest and forces a fresh
-bounded review round.
+`plan.digest` is the existing deterministic 16-hex FNV-style operational
+fingerprint of selected plan-bearing mission fields (title, kind, scope, task
+texts, deps, context, references, policy, artifacts, deferred) — never
+operational lifecycle status, so spawning/working/merging does not invalidate a
+pass. A pass is bound to `{revision, digest}`. Hot edits bump the revision; a
+legacy `mission.update` that changes plan-bearing content without bumping the
+revision makes the pass stale by digest and forces a fresh bounded review
+round. `plan.digest` is retained for existing review/scheduler compatibility;
+it is **not** the authoritative #444 revision digest. Each
+`plan.revisionLog[].digest` is 64-hex SHA-256 over that record's canonical
+snapshot (see "Authoritative plan revisions" below).
 
 ## Plan revisions and hot editing
 
-`mission.plan` creates revision 1. Every `mission.hotEdit` and every human
-`revise` is one transaction that increments `plan.revision` exactly once and
-persists through one state write/revision bump. `expectedRevision` is a
+`mission.plan` creates revision 1 and records its complete canonical snapshot as
+the first authoritative ledger entry. Every `mission.hotEdit` and every human
+`revise` is one transaction that increments `plan.revision` exactly once, embeds
+one immutable revision record in the same durable state write, and persists
+through one state write/revision bump. `expectedRevision` is a
 compare-and-set: a mismatch returns/throws `plan-revision-conflict` with
 `{expectedRevision, currentRevision}` and writes nothing. Concurrent edits
 serialize on the state lock; the loser observes the conflict.
@@ -137,8 +145,9 @@ Operations (1–32 per transaction, applied in order, all-or-nothing):
 `add` (fields of a plan entry + optional integer `priority` 0–9, default 1 for
 hot-edit additions), `remove`, `rewire` (`deps`), `retitle`, `retask`
 (`tasks?`, `context?`, `scope?`), `pause` (`cause?`), `resume`, `defer`
-(`deferred: boolean`), `annotate` (`note`). `note?` on the transaction records
-the decision-log note in activity.
+(`deferred: boolean`), `annotate` (`note`). `note?` on the transaction is the
+operator-supplied reason for the revision record (normalized NFC/LF, bounded
+4000, absent when not supplied) and the decision-log note in activity.
 
 Refusals are stable `plan-edit-refused` errors whose message and `details`
 name the reason and conflicting neighbours/dependants/cycle (`scope-conflict`,
@@ -563,6 +572,177 @@ enabled, `repo.doctor` adds a read-only `plan-review` row warning on an
 enabled-but-unreviewed plan, a stale pass or a needs-human/exhausted/rejected
 review (absent when off, so default doctor output is unchanged). The
 model-facing observability surface is `mission.planDag`.
+
+## Authoritative plan revisions and replay (#444)
+
+The authoritative plan-cycle ledger is the optional additive
+`state.plan.revisionLog[]` on schema v5 (no version bump, no migration).
+`plan.review` and `plan.reviews[]` remain display/review state; no display cap
+applies to `revisionLog[]`. Attempts, ownership, late results, activity rows and
+events never become revision records.
+
+### Record schema
+
+Each immutable record in `plan.revisionLog[]` has exactly:
+
+| Field | Meaning |
+|---|---|
+| `revision` | Positive monotonic plan revision, starting at 1 for a newly created plan. |
+| `previousRevision` | `revision - 1`; `0` for the initial real-plan record. |
+| `operations` | Complete normalized accepted operations. Creation is `[{ op: "plan", missions: [PlanRevisionNode...] }]`. Hot edits use the accepted `add` (with the full canonical `mission` node), `remove`, `rewire`, `retitle`, `retask` (final normalized `fields` plus accepted `tasks`/`context`/`scope`), `pause` (`cause`, `schedulingOnly`), `resume` (`schedulingOnly`, `holdReleased`), `defer`, `annotate` (bounded normalized `note`). |
+| `actor`, `role` | Resolved facade actor and role; direct internal automation that commits through the same shared transaction records the `tower`/`tower` operator identity. Human revise records the authorizing tower operator; the human opinion is carried in the bounded `reason`. |
+| `at` | Epoch milliseconds supplied by the committing transaction. |
+| `reason` | Present only when a reason was supplied (`mission.hotEdit.note`, including the human-revise note). Unicode NFC/LF-normalized, bounded 4000 characters. |
+| `digest` | 64-character lowercase SHA-256 hex of the canonical JSON of `snapshot`. |
+| `snapshot` | Complete canonical plan content at that revision (below). |
+
+Only these fields are accepted by `planRevisionLogError`; unknown fields are
+rejected as corrupt state. The ledger chain must be contiguous, start at or
+after revision 1 and end at `plan.revision`; each loaded record's snapshot
+digest is recomputed and verified. Tampering with a historical snapshot or
+digest makes the state fail closed.
+
+### Canonical snapshot and digest
+
+`domain/plan/revisions.js` exports the reusable pure utilities:
+`canonicalPlanNode`, `canonicalPlanSnapshot`, `canonicalPlanJson`,
+`canonicalPlanDigest`, `planSnapshotDigest`, `appendPlanRevision`,
+`planRevisionLog`, `planRevisionPage`, `replayPlanRevision`,
+`projectPlanRevisionMetadata` and `planRevisionLogError`. Later attempt/evidence
+tickets reuse the canonicalization and digest functions for frozen input
+identity.
+
+A snapshot is `{ nodes: PlanRevisionNode[], edges: { from, to }[] }`. Nodes are
+sorted by mission id (`M2` before `M10`) and edges by `from` then `to`. Each
+node contains exactly the plan-bearing content and scheduler-plan metadata the
+execution input uses: `id`, `title`, `kind`, `scope`, `tasks` (`{ text, status }`
+normalized task records, which reconstruct the briefing task list), `context`,
+`references`, `reviewPolicy`, `reviewExemptionReason`, `deps`, `deferred` and
+`priority`; optional `artifacts` (artifact missions), `landing` (when explicitly
+stored by planning), and survey `readCommit`/`readDirty` are present only when
+the plan carries them. Runtime lifecycle/ownership/attempt fields (`status`,
+`owner`, `blockers`, `notes`, `reviews`, `testRuns`, `worktree`, `acceptance`,
+`scopeGeneration`, `pauseCause`, `updatedAt`, `createdAt`, timestamps and any
+credential/secret, rendered prompt, transcript, raw output or hidden reasoning)
+are never copied; `paused` and `addedBy` graph annotations are not plan-bearing
+snapshot content. Deferred and priority are plan/scheduler input metadata.
+
+Canonical JSON sorts object keys recursively, preserves explicit `null` while
+omitting absent (`undefined`) object properties, keeps array order, normalizes
+all strings to Unicode NFC and CRLF/lone CR to LF, normalizes `-0` to `0`, and
+rejects non-finite numbers/cycles. `digest = SHA-256(canonicalPlanJson(snapshot))`
+in lowercase hex, independent of key insertion order, timestamp, actor or
+revision number. The existing 16-hex `plan.digest` FNV fingerprint is unchanged
+and is not this digest.
+
+### Calls and responses
+
+The authorized surface is the existing `mission.planDag` read; no new method,
+model-facing tool or config key exists.
+
+```ts
+// List bounded metadata (all roles; tower sees actor/role/reason):
+await tower.mission.planDag({ includeGraph: false, revisionOffset: 0, revisionLimit: 20 })
+```
+
+The response adds top-level `planRevisions` while retaining every existing
+field:
+
+```json
+{
+  "planRevisions": {
+    "total": 3,
+    "offset": 0,
+    "limit": 20,
+    "entries": [
+      {
+        "revision": 2,
+        "previousRevision": 1,
+        "at": 1760000000000,
+        "digest": "<64-hex>",
+        "actor": "tower",
+        "role": "tower",
+        "reason": "operator supplied note",
+        "operations": [{ "op": "retitle", "missionId": "M2" }, { "op": "add", "missionId": "M5" }]
+      }
+    ],
+    "truncated": false,
+    "nextOffset": null,
+    "complete": true,
+    "currentRevision": 3,
+    "firstRetainedRevision": 1,
+    "lastRetainedRevision": 3,
+    "unretainedEarlierRevisions": 0
+  }
+}
+```
+
+`total` is always the full retained count; `truncated`, `nextOffset` and
+`offset` let a caller page through every authoritative entry. List entries carry
+snapshot-free metadata and only bounded operation summaries
+(`{ op, missionId?, missionCount? }`), never full mission bodies, annotations
+or reasons for non-tower roles. Tower entries also include `actor`, `role` and
+`reason` when stored.
+
+```ts
+// Retrieve and replay one retained revision:
+await tower.mission.planDag({ revision: 2, includeGraph: false })
+```
+
+The response adds top-level `planReplay`:
+
+```json
+{
+  "planReplay": {
+    "available": true,
+    "revision": 2,
+    "previousRevision": 1,
+    "digest": "<64-hex>",
+    "at": 1760000000000,
+    "snapshot": { "nodes": [], "edges": [] },
+    "metadata": {
+      "revision": 2, "previousRevision": 1, "at": 1760000000000,
+      "digest": "<64-hex>", "actor": "tower", "role": "tower",
+      "reason": "operator supplied note",
+      "operations": [{ "op": "retitle", "missionId": "M2", "title": "New title" }]
+    }
+  }
+}
+```
+
+For tower operators `planReplay.metadata` carries the complete normalized
+accepted `operations`; `planReplay.snapshot` always reconstructs the complete
+canonical plan content (tasks, context, scope, review policy/exemption,
+artifacts, survey read facts and dependency graph). For a revision with no
+retained record (including pre-ledger revisions on legacy state) the response is
+`{ available: false, revision, reason: "not-retained" }`; nothing is fabricated.
+
+Role boundary (#444 scope): workers, reviewers, survey and survey-sandbox
+callers may read bounded revision metadata but receive no `reason`, `actor`,
+`role`, annotation note, retitle body or other operator narrative; their list
+entries carry only `op`, `missionId`/`missionCount` summaries and their replay
+has `snapshot` but no `metadata` block. Ticket #454 owns the final
+role-separated audit projection and doctor/discrepancy rows.
+
+### Legacy and transaction boundaries
+
+Opening rc.4/rc.5 state without `plan.revisionLog` never writes or fabricates
+history and never rewrites old fields. A legacy plan already at revision 3
+lists zero retained entries (`complete: false`,
+`unretainedEarlierRevisions: 3`) and replays 1–3 as `not-retained`; its first
+prospective accepted edit appends revision 4 with `previousRevision: 3`. A
+legacy state with no `plan` slice reads revision 0/idle; the first real
+`mission.plan` or edit begins revision 1 and the ledger.
+
+The append is part of the same draft as the plan change and the same single
+`state.json` transaction. A refusal (validation, stale `expectedRevision`,
+completed/terminal/in-progress matrix, unauthorized caller) throws or is denied
+before any write and appends nothing. A failed state commit leaves the previous
+bytes only. An interruption after the durable commit leaves the new revision
+with its complete record even if best-effort activity/events were not written.
+Archive copying and closed-cycle continuation are ticket #453, and attempt
+snapshots/ownership/fences are later tickets; this ticket stores no attempt or
+ownership records.
 
 ## Limits, migration and known boundaries
 

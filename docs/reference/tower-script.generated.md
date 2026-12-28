@@ -70,9 +70,9 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `mission.foldNotes` | admin | tower | no | no | core | tower only | Fold open review notes into the task history. |
 | `mission.merge` | admin | tower | yes | no | core | tower only | Merge a reviewed mission branch; default async through the durable job layer. |
 | `mission.rebase` | admin | tower | no | no | core | tower only | Rebase or adopt a mission branch tip under the merge gate. |
-| `mission.planDag` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read | Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human and plan-review state. |
+| `mission.planDag` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read (tower sees full revision metadata; other roles see redacted metadata) | Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human, plan-review state and bounded authoritative revision metadata; pass revision to replay one retained canonical plan snapshot. |
 | `mission.schedulerStatus` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read | Read compact scheduler status without a graph page. |
-| `mission.hotEdit` | admin | tower | no | no | core | tower only; expectedRevision CAS and editability matrix | Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged. |
+| `mission.hotEdit` | admin | tower | no | no | core | tower only; expectedRevision CAS and editability matrix | Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged and every accepted edit appends one immutable authoritative revision record. |
 | `mission.pauseScheduler` | admin | tower | no | no | core | tower only | Pause automatic scheduler advancement without killing live workers. |
 | `mission.resumeScheduler` | admin | tower | no | no | core | tower only | Resume automatic scheduler advancement (paused nodes still need a hot-edit resume). |
 | `mission.requestPlanReview` | action | tower | no | no | core | tower only; never overrides a human decision | Explicitly arm or re-request plan auto-review for the current revision when enabled. |
@@ -403,13 +403,16 @@ Rebase or adopt a mission branch tip under the merge gate. Access: `admin`; role
 
 ### `mission.planDag`
 
-Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human and plan-review state. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles; pure bounded read.
+Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human, plan-review state and bounded authoritative revision metadata; pass revision to replay one retained canonical plan snapshot. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles; pure bounded read (tower sees full revision metadata; other roles see redacted metadata).
 
 | Input | Required | Type | Description |
 |---|---|---|---|
 | `offset` | no | integer (min 0) | Graph node page offset (default 0). |
 | `limit` | no | integer (min 1; max 200) | Bounded page size for graph nodes and status lists (default 50, max 200). |
 | `includeGraph` | no | boolean | Include graph nodes/edges (default true); false returns revision and scheduler state only. |
+| `revision` | no | integer (min 1) | Retrieve and replay one retained authoritative plan revision: returns planReplay with its canonical snapshot and (tower only) full metadata. Missing/legacy revisions report available:false; nothing is fabricated. |
+| `revisionOffset` | no | integer (min 0) | Authoritative revision metadata page offset (default 0); paging never trims the retained ledger. |
+| `revisionLimit` | no | integer (min 1; max 100) | Bounded authoritative revision metadata page size (default 20, max 100). planRevisions.total/truncated still report the complete retained count. |
 
 ### `mission.schedulerStatus`
 
@@ -421,7 +424,7 @@ Read compact scheduler status without a graph page. Access: `read`; roles: tower
 
 ### `mission.hotEdit`
 
-Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged. Access: `admin`; roles: tower; ownership: tower only; expectedRevision CAS and editability matrix.
+Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged and every accepted edit appends one immutable authoritative revision record. Access: `admin`; roles: tower; ownership: tower only; expectedRevision CAS and editability matrix.
 
 | Input | Required | Type | Description |
 |---|---|---|---|

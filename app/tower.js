@@ -398,12 +398,12 @@ export class Tower {
     return assertBaseCheckout(this, action)
   }
 
-  async plan(input = {}) {
+  async plan(input = {}, actor = null) {
     return withPlanActionGate(this, async () => {
       await this.assertBaseCheckout('tower_plan')
       const dryRun = input?.dry_run === true
       const inspected = await inspectPlanInput(this, input)
-      const planned = await plan(this, inspected.input, { dryRun, scopeProblems: inspected.problems })
+      const planned = await plan(this, inspected.input, { dryRun, scopeProblems: inspected.problems, actor })
       // A preview creates nothing, so it has no unverified scope to record.
       if (!dryRun) await recordUnverifiedPlanScope(this, input, planned)
       return planned

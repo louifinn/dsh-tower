@@ -309,9 +309,10 @@ async function runFacadeExecutor(ctx, call) {
   // M326 (#263/#267): plan DAG / scheduler / plan auto-review. ACL already
   // enforced tower-only for every mutation and a fresh tower actor binding;
   // these call the shared internal app services, never tower_script.
-  if (method === 'mission.planDag') return readPlanDag(tower, input)
+  // #444: plan reads keep their role projection; hot edits record the actor/role.
+  if (method === 'mission.planDag') return readPlanDag(tower, input, { actor })
   if (method === 'mission.schedulerStatus') return readSchedulerStatus(tower)
-  if (method === 'mission.hotEdit') return hotEditPlan(tower, input)
+  if (method === 'mission.hotEdit') return hotEditPlan(tower, input, { actor })
   if (method === 'mission.pauseScheduler') return pauseScheduler(tower, input)
   if (method === 'mission.resumeScheduler') return resumeScheduler(tower, input)
   if (method === 'mission.requestPlanReview') return requestPlanReview(tower, input)

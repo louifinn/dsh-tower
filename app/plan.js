@@ -365,7 +365,7 @@ function hasSurveyDependency(mission, known) {
 /**
  * @param {any} tower
  * @param {any} input already expanded by `inspectPlanInput` in app/tower.js
- * @param {{ dryRun?: boolean, scopeProblems?: Array<Record<string, any>> }} [options]
+ * @param {{ dryRun?: boolean, scopeProblems?: Array<Record<string, any>>, actor?: any }} [options]
  * @returns {Promise<any>}
  */
 export async function plan(tower, input = {}, options = {}) {
@@ -536,7 +536,7 @@ export async function plan(tower, input = {}, options = {}) {
     // additive plan/scheduler slices, arm plan auto-review when enabled
     // (default off: inert marker only) and append the durable plan.revised
     // automatic event + notice in this same state transaction.
-    const planRevision = registerCreatedPlan(state, { now, config: tower.config })
+    const planRevision = registerCreatedPlan(state, { now, config: tower.config, actor: options.actor, created })
     state.revision += 1
     state.updatedAt = now
 
