@@ -1157,6 +1157,73 @@ test('explicit environment:"recreate" never wakes a valid old child and starts a
   }
 })
 
+test('#451 F370-10 R495: a recreated spawn refused after Host activation intent keeps its unrecorded checkout', async () => {
+  const fixture = await stoppedWorkerFixture()
+  const { root, repo, tower, harness, subagents, worktree } = fixture
+  const controller = new AbortController()
+  let pending = null
+  try {
+    const oldPath = worktree.path
+    let markEntered = () => {}
+    const entered = new Promise((resolve) => {
+      markEntered = resolve
+    })
+    let createdPath = null
+    subagents.startActivation = async (input) => {
+      const request = input.request ?? input
+      createdPath = request.cwd
+      markEntered()
+      return await new Promise((_resolve, reject) => {
+        const signal = input.signal
+        signal?.addEventListener('abort', () => reject(signal.reason ?? new Error('activation refused')), { once: true })
+      })
+    }
+    pending = spawn(
+      harness,
+      { repoRoot: repo, missionId: 'M1', context: 'worker:worker-m1', environment: 'recreate', attemptId: 'refused-recreate' },
+      { signal: controller.signal },
+    )
+    await entered
+    const before = await tower.load()
+    const marked = before.attempts.find((entry) => entry.requestId === 'refused-recreate')
+    assert.ok(marked, 'the recreated attempt is recorded before activation')
+    assert.equal(marked.state, 'started')
+    assert.equal(typeof marked.activationRequestedAt, 'number', 'Host activation intent is durable before startActivation answers')
+    assert.ok(createdPath && createdPath !== oldPath, 'recreate provisioned a fresh checkout')
+    assert.equal(fs.existsSync(createdPath), true, 'the fresh checkout exists while activation is pending')
+    const createdBranch = git(createdPath, ['rev-parse', '--abbrev-ref', 'HEAD'])
+
+    controller.abort(new Error('caller stopped while recreate activation was pending'))
+    const error = await pending.catch((caught) => caught)
+    assert.equal(error?.code, 'cancelled', `the refusal is a cancellation (saw ${error?.code})`)
+    assert.equal(error.details?.phase, 'activate')
+    assert.equal(error.details?.attemptId, marked.attemptId, 'the uncertain refusal names the preserved attempt')
+    assert.match(String(error.details?.rollback?.worktree), /^kept at /, 'the new checkout is reported kept')
+    assert.ok(error.details.rollback.worktree.includes(createdPath), 'the kept path is the recreated checkout')
+    assert.equal(fs.existsSync(createdPath), true, 'the outer cleanup must not remove the possibly-live worker checkout')
+    const registered = git(repo, ['worktree', 'list', '--porcelain'])
+      .split('\n')
+      .filter((line) => line.startsWith('worktree '))
+      .map((line) => path.resolve(line.slice('worktree '.length).trim()))
+    assert.ok(
+      registered.includes(path.resolve(createdPath)),
+      'the recreated checkout remains registered with git',
+    )
+    assert.ok(git(repo, ['show-ref', '--verify', `refs/heads/${createdBranch}`]), 'the recreated branch survives for teardown inspection')
+    const after = await tower.load()
+    const attempt = after.attempts.find((entry) => entry.attemptId === marked.attemptId)
+    assert.equal(attempt.state, 'started', 'the preserved attempt stays open, never fenced by speculative cleanup')
+    assert.equal(attempt.endedAt ?? null, null)
+    assert.equal(attempt.activationRequestedAt, marked.activationRequestedAt)
+    assert.equal(after.missions.find((mission) => mission.id === 'M1').worktree?.path, oldPath, 'the mission still records its old checkout')
+    assert.equal(fs.existsSync(oldPath), true, 'the existing worker checkout is untouched')
+  } finally {
+    if (!controller.signal.aborted) controller.abort(new Error('test cleanup'))
+    if (pending) await pending.catch(() => {})
+    removeTemp(root)
+  }
+})
+
 test('a foreign checkout at the recorded path is refused and never adopted; auto recreates elsewhere and leaves the foreign repo untouched', async () => {
   const fixture = await stoppedWorkerFixture()
   const { root, repo, tower, harness, subagents, worktree, tip } = fixture

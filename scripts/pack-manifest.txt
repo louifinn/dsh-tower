@@ -35,6 +35,7 @@ adapters/workspaceLock.js
 adapters/worktree-cache.js
 adapters/worktree-change-cache.js
 adapters/worktreeOwnership.js
+app/activation-request.js
 app/archive.js
 app/attempt-tokens.js
 app/attempts.js
@@ -79,6 +80,7 @@ app/plan-control.js
 app/plan-ownership.js
 app/plan-review.js
 app/plan-terminals.js
+app/plan-unlaunched.js
 app/plan.js
 app/provision.js
 app/read.js
@@ -299,11 +301,13 @@ domain/plan/evidence-validation.js
 domain/plan/evidence.js
 domain/plan/ownership.js
 domain/plan/reconcile.js
+domain/plan/recovery.js
 domain/plan/review.js
 domain/plan/revisions.js
 domain/plan/scheduler.js
 domain/plan/state.js
 domain/plan/terminals.js
+domain/plan/unlaunched.js
 domain/planning.js
 domain/read/doctor.js
 domain/read/enrichedMissions.js
@@ -378,6 +382,7 @@ host/model-health.js
 host/model-routing.js
 host/ownership.js
 host/plan-confirm-stop.js
+host/plan-recovery.js
 host/plan-review-human.js
 host/preset-reviewer.js
 host/preset-survey-sandbox.js

@@ -10,7 +10,7 @@
 // plan content/review/acceptance/merge gates.
 // @ts-check
 import { TowerToolError } from '../errors.js'
-import { isTowerRole } from '../roles.js'
+import { isReviewerRole, isTowerRole } from '../roles.js'
 import { shapeFor } from '../shapes/index.js'
 import {
   PLAN_ATTEMPT_ID_MAX,
@@ -272,7 +272,7 @@ export function applyManualOwnershipChoice(state, input) {
  *   worker capacity still decide admission in the normal path).
  * @param {any} plan
  * @param {string} missionId
- * @param {{ now?: number, planRevision?: number, enabled?: boolean }} [options]
+ * @param {{ now?: number, planRevision?: number, enabled?: boolean, pending?: any[], boundRosterIdentity?: boolean }} [options]
  * @returns {Record<string, any> | null}
  */
 export function schedulerPlanAttemptGate(plan, missionId, options = {}) {
@@ -282,7 +282,52 @@ export function schedulerPlanAttemptGate(plan, missionId, options = {}) {
   const now = Number.isFinite(options?.now) ? Number(options.now) : 0
   const planRevision = Number.isInteger(options?.planRevision) ? options.planRevision : (Number.isInteger(plan.revision) ? plan.revision : 0)
   const attention = (key, kind, reason) => ({ key, kind, missionId, reason, planRevision, at: now })
-  if (latest.state === 'active') return { skip: true }
+  if (latest.state === 'active') {
+    // #451: the durable active attempt is authoritative. A deferred cold-owner
+    // launch keeps its pending wait; only a fresh recorded `live` observation
+    // confirms the same attempt. Anything else is explicit unknown: a
+    // scheduler-owned attempt is blocked with attention and a manual-owned one
+    // keeps its recorded owner with owner-preserved attention. Neither is an
+    // automatic retry/transfer/duplicate and neither is rendered dead.
+    const pending = Array.isArray(options?.pending) ? options.pending : []
+    const marker = pending.find((entry) => entry && entry.actionId === latest.actionId && (entry.kind === 'spawn-worker' || entry.kind === 'spawn-reviewer'))
+    const deferredLaunch = Boolean(marker && marker.deferredAt !== undefined && marker.claimedAt === undefined)
+    if (deferredLaunch) return { skip: true, pendingLaunch: true }
+    const observed = isObject(latest.recovery) ? latest.recovery : null
+    if (observed && observed.outcome === 'live') return { skip: true }
+    const reasonText = observed ? `${String(observed.outcome)} (${String(observed.reason)})` : 'unknown (no fresh observation recorded)'
+    const observedAtText = observed && Number.isFinite(observed.observedAt) ? ` observedAt=${String(observed.observedAt)}` : ''
+    if (latest.owner === 'manual') {
+      // #451 F370-4: the owner-preserved attention is persisted and public to
+      // operators, so it must name only actions that can actually bind. A
+      // bound runtime/roster identity keeps the legal interrupt -> confirmStop
+      // guidance; an identity-less active manual attempt states that its
+      // durable owner/id is preserved but Host fencing/confirmation cannot bind,
+      // and advertises no unusable verb. The binding fact is supplied by the
+      // state-aware caller (evaluator); an unproven default is the neutral form.
+      const boundIdentity = options?.boundRosterIdentity === true
+      return {
+        skip: true,
+        attention: attention(
+          `manual-owner-preserved:${missionId}:${latest.attemptId}`,
+          'manual-owner-preserved-liveness-unknown',
+          boundIdentity
+            ? `manual attempt ${latest.attemptId} on ${missionId}: manual owner and attempt id preserved, liveness ${reasonText}. Operator: agent.interrupt on the bound roster row then agent.confirmStop; then a #450 release choice or fresh replacement.`
+            : `manual attempt ${latest.attemptId} on ${missionId}: manual owner and attempt id preserved, liveness ${reasonText}. No bindable runtime/roster identity is recorded, so it cannot be fenced or confirmed from Host evidence; never duplicated, auto-retried or released.`,
+        ),
+      }
+    }
+    const kind = isReviewerRole(latest.role) ? 'reviewer-liveness-unknown' : 'worker-liveness-unknown'
+    return {
+      block: 'liveness-unknown',
+      detail: `scheduler-owned attempt ${latest.attemptId} on ${missionId} is active with ${reasonText}${observedAtText}; the durable owner and attempt id are preserved and the node is blocked with attention, never automatically retried, replaced or duplicated — an explicit operator decision is required`,
+      attention: attention(
+        `${kind}:${missionId}:${latest.actionId || latest.attemptId}`,
+        kind,
+        `scheduler cannot confirm that ${latest.role} attempt ${latest.attemptId} on ${missionId} is live (${reasonText}${observedAtText}); the run stays unverified/blocked under its durable owner and is never treated as dead, retried, respawned or duplicated — an explicit operator decision is required`,
+      ),
+    }
+  }
   if (latest.state === 'fenced') {
     const choice = planAttemptOwnershipChoice(latest)
     if (choice) {

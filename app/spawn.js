@@ -583,8 +583,8 @@ export async function reserveRoster(tower, input) {
  * left to the failed-outcome path (F57), which is what makes a *real* activation
  * failure legible instead of invisible.
  * @param {any} tower
- * @param {{ missionId?: string, name: string, reservationId?: string }} input
- * @returns {Promise<{ released: boolean, reason?: string }>}
+ * @param {{ missionId?: string, name: string, reservationId?: string, attemptId?: string }} input
+ * @returns {Promise<{ released: boolean, reason?: string, settledAttemptId?: string }>}
  */
 export async function releaseRosterReservation(tower, input) {
   return tower.withStateLock(async (_paths, held) => {
@@ -605,6 +605,41 @@ export async function releaseRosterReservation(tower, input) {
     }
     state.roster = state.roster.filter((row) => row !== entry)
     const now = Date.now()
+    // #451 F370-5: when this spawn's own operational attempt is still open and
+    // provably has no Host activation-request intent yet, settle it truthfully
+    // as ended/cancelled in the SAME durable write that deletes the reservation
+    // (no child was recorded; the linked plan attempt is terminalized by the
+    // first-wins arbiter). If activation intent WAS recorded, leave the row
+    // started and the plan attempt active: a Host call was requested and its
+    // rejection without a childId does not prove that no child exists.
+    // R495 follow-up: the marker check below is the boundary between those
+    // paths. It is not enough for the proof API to fail closed; rollback itself
+    // must not terminalize a possibly launched attempt and let policy retry.
+    // still released so no stale reserved row survives.
+    let settledAttemptId
+    const attemptId = typeof input.attemptId === 'string' && input.attemptId.length > 0 ? input.attemptId : ''
+    if (attemptId && Array.isArray(state.attempts)) {
+      const attempt = state.attempts.find((row) => row && row.attemptId === attemptId)
+      if (
+        attempt &&
+        attempt.state === ATTEMPT_STATE.started &&
+        !attempt.agentId &&
+        (attempt.endedAt === undefined || attempt.endedAt === null) &&
+        !attempt.cause &&
+        !attempt.code &&
+        (attempt.activationRequestedAt === undefined || attempt.activationRequestedAt === null) &&
+        attempt.missionId === input.missionId &&
+        attempt.rosterName === entry.name
+      ) {
+        endAttemptInState(state, attempt, {
+          cause: DEATH_CAUSE.cancelled,
+          detail: 'spawn reservation released during refusal rollback before any child was recorded; no Host launch was confirmed',
+          lastEvent: 'refused before activation returned',
+          resume: false,
+        }, now)
+        settledAttemptId = attempt.attemptId
+      }
+    }
     state.revision += 1
     state.updatedAt = now
     validateState(state, tower.paths.state)
@@ -615,7 +650,15 @@ export async function releaseRosterReservation(tower, input) {
       missionId: input.missionId,
       text: `released reservation ${entry.role} ${entry.name}`,
     }).catch(() => {})
-    return { released: true }
+    if (settledAttemptId) {
+      await tower.appendActivity({
+        at: now,
+        type: 'roster',
+        missionId: input.missionId,
+        text: `${entry.name} attempt ${settledAttemptId} ended as cancelled when its refused pre-flight reservation was released`,
+      }).catch(() => {})
+    }
+    return settledAttemptId ? { released: true, settledAttemptId } : { released: true }
   })
 }
 

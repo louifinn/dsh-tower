@@ -28,6 +28,12 @@ import {
 } from '../domain/plan/state.js'
 import { evaluateScheduler, scheduledActionBlocker } from '../domain/plan/scheduler.js'
 import { reconcileSchedulerDraft, normalizeLivenessObservation, addSchedulerHold, LIVE_ROSTER } from '../domain/plan/reconcile.js'
+import {
+  PLAN_RECOVERY_SOURCE_CATALOG,
+  normalizeRecoveryObservation,
+  planRecoveryObservationTargets,
+  recoveryObservationFromLiveness,
+} from '../domain/plan/recovery.js'
 import { schedulerAttentionDraft } from '../domain/plan/review.js'
 import { settlePlanAttemptInState } from '../domain/plan/attempts.js'
 import { appendScheduledPlanAttempt } from '../domain/plan/ownership.js'
@@ -97,6 +103,13 @@ async function observeLiveness(tower, runtime, draft, now, override) {
     if (!row || typeof row.agentId !== 'string' || row.agentId.length === 0) continue
     if ((isWorkerRole(row.role) || isReviewerRole(row.role)) && LIVE_ROSTER(draft, row)) ids.add(row.agentId)
   }
+  // #451: durable active plan attempts are probed by their recorded runtime
+  // identity even when a derived roster row is missing/inactive after restart.
+  for (const attempt of Array.isArray(draft.plan?.attemptLog) ? draft.plan.attemptLog : []) {
+    if (!attempt || attempt.state !== 'active') continue
+    const agentId = attempt.runtimeRefs?.agentId
+    if (typeof agentId === 'string' && agentId.length > 0 && agentId !== 'unknown') ids.add(agentId)
+  }
   try {
     const raw = await observer.call(runtime, tower, [...ids])
     return normalizeLivenessObservation(raw)
@@ -106,9 +119,42 @@ async function observeLiveness(tower, runtime, draft, now, override) {
 }
 
 /**
+ * Obtain one fresh recovery observation (#451) for the durable active plan
+ * attempts in this draft. The Host runtime owns the bounded catalog read; a
+ * missing observer, thrown read, invalid result, unavailable/unreadable
+ * registry or an empty/non-authoritative catalog is explicit `unknown`, never
+ * a gone/dead/stopped determination.
+ * @param {any} tower
+ * @param {any} runtime
+ * @param {any} draft
+ * @param {number} now
+ * @param {any} override
+ * @param {any} liveness already-normalized registry liveness for the fallback path
+ */
+async function observeRecovery(tower, runtime, draft, now, override, liveness) {
+  if (override !== undefined) return normalizeRecoveryObservation(override)
+  const targets = planRecoveryObservationTargets(draft)
+  if (runtime && typeof runtime.observePlanRecovery === 'function') {
+    try {
+      return normalizeRecoveryObservation(await runtime.observePlanRecovery(tower, targets, { now }))
+    } catch {
+      return normalizeRecoveryObservation({
+        source: PLAN_RECOVERY_SOURCE_CATALOG,
+        status: 'unreadable',
+        reason: 'recovery-observer-threw',
+        observedAt: now,
+        checkedAt: now,
+        attempts: {},
+      })
+    }
+  }
+  return recoveryObservationFromLiveness(liveness, targets, { now })
+}
+
+/**
  * One idempotent scheduler tick.
  * @param {any} tower
- * @param {{ now?: number, runtime?: any, executeActions?: boolean, onlyReconcile?: boolean, liveness?: any }} [options]
+ * @param {{ now?: number, runtime?: any, executeActions?: boolean, onlyReconcile?: boolean, liveness?: any, recoveryObservation?: any }} [options]
  */
 export async function tickScheduler(tower, options = {}) {
   const config = tower.config ?? {}
@@ -135,7 +181,8 @@ export async function tickScheduler(tower, options = {}) {
     ensureSchedulerState(draft, now)
     syncPlanState(draft, now)
     const liveness = await observeLiveness(tower, runtime, draft, now, options.liveness)
-    const reconciled = reconcileSchedulerDraft(draft, { now, config, liveness })
+    const recoveryObservation = await observeRecovery(tower, runtime, draft, now, options.recoveryObservation, liveness)
+    const reconciled = reconcileSchedulerDraft(draft, { now, config, liveness, recoveryObservation })
     const gates = options.onlyReconcile === true ? {} : await evaluateGatesForTick(tower, draft.missions)
     const evaluated = evaluateScheduler(draft, { config, now, gates, attention: reconciled.attention, liveness })
     // evaluateScheduler returns the newly emitted conditions (reconcile ones

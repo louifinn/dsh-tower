@@ -119,27 +119,31 @@ loses to steps that keep going.
   the repository's spawn slot and `spawn.oldestWaitMs` is the oldest wait; both are read-only
   snapshots, so a wedged queue is visible from another session while the first call is still stuck.
   `spawn.budget` and `spawn.blockedUntil` still carry the provider-cooldown state.
-- **What was released, and what may be left.** The refusal releases every write the pre-flight had
-  already made — the roster reservation it wrote, the worktree it created, a detached sandbox — and
-  reports each one in `details.rollback` as `released`, `removed` or `none`; when a step could not be
-  undone it is reported as `kept` with the path and the reason, and only then is anything left for
-  you to clean up. That report is bounded: the refusal waits up to two seconds for the in-flight step
-  to observe the abort, so `details.rollback` may instead be `{status: "pending", note}` — the unwind
-  was still running when the caller was told, and the activity log records what it released. A
-  `pending` rollback is a reason to read the log, never a reason to assume the writes survived. A
-  worktree the mission already owned before the call is never removed, because it
-  is not this call's to delete. If `rollback` names a kept reservation, the next spawn's pre-check
-  reaps it once it has been stalled for `STALLED_RESERVATION_GRACE_MS` (60s), so waiting that long and
-  retrying is one option; removing the checkout with `tower.repo.teardown` is the other. If `rollback`
-  names a kept worktree, `tower.repo.teardown` is the path that also prunes the branch. Nothing else needs
-  cleanup, and once the cause is fixed the same call can simply be retried. If the mission is no
-  longer `planned`, a child did start: the refusal then reports the activation it could not undo in
-  `details.rollback.reservation` and the normal paths apply — see
-  [A worker died mid-mission](#a-worker-died-mid-mission). A refused **reviewer** spawn reports
-  `rollback.worktree` as `kept` by design: it borrows the reviewed mission's completed branch
-  worktree and creates only the detached review checkout, which the call disposes of itself. If a
-  completed mission's `worktree` record ever disappears after a refused reviewer spawn, that is a
-  bug, not a cleanup step — record it rather than re-provisioning the checkout.
+- **What was released, and what may be left.** Before a Host activation has been requested, the
+  refusal releases every write the pre-flight had already made — the roster reservation it wrote,
+  the worktree it created, a detached sandbox — and reports each one in `details.rollback` as
+  `released`, `removed` or `none`; when a step could not be undone it is reported as `kept` with the
+  path and the reason. That report is bounded: the refusal waits up to two seconds for the in-flight
+  step to observe the abort, so `details.rollback` may instead be `{status: "pending", note}` — the
+  unwind was still running when the caller was told, and the activity log records what it released.
+  A `pending` rollback is a reason to read the log, never a reason to assume the writes survived. A
+  worktree the mission already owned before the call is never removed, because it is not this call's
+  to delete. Once a Host activation request has been durably recorded without a child id, the refusal
+  releases only the roster reservation: it keeps the worktree, detached sandbox and reviewer checkout,
+  reports each as `kept at <path>: Host activation was requested and the child may exist` (the
+  reviewer's checkout is `rollback.reviewCheckout`), leaves the attempt started with its plan
+  ownership active, and points `nextAction` at the preserved attempt instead of a roster row the
+  rollback removed. Before activation, a kept reservation is reaped by the next spawn's pre-check
+  after `STALLED_RESERVATION_GRACE_MS` (60s), so waiting that long and retrying is one option;
+  removing the checkout with `tower.repo.teardown` is the other. A kept worktree is also handled by
+  `tower.repo.teardown`, which prunes the branch. For a preserved attempt, do **not** retry the same
+  name: inspect it with `tower_inspect({view: "status", missionId})` and resolve its unknown outcome
+  explicitly. A refused **reviewer** spawn reports `rollback.worktree` as `kept` by design: it borrows
+  the reviewed mission's completed branch worktree and creates only the detached review checkout.
+  Before Host activation intent, the call disposes of that checkout itself; after intent, the checkout
+  is kept too and reported in `rollback.reviewCheckout`. If a completed mission's `worktree` record
+  ever disappears after a refused reviewer spawn, that is a bug, not a cleanup step — record it rather
+  than re-provisioning the checkout.
 - **When retrying is safe.** A timeout is not a provider cooldown: it does not count toward
   `spawn.backoff`, so one retry after the service settles is the intended recovery. Raise
   `spawn.preflightTimeoutMs` only when the slow part is legitimately expensive — one parent catalog
@@ -191,8 +195,13 @@ live turn is safe.
   written and nothing was started. After activation the message says the worker WAS started, and
   `details.agent:{name, agentId}` names the roster entry and child; do **not** retry the same name.
   `tower.repo.status({})` shows the roster row, and `tower.agent.interrupt` stops the child.
-  The rollback runs with cancellation suppressed for the rest of the call, so it still releases
-  the reservation it wrote; `details.rollback` reports what the cancellation released.
+  If a Host activation request was durably recorded but no child id was returned, the refusal says
+  the child may exist and names `details.attemptId`; it releases the reservation but keeps the
+  worktree, sandbox and reviewer checkout (`details.rollback`), leaves the attempt open, and points
+  `nextAction` at the preserved attempt. Do not retry the same name; inspect the attempt and resolve
+  its unknown outcome. The rollback runs with cancellation suppressed for the rest of the call, so
+  it still releases the reservation it wrote; `details.rollback` reports what the cancellation
+  released.
 - **A cancelled merge.** The merge child is killed, but the commit may already exist. The refusal
   carries `details.mergeLanded` (with `newTip`, `branchTip`, `baseTip`): `false` means the intent
   was retained and nothing landed, so re-running `tower.mission.merge` is the recovery; `true` means the

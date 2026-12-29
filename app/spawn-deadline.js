@@ -314,3 +314,37 @@ async function withinRefusalGrace(settled) {
     clearTimeout(timer)
   }
 }
+
+/**
+ * #451 F370-8 R494: a refusal after the durable activation intent may have left
+ * a Host child in the provisioned artifacts. The reservation is released, but
+ * neither the child nor its workspace is provably gone. Replace the pre-intent
+ * roster advice with the preserved attempt's real recovery coordinates.
+ * @param {any} refusal
+ * @param {any} attempt
+ */
+export function describeUncertainChild(refusal, attempt) {
+  if (!refusal || typeof refusal !== 'object') return
+  const name = attempt?.rosterName ?? 'the worker'
+  const attemptId = attempt?.attemptId ?? 'unknown'
+  const missionId = attempt?.missionId ?? 'unknown'
+  const fact = `spawn failed after the Host activation request for ${name} (attempt ${attemptId}); no child id was recorded, so a child may exist`
+  const look = `tower_inspect({ view: "status", missionId: ${JSON.stringify(missionId)} })`
+  const nextAction = `do not retry the same name: the reservation was released but workspace artifacts were kept; inspect the preserved attempt ${attemptId} with ${look} and resolve its unknown outcome explicitly`
+  let text = String(refusal.message ?? refusal)
+  const suffixAt = text.lastIndexOf(' — next: ')
+  let head = suffixAt >= 0 ? text.slice(0, suffixAt) : text
+  const oldAdvice = 'the activation request was already in flight, so a worker may have been started; check tower_inspect (view: roster) before retrying the same name'
+  if (head.includes(oldAdvice)) head = head.replace(oldAdvice, fact)
+  if (!head.includes(fact)) head = `${head}; ${fact}`
+  refusal.message = `${head}; next: ${nextAction}`
+  refusal.nextAction = nextAction
+  const previous = refusal.details && typeof refusal.details === 'object' ? refusal.details : {}
+  refusal.details = {
+    ...previous,
+    agent: { ...(previous.agent && typeof previous.agent === 'object' ? previous.agent : {}), name, agentId: null },
+    attemptId,
+    missionId,
+    nextAction,
+  }
+}

@@ -576,7 +576,10 @@ export function refundRollbackFacts(refusal, rollback) {
  *   missionId: string,
  *   name: string,
  *   reservationId?: string,
+ *   attemptId?: string,
  *   placement?: { created?: boolean, worktree?: any, sandbox?: any, provisioning?: string, worktreeCreated?: boolean, worktreeCreatedAt?: number | null } | null,
+ *   preserveArtifacts?: boolean,
+ *   reviewCheckout?: string | null,
  * }} input
  * @returns {Promise<Record<string, string>>}
  */
@@ -587,6 +590,7 @@ export async function rollbackSpawnWrites(tower, input) {
     missionId: input.missionId,
     name: input.name,
     reservationId: input.reservationId,
+    ...(typeof input.attemptId === 'string' && input.attemptId.length > 0 ? { attemptId: input.attemptId } : {}),
   }).catch((error) => ({ released: false, reason: String(error?.message ?? error).slice(0, 160) }))
   facts.reservation = reservation.released === true ? 'released' : `kept: ${reservation.reason ?? 'unknown reason'}`
 
@@ -594,6 +598,11 @@ export async function rollbackSpawnWrites(tower, input) {
   const worktree = placement?.worktree ?? null
   if (!worktree?.path) {
     facts.worktree = 'none'
+  } else if (input.preserveArtifacts === true) {
+    // #451 F370-8 R494: after Host activation intent, a child may exist in
+    // this checkout. Rollback releases the reservation only; teardown, not a
+    // speculative unwind, later decides what happens to the artifacts.
+    facts.worktree = `kept at ${worktree.path}: Host activation was requested and the child may exist`
   } else if (placement?.worktreeCreated !== true) {
     // #237 R3 P1: the worktree branch reads the fact minted for the worktree,
     // never `placement.created` — for a reviewer that flag describes the detached
@@ -629,6 +638,8 @@ export async function rollbackSpawnWrites(tower, input) {
   const sandboxPath = typeof sandbox === 'string' ? sandbox : (sandbox?.path ?? sandbox?.id ?? null)
   if (!sandboxPath) {
     facts.sandbox = 'none'
+  } else if (input.preserveArtifacts === true) {
+    facts.sandbox = `kept at ${sandboxPath}: Host activation was requested and the child may exist`
   } else if (placement?.created !== true) {
     facts.sandbox = 'kept: reused by the mission before this pre-flight'
   } else {
@@ -648,6 +659,12 @@ export async function rollbackSpawnWrites(tower, input) {
         : cleanup === null
           ? 'none'
           : `kept at ${cleanupPath}: ${String(cleanup?.error ?? 'the sandbox cleanup did not complete').slice(0, 160)}`
+  }
+  // #451 F370-8 R495: a reviewer's detached checkout is its own artifact, not
+  // the borrowed mission worktree. Once activation was requested it may contain
+  // a live reviewer, so report its path beside the other preserved artifacts.
+  if (input.preserveArtifacts === true && typeof input.reviewCheckout === 'string' && input.reviewCheckout.length > 0) {
+    facts.reviewCheckout = `kept at ${input.reviewCheckout}: Host activation was requested and the child may exist`
   }
   return facts
 }

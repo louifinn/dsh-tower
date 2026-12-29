@@ -31,7 +31,12 @@ export const PLAN_ATTEMPT_OWNERSHIP_ACTIONS = Object.freeze(['acquire', 'transfe
 // They release manual ownership to the system scheduler and are the only
 // ownership actions allowed after a terminal failure or on a confirmed fence.
 export const PLAN_ATTEMPT_OWNERSHIP_CHOICES = Object.freeze(['return-for-retry', 'release-without-retry', 'release-ownership'])
-export const PLAN_ATTEMPT_OWNERSHIP_ACTION_KINDS = Object.freeze([...PLAN_ATTEMPT_OWNERSHIP_ACTIONS, ...PLAN_ATTEMPT_OWNERSHIP_CHOICES])
+// #451 F370-1: explicit tower-operator recovery action that cancels a scheduler
+// claim PROVEN never to have requested a Host launch. It is terminal history
+// (`cancelled`), keeps the scheduler owner, and is not a #450 manual release.
+export const PLAN_ATTEMPT_UNLAUNCHED_ACTION = 'cancel-unlaunched'
+export const PLAN_ATTEMPT_UNLAUNCHED_PROOFS = Object.freeze(['no-operational-attempt', 'operational-attempt-without-reservation'])
+export const PLAN_ATTEMPT_OWNERSHIP_ACTION_KINDS = Object.freeze([...PLAN_ATTEMPT_OWNERSHIP_ACTIONS, ...PLAN_ATTEMPT_OWNERSHIP_CHOICES, PLAN_ATTEMPT_UNLAUNCHED_ACTION])
 export const PLAN_ATTEMPT_SNAPSHOT_KEYS = Object.freeze(['planRevision', 'role', 'review', ...PLAN_SNAPSHOT_NODE_KEYS].sort())
 // #448: durable cancellation request intent recorded with the fence. The Host
 // outcome is recorded later and never proves the execution stopped.

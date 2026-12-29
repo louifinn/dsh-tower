@@ -19,9 +19,11 @@ import {
 } from './state.js'
 import {
   linkPlanAttemptRuntimeInState,
+  planAttemptById,
   planAttemptForAction,
   settlePlanAttemptInState,
 } from './attempts.js'
+import { reconcilePlanAttemptRecoveryInState } from './recovery.js'
 import { evaluateReviewEvidence } from './evidence.js'
 
 /** A pending spawn intent older than this without any attempt or roster row is a crash between intent and record. */
@@ -219,7 +221,7 @@ function endingKind(stateAttempt, row) {
  *    resume or edit changing the condition;
  *  - running rows for a mission that is now merged/abandoned/completed settle.
  * @param {Record<string, any>} draft
- * @param {{ now: number, config?: any, liveness?: any }} options
+ * @param {{ now: number, config?: any, liveness?: any, recoveryObservation?: any }} options
  * @returns {{ attention: Array<Record<string, any>>, activity: string[], changed: boolean }}
  */
 export function reconcileSchedulerDraft(draft, options) {
@@ -236,6 +238,7 @@ export function reconcileSchedulerDraft(draft, options) {
   const missions = Array.isArray(draft.missions) ? draft.missions : []
   const currentDigest = planDigest(missions)
   const ctx = { at: now, planRevision }
+
   /** @param {any} entry @param {string} state @param {string} [cause] @param {string} [detail] */
   const closeAttempt = (entry, state, cause, detail) => {
     if (!entry || (entry.state !== 'pending' && entry.state !== 'started')) return
@@ -340,13 +343,48 @@ export function reconcileSchedulerDraft(draft, options) {
       const stateEnded = Boolean(stateAttempt && stateAttempt.endedAt !== undefined && stateAttempt.endedAt !== null)
       const rowLive = Boolean(rowForAction && LIVE_ROSTER(draft, rowForAction))
       const missionDone = Boolean(mission && (['merged', 'abandoned'].includes(mission.status) || (isWorkerSpawn && mission.status === 'completed')))
-      if (!stateAttempt && !rowLive && (pending.planRevision !== planRevision || (typeof pending.digest === 'string' && pending.digest !== currentDigest))) {
+      // #451: only a durable attempt minted for this exact scheduler action is
+      // ownership. A pending marker alone is a scheduling reservation.
+      const linkedAttempt = planAttemptForAction(draft.plan, { actionId: pending.actionId, missionId: pending.missionId, role })
+      const pendingDeferred = pending.deferredAt !== undefined && pending.claimedAt === undefined
+      if (!linkedAttempt && !stateAttempt && !rowLive && (pending.planRevision !== planRevision || (typeof pending.digest === 'string' && pending.digest !== currentDigest))) {
         // A never-started (e.g. cold-owner deferred) intent whose plan revision
         // or digest changed is superseded: no side effect may occur and no
         // death is fabricated. A fresh tick re-evaluates the new plan.
         closeAttempt(tracked, 'cancelled', 'superseded', `plan content/revision changed before action ${pending.actionId} executed`)
         scheduler.running = scheduler.running.filter((run) => run.actionId !== pending.actionId && run.attemptId !== pending.actionId)
         activity.push(`scheduler: pending ${pending.kind} ${pending.actionId} for ${pending.missionId} superseded by plan revision ${planRevision} before execution`)
+        changed = true
+        continue
+      }
+      if (linkedAttempt && linkedAttempt.state !== 'active') {
+        // A pending marker whose durable attempt is already fenced/terminal is
+        // stale projection only: retire it without settling/quarantining the
+        // immutable record and without fabricating a death.
+        scheduler.running = scheduler.running.filter((run) => run.actionId !== pending.actionId && run.attemptId !== pending.actionId)
+        if (tracked && (tracked.state === 'pending' || tracked.state === 'started')) {
+          tracked.state = 'cancelled'
+          tracked.endedAt = now
+          tracked.cause = 'superseded'
+          tracked.detail = boundPlanText(`pending marker retired: durable attempt ${linkedAttempt.attemptId} is already ${linkedAttempt.state}`, 300)
+          tracked.planAttemptId = linkedAttempt.attemptId
+        }
+        activity.push(`scheduler: pending ${pending.kind} ${pending.actionId} for ${pending.missionId} retired; durable attempt ${linkedAttempt.attemptId} is already ${linkedAttempt.state}`)
+        changed = true
+        continue
+      }
+      if (linkedAttempt && linkedAttempt.state === 'active' && !stateEnded && !pendingDeferred && !rowLive &&
+        !missionDone && !(!isWorkerSpawn && mission && reviewerVerdictRecorded(mission))) {
+        // #451: a recorded durable attempt with no runtime identity/live row
+        // is explicit pending/unknown; never fabricate death/crash or retry.
+        scheduler.running = scheduler.running.filter((run) => run.actionId !== pending.actionId && run.attemptId !== pending.actionId)
+        if (tracked && (tracked.state === 'pending' || tracked.state === 'started')) {
+          tracked.state = 'started'
+          tracked.startedAt = tracked.startedAt ?? now
+          tracked.planAttemptId = linkedAttempt.attemptId
+          tracked.detail = boundPlanText(`durable attempt ${linkedAttempt.attemptId} remains active without a verified live runtime identity; recovery observation records unknown, no death or duplicate`, 300)
+        }
+        activity.push(`scheduler: ${pending.actionId} for ${pending.missionId} in-flight marker retired; durable attempt ${linkedAttempt.attemptId} stays active under recovery observation, no death or duplicate`)
         changed = true
         continue
       }
@@ -414,7 +452,9 @@ export function reconcileSchedulerDraft(draft, options) {
         continue
       }
       const rowEnded = Boolean(rowForAction) && !LIVE_ROSTER(draft, rowForAction)
-      if (stateEnded || rowEnded) {
+      // Only an already-recorded operational ending is a confirmed end; absent
+      // liveness/roster alone never settles a durable active attempt (#451).
+      if (stateEnded) {
         const label = endingKind(stateAttempt, rowForAction)
         const deliberate = label === 'interrupted'
         closeAttempt(tracked, deliberate ? 'cancelled' : 'died', deliberate ? 'interrupted' : label === 'unfinished' ? 'report-without-completion' : 'crash', `scheduled ${role} for ${pending.missionId} ended before it was observed running (${label}${stateAttempt?.attemptId ? `, attempt ${stateAttempt.attemptId}` : ''}${rowForAction?.state ? `, roster ${rowForAction.state}` : ''})`)
@@ -449,63 +489,29 @@ export function reconcileSchedulerDraft(draft, options) {
         changed = true
         continue
       }
-      if (stateAttempt || (tracked && tracked.state !== 'pending')) {
-        // An activation is recorded but its roster row has not appeared yet:
-        // hold the intent briefly (the spawn is still recording), then fall
-        // through to the crash grace below.
-        if (age < SCHEDULER_PENDING_GRACE_MS) {
-          keepPending.push(pending)
-          continue
-        }
-      }
-      const deferredUnclaimed = pending.deferredAt !== undefined && pending.claimedAt === undefined
-      if (age >= SCHEDULER_PENDING_GRACE_MS && !deferredUnclaimed) {
-        const entry = tracked ?? {
-          attemptId: pending.actionId,
-          missionId: pending.missionId,
-          role,
-          state: 'pending',
-          createdAt: pending.createdAt ?? now,
-          planRevision: pending.planRevision ?? planRevision,
-        }
-        if (!tracked) {
-          scheduler.attempts.push(entry)
-          changed = true
-        }
-        closeAttempt(entry, 'died', 'crash', `no activation or roster record within ${SCHEDULER_PENDING_GRACE_MS}ms of recording the spawn intent`)
-        scheduler.running = scheduler.running.filter((run) => run.actionId !== pending.actionId && run.attemptId !== pending.actionId)
-        if (isWorkerSpawn && mission && ['planned', 'active'].includes(mission.status)) {
-          mission.status = 'paused'
-          mission.pauseCause = 'failure'
-          mission.updatedAt = now
-          changed = true
-        }
-        if (!isWorkerSpawn && mission) {
-          const kind = 'reviewer-crash-no-record'
-          const hold = reviewerHold(mission, kind, `spawn intent ${pending.actionId} for ${mission.id} recorded no activation or roster record within the grace window; held until an explicit human/tower resume or edit`)
-          raiseAttention(scheduler, {
-            key: `hold:${mission.id}:${hold.kind}:${hold.at}`,
-            kind: hold.kind,
-            missionId: mission.id,
-            reason: hold.reason,
-            planRevision,
-            at: now,
-          }, ctx, attention)
-        } else {
-          raiseAttention(scheduler, {
-            key: `spawn-crash:${pending.missionId}:${pending.actionId}`,
-            kind: 'worker-crash-no-record',
-            missionId: pending.missionId,
-            reason: `spawn intent ${pending.actionId} for ${pending.missionId} has no activation record after the grace window; the node was paused, never re-spawned`,
-            planRevision,
-            at: now,
-          }, ctx, attention)
-        }
-        activity.push(`scheduler: spawn intent ${pending.actionId} for ${pending.missionId} reconciled as a crash (no record); ${isWorkerSpawn ? 'node paused' : 'reviewer held'}, no retry`)
-        changed = true
+      if (pendingDeferred) {
+        // A cold-owner deferral is an explicit pending wait, never a crash.
+        keepPending.push(pending)
         continue
       }
-      keepPending.push(pending)
+      // #451: a pending intent with no durable attempt is not ownership/death; discard orphan/paused/past-grace without faking an attempt, death, hold or pause.
+      const orphanClaimed = pending.claimedAt !== undefined
+      const nodeAttempt = [...(Array.isArray(draft.plan?.attemptLog) ? draft.plan.attemptLog : [])].reverse().find((entry) => entry && entry.missionId === pending.missionId)
+      const nodeOwnedElsewhere = Boolean(nodeAttempt && (nodeAttempt.state === 'active' || nodeAttempt.state === 'fenced') && nodeAttempt.attemptId !== linkedAttempt?.attemptId)
+      const workflowPaused = scheduler.workflow?.status === 'paused'
+      if (!orphanClaimed && !nodeOwnedElsewhere && !workflowPaused && age < SCHEDULER_PENDING_GRACE_MS) {
+        keepPending.push(pending)
+        continue
+      }
+      scheduler.running = scheduler.running.filter((run) => run.actionId !== pending.actionId && run.attemptId !== pending.actionId)
+      if (tracked && (tracked.state === 'pending' || tracked.state === 'started')) {
+        tracked.state = 'cancelled'
+        tracked.endedAt = now
+        tracked.cause = 'superseded'
+        tracked.detail = boundPlanText('never-started pending intent had no durable attempt; discarded on recovery (no ownership, no death record)', 300)
+      }
+      activity.push(`scheduler: pending ${pending.kind} ${pending.actionId} for ${pending.missionId} had no durable attempt; never-started intent discarded (${orphanClaimed ? 'orphan claim' : 'grace expired'}), no ownership/death/retry`)
+      changed = true
       continue
     }
     if (pending.kind === 'merge') {
@@ -562,6 +568,31 @@ export function reconcileSchedulerDraft(draft, options) {
       keepRunning.push(run)
       continue
     }
+    // #451: durable plan-attempt authority preempts derived run death. A
+    // fenced attempt stays non-owning history; a manual-owned attempt is never
+    // scheduler-tracked; a terminal attempt settles only its projection; an
+    // active scheduler attempt is never settled as dead from liveness/roster
+    // absence (only an already-recorded operational ending may do that).
+    const linkedAttempt = (typeof run.planAttemptId === 'string' ? planAttemptById(draft.plan, run.planAttemptId) : null) ??
+      planAttemptForAction(draft.plan, { actionId: run.actionId ?? run.attemptId, missionId: run.missionId, role: run.role })
+    if (linkedAttempt && linkedAttempt.state === 'fenced') {
+      keepRunning.push(run)
+      continue
+    }
+    if (linkedAttempt && linkedAttempt.state === 'terminal') {
+      if (tracked && (tracked.state === 'pending' || tracked.state === 'started')) {
+        tracked.state = 'settled'
+        tracked.endedAt = now
+        tracked.cause = 'report'
+        tracked.planAttemptId = linkedAttempt.attemptId
+      }
+      changed = true
+      continue
+    }
+    if (linkedAttempt && linkedAttempt.owner === 'manual') {
+      changed = true
+      continue
+    }
 
     if (isWorkerRole(run.role)) {
       if (['merged', 'abandoned'].includes(mission.status)) {
@@ -577,6 +608,12 @@ export function reconcileSchedulerDraft(draft, options) {
       }
       const stateAttempt = resolveStateAttempt(run, tracked)
       const stateEnded = Boolean(stateAttempt && stateAttempt.endedAt !== undefined && stateAttempt.endedAt !== null)
+      if (linkedAttempt && linkedAttempt.state === 'active' && !stateEnded) {
+        // Keep the run truthfully tracked; recovery reconciliation below owns
+        // the live/qunknown projection and never fabricates death or retry.
+        keepRunning.push(run)
+        continue
+      }
       const observed = livenessEntry(liveness, run.agentId ?? rowForRun?.agentId)
       if (!stateEnded && rowLive) {
         if (observed.state === 'live') {
@@ -660,6 +697,10 @@ export function reconcileSchedulerDraft(draft, options) {
       }
       const stateAttempt = resolveStateAttempt(run, tracked)
       const stateEnded = Boolean(stateAttempt && stateAttempt.endedAt !== undefined && stateAttempt.endedAt !== null)
+      if (linkedAttempt && linkedAttempt.state === 'active' && !stateEnded) {
+        keepRunning.push(run)
+        continue
+      }
       const observed = livenessEntry(liveness, run.agentId ?? rowForRun?.agentId)
       if (!stateEnded && rowLive && observed.state === 'live') {
         if (run.phase !== 'running' && run.phase !== 'pending') {
@@ -716,6 +757,10 @@ export function reconcileSchedulerDraft(draft, options) {
   scheduler.running = keepRunning
   // Prune dispatched markers whose run is settled or absent.
   scheduler.pending = scheduler.pending.filter((pending) => pending.dispatched !== true || scheduler.running.some((run) => run.actionId === pending.actionId))
+  // #451: persist fresh observation outcomes onto durable active attempts and
+  // reconcile scheduler projections without minting/transferring/spawning.
+  const recoveryReconciled = reconcilePlanAttemptRecoveryInState(draft, { now, ...(options && Object.prototype.hasOwnProperty.call(options, 'recoveryObservation') ? { observation: options.recoveryObservation } : {}) })
+  if (recoveryReconciled.changed) { changed = true; activity.push(...recoveryReconciled.activity) }
   // Prune the bounded attempt ledger: keep the newest SCHEDULER_ATTEMPTS_LIMIT.
   if (scheduler.attempts.length > SCHEDULER_ATTEMPTS_LIMIT) {
     scheduler.attempts = scheduler.attempts.slice(scheduler.attempts.length - SCHEDULER_ATTEMPTS_LIMIT)

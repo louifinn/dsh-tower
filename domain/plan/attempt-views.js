@@ -70,6 +70,11 @@ export function projectPlanAttemptMetadata(attempt) {
     ...(attempt.terminalReceipt ? { terminalReceiptId: attempt.terminalReceipt.receiptId } : {}),
     ...(Array.isArray(attempt.quarantine) && attempt.quarantine.length > 0 ? { quarantineCount: attempt.quarantine.length } : {}),
     ...(choice ? { ownershipChoice: choice.action, ownershipChoiceAt: choice.at } : {}),
+    ...(isPlainObject(attempt.recovery) ? {
+      recoveryOutcome: attempt.recovery.outcome,
+      recoveryReason: attempt.recovery.reason,
+      recoveryObservedAt: attempt.recovery.observedAt,
+    } : {}),
   }
 }
 
@@ -252,5 +257,6 @@ export function replayPlanAttempt(plan, attemptId, options = {}) {
     ...(attempt.cancellation ? { cancellation: operator ? structuredClone(attempt.cancellation) : { ...attempt.cancellation } } : {}),
     ...(attempt.terminalReceipt ? { terminalReceipt: projectTerminalReceipt(attempt.terminalReceipt, operator) } : {}),
     ...(Array.isArray(attempt.quarantine) ? { quarantine: projectQuarantine(attempt.quarantine, operator) } : {}),
+    ...(isPlainObject(attempt.recovery) ? { recovery: structuredClone(attempt.recovery) } : {}),
   }
 }

@@ -45,6 +45,33 @@ async function scaffold(overrides = {}, options = {}) {
   return { ...harness, rt }
 }
 
+/**
+ * #451: simulate a Host-confirmed ending of the real operational attempt (the
+ * started row's endedAt is null before ending). An observation-only absent
+ * roster/liveness signal is never a confirmed death; these snapshot tests need
+ * a genuinely terminal failed attempt before editing future supply.
+ */
+async function settleFakeWorkerConfirmed(tower, name, outcome = {}) {
+  await settleFakeWorker(tower, name, outcome)
+  await tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    const row = (state.roster ?? []).find((entry) => entry.name === name)
+    const started = (state.attempts ?? []).find((entry) => entry.rosterName === name && entry.state === 'started')
+    if (started) {
+      started.state = 'ended'
+      started.cause = outcome.cause ?? 'crash'
+      started.endedAt = Date.now()
+      started.at = started.endedAt
+      if (outcome.code) started.code = outcome.code
+    }
+    if (row && outcome.state) row.state = outcome.state
+    state.revision += 1
+    state.updatedAt = Date.now()
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+  })
+}
+
 async function ensureFakeBranch(vcs, missionId) {
   const branch = `tower/${missionId}-fake`
   const worktree = `${PLAN_WORKTREES}/${missionId}`
@@ -317,7 +344,7 @@ test('later edits leave old attempt snapshots byte-identical; a new attempt from
   const oldDigest = oldAttempt.inputDigest
   assert.equal(oldAttempt.planRevision, 1)
   // Worker dies -> node paused, attempt terminal failed with id/frozen revision.
-  await settleFakeWorker(tower, workerRow(state, 'M1').name, { cause: 'crash', state: 'failed' })
+  await settleFakeWorkerConfirmed(tower, workerRow(state, 'M1').name, { cause: 'crash', state: 'failed' })
   tick = await tickScheduler(tower, { now: 4100 })
   state = await tower.load()
   assert.equal(state.missions[0].status, 'paused')
@@ -828,7 +855,7 @@ test('role redaction: a non-operator worker sees only its own attempt binding, n
   assert.equal(before.gateBindings.M1.attemptId, workerA.attemptId)
   // A crashes; the node is paused; a later accepted revision reopens future work
   // and the scheduler mints a fresh successor attempt B.
-  await settleFakeWorker(tower, rowA.name, { cause: 'crash', state: 'failed' })
+  await settleFakeWorkerConfirmed(tower, rowA.name, { cause: 'crash', state: 'failed' })
   await tickScheduler(tower, { now: 11_100 })
   await hotEditPlan(tower, {
     expectedRevision: 1,
@@ -952,7 +979,7 @@ test('an old reviewer attempt cannot bind a clean verdict or evidence run to a s
   // RA ends without a verdict; its roster registration stays behind. Pause the
   // scheduler while reconciling so it does not immediately launch a replacement
   // for A before the successor revision exists.
-  await settleFakeWorker(tower, reviewerAttemptA.runtimeRefs.rosterName, { cause: 'report', state: 'inactive' })
+  await settleFakeWorkerConfirmed(tower, reviewerAttemptA.runtimeRefs.rosterName, { cause: 'report', state: 'inactive' })
   await pauseScheduler(tower, { reason: 'reviewer ended without verdict; keep its registration for the successor scenario' })
   await tickScheduler(tower, { now: 14_110 })
   state = await tower.load()

@@ -12,8 +12,9 @@ import { workerBriefing, reviewerBriefing } from './briefing.js'
 import { buildActivationSpec } from './host-contract.js'
 import { cleanupReviewCheckout, removeReviewCheckout } from './reviewCheckout.js'
 import { refundRollbackFacts, rollbackSpawnWrites } from './provision.js'
-import { isSpawnPreflightPhase } from './spawn-deadline.js'
+import { describeUncertainChild, isSpawnPreflightPhase } from './spawn-deadline.js'
 import { startActivationWithFallback } from './spawn-routing.js'
+import { recordActivationRequest } from './activation-request.js'
 import { assignmentFromRoutingError } from '../domain/routing/fallback.js'
 import { modelAssignmentView } from '../domain/routing/provenance.js'
 
@@ -453,6 +454,7 @@ export async function activateAndRecordSpawn(input) {
   let attempt = null
   /** @type {Record<string, any> | null} */
   let planOwnership = null
+  let activationIntent = null, preservedUncertainChild = false
   try {
     // #237 R2 P1: the reservation and the activation are writes, so they start
     // by re-checking that the pre-flight is still live. A deadline that expires
@@ -486,6 +488,8 @@ export async function activateAndRecordSpawn(input) {
       ...(worktreeOverride ? { worktree: worktreeOverride } : {}),
     })
     assertLive('activate')
+    // #451 F370-5: durable Host activation intent BEFORE either branch calls startActivation.
+    activationIntent = await recordActivationRequest(tower, { attemptId: attempt?.attemptId ?? '', missionId: mission.id, rosterName: name })
     if (routingPlan) {
       // ADR 0027: only this pre-start activation call may advance through the
       // planned direct fallback candidates. Once it returns, the child is
@@ -573,6 +577,7 @@ export async function activateAndRecordSpawn(input) {
         reservation: `kept: the child ${agentId} was started before the refusal, and its roster row records the failure`,
         worktree: worktree?.path ? `kept: the worker was given ${worktree.path}` : 'none',
         sandbox: sandboxPath ? `kept: the worker was given the survey sandbox${typeof sandbox === 'string' ? ` at ${sandbox}` : ''}` : 'none',
+        ...(review?.path ? { reviewCheckout: `kept: the reviewer was given ${review.path}` } : {}),
       })
       await tower
         .recordSpawnOutcome({
@@ -608,28 +613,30 @@ export async function activateAndRecordSpawn(input) {
       releaseCancellationForCleanup(tower)
       throw refusal
     }
+    // #451 R494: after Host activation intent a child may exist. Release the
+    // reservation, keep artifacts and park the marked attempt as unknown.
+    const uncertainChild = activationIntent?.activationRequestedAt != null && !agentId
     if (refusal) {
+      if (uncertainChild) preservedUncertainChild = true
       const rollback = await rollbackSpawnWrites(tower, {
         missionId: mission.id,
         name,
         reservationId: reserved?.reservationId,
+        attemptId: attempt?.attemptId,
+        preserveArtifacts: uncertainChild,
+        reviewCheckout: review?.path ?? review?.checkout ?? null,
         placement: placement ?? { created, worktree, sandbox, provisioning, worktreeCreated: false, worktreeCreatedAt: null },
       })
       refundRollbackFacts(refusal, rollback)
-      // #265: the writes are rolled back, so there is no roster row to fail —
-      // but the attempt still ended and the tower still gets one message.
-      await closeAttempt(
-        tower,
-        attempt,
-        DEATH_CAUSE.cancelled,
-        refusal,
-        'refused before activation returned',
-        false,
-        refusal,
-      )
-      // #237 R3 P1: the rollback released the reservation, so a row-based
-      // cleanup would find nothing and leak the checkout.
-      await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
+      if (uncertainChild) {
+        await closeAttempt(tower, attempt, DEATH_CAUSE.unknown,
+          `activation was requested but the spawn failed before a child id was recorded; the child may exist: ${String(error?.message ?? error)}`,
+          'failed after activation request; outcome unknown', false, error)
+        describeUncertainChild(refusal, attempt)
+      } else {
+        await closeAttempt(tower, attempt, DEATH_CAUSE.cancelled, refusal, 'refused before activation returned', false, refusal)
+      }
+      if (!uncertainChild) await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
       releaseCancellationForCleanup(tower)
       throw refusal
     }
@@ -661,7 +668,7 @@ export async function activateAndRecordSpawn(input) {
     await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
     throw error
   } finally {
-    if (!completed && typeof onAbort === 'function') {
+    if (!completed && !preservedUncertainChild && typeof onAbort === 'function') {
       await Promise.resolve(onAbort({ agentId, entry, attempt })).catch(() => {})
     }
   }
