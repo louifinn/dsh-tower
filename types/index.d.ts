@@ -1610,7 +1610,15 @@ export type AutomaticEventType =
   | 'tower.mission.pr-stale'
   | 'tower.mission.pr-closed'
 
-/** Recorded outcome of one best-effort wake attempt for an automatic event. */
+/**
+ * Recorded outcome of one best-effort wake attempt for an automatic event.
+ * #449/R487 F368-1: a wake refused by durable plan-attempt authority is
+ * reported by `flushAutomaticEventWakes` as `{ attempted: false, delivery:
+ * 'skipped', reason: 'plan-attempt-fenced', attemptId?, missionId?, role?,
+ * stopStatus?, confirmedStop? }` (or `plan-authority-unavailable` when the
+ * ledger cannot be read) without calling Host followup/steer; like every
+ * never-attempted skip it writes no durable wake marker and no job notifiedAt.
+ */
 export interface AutomaticEventWake {
   attempted: boolean
   delivery: 'followup' | 'steer' | 'skipped'
@@ -1879,12 +1887,14 @@ export type PlanAttemptRole = 'worker' | 'reviewer'
 export type PlanAttemptOwner = 'scheduler' | 'manual'
 
 /**
- * #445/#448: lifecycle authority state of an attempt. `active` may commit its
- * first terminal outcome; `fenced` is permanent authority revocation committed
- * by an explicit stop BEFORE any Host cancellation call (never terminal, never
- * writable again, never unfenced by a Host error/timeout/callback/restart);
- * `terminal` is the immutable accepted outcome. Confirmed-stop evidence and
- * replacement eligibility are #449.
+ * #445/#448/#449: lifecycle authority state of an attempt. `active` may commit
+ * its first terminal outcome; `fenced` is permanent authority revocation
+ * committed by an explicit stop BEFORE any Host cancellation call (never
+ * terminal, never writable again, never unfenced by a Host error/timeout/
+ * callback/restart). A fenced attempt may append confirmed-stop evidence but
+ * stays `fenced` forever; only confirmed stop makes replacement eligible.
+ * `terminal` is the immutable accepted outcome and can never be fenced or
+ * confirmed-stopped.
  */
 export type PlanAttemptState = 'active' | 'fenced' | 'terminal'
 
@@ -2063,9 +2073,88 @@ export interface PlanAttemptQuarantineRecord {
 }
 
 /**
+ * #449: identity the confirmed-stop observation is bound to. `agentId` is the
+ * runtime agent/session id recorded on the fenced attempt; `rosterName` and
+ * `parentSessionId` identify the bound roster row and the Host parent catalog
+ * that was read. `sessionId` is the attempt runtime session id or explicit
+ * `"unknown"`. No prompt/output/transcript is stored.
+ */
+export interface PlanAttemptConfirmedStopIdentity {
+  agentId: string
+  rosterName: string
+  parentSessionId: string
+  sessionId: string
+  planAttemptId?: string
+}
+
+/**
+ * #449: immutable confirmed-stop evidence appended to a `fenced` attempt. It is
+ * recorded ONLY from a fresh authoritative Host subagent-catalog observation
+ * that is bound to this attempt identity/time and explicitly reports the child
+ * `inactive`. Timeout, callback return/error, roster/catalog absence, unreadable
+ * catalog, restart or the fence alone never produce this record. It never
+ * unfences, terminalizes or completes the attempt; `terminalOutcome` stays
+ * `"unknown"` and `state` stays `"fenced"`.
+ */
+export interface PlanAttemptConfirmedStopRecord {
+  action: 'confirmed-stop'
+  attemptId: string
+  missionId: string
+  source: 'host.subagent-catalog.listDescendants'
+  ref: string
+  /** Clock instant at which the fresh Host observation started. */
+  observedAt: number
+  /** Clock instant at which the state-locked confirmation committed. */
+  recordedAt: number
+  outcome: 'stopped'
+  evidence: 'catalog-activity-inactive'
+  identity: PlanAttemptConfirmedStopIdentity
+  actor: string
+  role: string
+}
+
+/** #449: bounded receipt returned by `agent.confirmStop`. */
+export interface PlanAttemptConfirmedStopReceipt extends PlanAttemptConfirmedStopRecord {
+  receiptId: string
+  kind: 'plan-attempt-confirmed-stop'
+  state: 'fenced'
+  terminal: false
+}
+
+/**
+ * #449: derived operator read projection for one node whose latest non-terminal
+ * attempt is fenced (`mission.planDag.stopGates` / `mission.schedulerStatus`).
+ * Unconfirmed: `status: "unconfirmed"`, `condition: "terminating/draining"`,
+ * awaited fact and `action` = `agent.confirmStop`, replacement refused. Confirmed:
+ * `status: "confirmed-stopped"`, `condition: "stopped"`, `awaited: null`,
+ * replacement allowed only with a new attempt id/current snapshot/new runtime
+ * identity. `state` stays `"fenced"`; this is never a completed outcome.
+ */
+export interface PlanConfirmedStopGate {
+  attemptId: string
+  missionId: string
+  role: PlanAttemptRole
+  owner: PlanAttemptOwner
+  state: 'fenced'
+  status: 'unconfirmed' | 'confirmed-stopped'
+  condition: 'terminating/draining' | 'stopped'
+  confirmed: boolean
+  awaited: string | null
+  action:
+    | { method: 'agent.confirmStop'; args: { attemptId: string } }
+    | { method: 'agent.spawn'; args: { missionId: string; role: PlanAttemptRole }; alternative: { method: 'agent.takeover'; args: { missionId: string; role: PlanAttemptRole } } }
+  replacement:
+    | { allowed: false; blockedBy: 'confirmed-stop-required'; guidance: string }
+    | { allowed: true; requires: 'new-attempt'; guidance: string }
+  fence: PlanAttemptFenceRecord | Record<string, unknown>
+  confirmedStop?: PlanAttemptConfirmedStopRecord | Record<string, unknown>
+}
+
+/**
  * #448: durable fence receipt returned by `agent.interrupt` (also in duplicate
  * repeat and pending/timeout responses). Fencing is authority revocation, not
- * confirmed stop; the node remains terminating/parked for #449 recovery.
+ * confirmed stop; the node remains terminating/draining until a separate
+ * `agent.confirmStop` records fresh authoritative Host evidence.
  */
 export interface PlanAttemptFenceReceipt {
   receiptId: string
@@ -2175,6 +2264,8 @@ export interface PlanAttemptRecord {
   fence?: PlanAttemptFenceRecord
   /** #448: present only on `fenced` attempts; first Host outcome annotation, never proof of stop. */
   cancellation?: PlanAttemptCancellationRecord
+  /** #449: immutable fresh authoritative Host confirmed-stop evidence on a fenced attempt; never on active/terminal. */
+  confirmedStop?: PlanAttemptConfirmedStopRecord
   /** #448: present on newly accepted `terminal` attempts (legacy terminal records may omit it). */
   terminalReceipt?: PlanAttemptTerminalReceipt
   /** #448: append-only quarantined late/conflicting/non-owning history on fenced or terminal attempts only. */
@@ -2184,11 +2275,19 @@ export interface PlanAttemptRecord {
 }
 
 /**
- * #445/#448: compact attempt metadata list entry (`mission.planDag.planAttempts.entries[]`), never the snapshot body,
- * operator fence reasons or quarantine payloads. `fencedAt`/`terminalReceiptId`/`quarantineCount` are additive counts/receipt refs.
+ * #445/#448/#449: compact attempt metadata list entry (`mission.planDag.planAttempts.entries[]`), never the snapshot body,
+ * operator fence reasons or quarantine payloads. `fencedAt`/`stopState`/`confirmedStopped*`/
+ * `terminalReceiptId`/`quarantineCount` are additive refs. A confirmed-stopped fenced attempt
+ * keeps `terminalOutcome: "unknown"` and is distinct from a completed attempt.
  */
 export type PlanAttemptMetadata = Pick<PlanAttemptRecord, 'attemptId' | 'missionId' | 'role' | 'missionKind' | 'owner' | 'state' | 'planRevision' | 'inputDigest' | 'terminalOutcome' | 'terminalAt' | 'terminalDetail'> & {
   fencedAt?: number
+  /** #449: present on fenced attempts only; distinguishes terminating/draining from confirmed stopped. */
+  stopState?: 'terminating-unconfirmed' | 'confirmed-stopped'
+  confirmedStopped?: true
+  confirmedStoppedAt?: number
+  confirmedStopSource?: PlanAttemptConfirmedStopRecord['source']
+  confirmedStopOutcome?: PlanAttemptConfirmedStopRecord['outcome']
   terminalReceiptId?: string
   quarantineCount?: number
 }
@@ -2399,7 +2498,12 @@ export interface SchedulerPendingRecord {
   deferredAt?: number
 }
 
-/** One tracked scheduler run; `unverified` means Host liveness is unknown/unreadable and is never live proof. */
+/**
+ * One tracked scheduler run; `unverified` means Host liveness is unknown/unreadable and is never live proof.
+ * #449/R487 F368-2: a run whose current plan attempt is `fenced` may survive here while Host still reports
+ * the child live, but the scheduler projection still blocks the node as `terminating`/`awaiting-replacement`
+ * with `plan-attempt-terminating`/`plan-attempt-stopped` attention and admits no action or duplicate launch.
+ */
 export interface SchedulerRunningRecord {
   missionId: string
   role: 'worker' | 'reviewer'

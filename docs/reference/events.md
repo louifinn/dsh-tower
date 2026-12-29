@@ -141,11 +141,30 @@ Job settlements in every terminal state (`completed`, `failed`, `cancelled`, `un
 `job.settled` event with one notice and at most one best-effort wake attempt: idle live owners get
 `followup`, busy live owners get `steer`, and absent or cold owners are notice-only.
 
+**Fenced plan identities are never woken again (#449/R487 F368-1).** Before any Host lookup or
+`followup`/`steer`, the single automatic wake/flush seam (`flushAutomaticEventWakes`, reached by job
+settlement, pending drains and direct `human.answer` or other catalog events) reads fresh durable
+state through `tower.load({ persist: false })` and checks `plan.attemptLog[]` authority. A recipient
+`recipientAgentId` bound to any `fenced` plan attempt — by its durable `runtimeRefs.agentId` /
+`runtimeRefs.sessionId`, or by a roster row stamped with that fenced attempt id — is refused for
+every event type and every job status. The rule covers both an unconfirmed fence and a confirmed-stop
+attempt superseded by a newer replacement. It depends only on the durable attempt ledger: Host
+catalog `inactive` (only idle/resumable state) and roster status never supply or bypass authority.
+The flush reports `{ eventId, attempted: false, delivery: 'skipped', reason: 'plan-attempt-fenced',
+attemptId, missionId, role, stopStatus: 'terminating-unconfirmed' | 'confirmed-stopped',
+confirmedStop }` and never calls `agents.get`, `followup` or `steer` for that identity. Because no
+attempt occurred, this skip writes **no** `event.wake` marker and no job `notifiedAt` (the same
+never-attempted rule as an absent owner or missing agents service); the event and its durable inbox
+notice remain committed. If durable authority cannot be read at all, the wake fails closed with the
+same shape and reason `plan-authority-unavailable` (no Host call, no marker write). An unfenced live
+owner — including the fresh replacement attempt — is still woken by the ordinary idle→`followup` /
+busy→`steer` rule.
+
 The automatic-event layer also provides an internal bounded cursor read service
 `event.list({ after?, limit?, type?, missionId? })` (default 20, maximum 100 rows; tower sees all
 retained rows, other roles only rows addressed to them), with service-layer descriptors in
 `domain/facade-contract.js`. It is **not** one of the
-65 model-facing `tower_script` methods in this build (the facade ACL in `domain/facade/acl.js` is
+66 model-facing `tower_script` methods in this build (the facade ACL in `domain/facade/acl.js` is
 authoritative): automatic events reach the model as durable inbox notices carrying `eventId` and
 `eventType`, read with `inbox.list({ ... })` (pure read) and acknowledged with `inbox.ack({ ... })`.
 Job reads are `job.list({ status?, kind?, missionId?, limit?, offset? })` (default 20, maximum 100;

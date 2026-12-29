@@ -13,6 +13,7 @@ import { AUTO_EVENT_FROM, assertAutomaticEventType } from '../domain/automatic-e
 import { markAutomaticEventWake } from '../app/auto-events.js'
 import { withCallContext } from '../adapters/call-context.js'
 import { boundJobWakeSummary, buildJobWakeMessage, wakeLiveOwner, JOB_WAKE_SUMMARY_MAX } from './job-wake.js'
+import { planWakeAuthorityRefusal } from '../domain/plan/confirmed-stop.js'
 
 /** Source kind on a non-job automatic-event wake UserMessage. */
 export const AUTO_EVENT_WAKE_SOURCE_KIND = AUTO_EVENT_FROM
@@ -67,6 +68,24 @@ export function buildAutomaticWakeMessage(event) {
  * write is one short best-effort transaction; its failure never changes or
  * rolls back the committed state/event/notice. A skipped lookup (no agents
  * service, absent/cold owner) writes no marker: there was no attempt to retry.
+ *
+ * #449/R487 F368-1: before ANY Host handoff, every automatic-event wake (job
+ * settlement, human.answer or any other catalog event, and every pending-event
+ * flush) is gated on fresh durable plan-attempt authority. The gate reads
+ * `tower.load({ persist: false })` and refuses when the event recipient agent
+ * id is bound to any fenced plan attempt in `plan.attemptLog[]`, including a
+ * historical confirmed-stopped attempt superseded by a newer replacement.
+ * Host catalog `inactive` is only idle/resumable, so it is never consulted
+ * here: the durable fence alone forbids waking the old identity again. A
+ * refusal reports `{eventId, attempted:false, delivery:'skipped', reason:
+ * 'plan-attempt-fenced', attemptId, missionId, role, stopStatus,
+ * confirmedStop}`, never looks up or calls followup/steer, and writes NO
+ * `event.wake` marker and no `job.notifiedAt` — exactly like the existing
+ * never-attempted skips, because no attempt occurred and a fence is permanent
+ * (there is nothing to retry). The durable event and its inbox notice stay
+ * committed. If durable authority cannot be read the wake fails closed the
+ * same way with reason `plan-authority-unavailable` (no Host call, no write).
+ * Both authority skips are latched per Tower instance like every other skip.
  * @param {any} ctx existing Cordis context (optional ctx.get('agents'))
  * @param {any} tower fresh/mutating Tower instance
  * @param {{ events?: any[], disposed?: boolean, now?: () => number }} [options]
@@ -116,13 +135,37 @@ export async function flushAutomaticEventWakes(ctx, tower, options = {}) {
       outcomes.push({ eventId: event.id, attempted: false, delivery: 'skipped', reason: 'wake-message-invalid' })
       continue
     }
+    const ownerId = typeof event.recipientAgentId === 'string' ? event.recipientAgentId : ''
+    // #449/R487 F368-1: authoritative durable plan-attempt gate. Nothing below
+    // this point may reach the Host agents registry for a fenced identity.
+    /** @type {any} */
+    let authorityState
+    try {
+      if (!tower || typeof tower.load !== 'function') throw new TypeError('durable state loader is unavailable')
+      authorityState = await tower.load({ persist: false })
+    } catch {
+      // Fail closed: without readable durable authority no wake can prove the
+      // recipient is not bound to a fenced attempt. Never attempted, no marker.
+      attempted.add(event.id)
+      outcomes.push({ eventId: event.id, attempted: false, delivery: 'skipped', reason: 'plan-authority-unavailable' })
+      continue
+    }
+    const refusal = planWakeAuthorityRefusal(authorityState, ownerId)
+    if (refusal) {
+      // Authority refusal is not a wake attempt: no Host lookup/followup/steer
+      // and no wake marker/notifiedAt write (consistent with every existing
+      // attempted:false skip). The durable notice stays for the inbox.
+      attempted.add(event.id)
+      outcomes.push({ eventId: event.id, attempted: false, delivery: 'skipped', ...refusal })
+      continue
+    }
     // One attempt only: latch before the synchronous handoff so a reentrant or
     // concurrent flush for the same event object cannot call the Host again.
     attempted.add(event.id)
     const at = now()
     let wake
     try {
-      wake = wakeLiveOwner(ctx, { ownerId: typeof event.recipientAgentId === 'string' ? event.recipientAgentId : '', message })
+      wake = wakeLiveOwner(ctx, { ownerId, message })
     } catch {
       wake = { attempted: true, delivery: 'skipped', reason: 'wake-threw' }
     }

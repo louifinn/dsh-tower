@@ -33,6 +33,7 @@ import {
   planAttemptLog,
   latestPlanAttempt,
 } from './attempts.js'
+import { confirmedStopRecordError, planAttemptHasConfirmedStop } from './confirmed-stop.js'
 
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const RUNTIME_REF_UNKNOWN = 'unknown'
@@ -189,7 +190,7 @@ function quarantineError(quarantine, where) {
 export function planAttemptAuthorityError(attempt, label) {
   const has = (key) => attempt[key] !== undefined
   if (attempt.state === 'active') {
-    if (has('fence') || has('cancellation') || has('terminalReceipt')) return `${label} active attempt must not carry fence, cancellation or terminal receipt`
+    if (has('fence') || has('cancellation') || has('terminalReceipt') || has('confirmedStop')) return `${label} active attempt must not carry fence, cancellation, confirmed-stop or terminal receipt`
     if (has('quarantine') && (!Array.isArray(attempt.quarantine) || attempt.quarantine.length > 0)) return `${label} active attempt must not carry quarantine history`
     return null
   }
@@ -199,6 +200,8 @@ export function planAttemptAuthorityError(attempt, label) {
     const cancellationProblem = cancellationError(attempt.cancellation, `${label}.cancellation`)
     if (cancellationProblem) return cancellationProblem
     if (attempt.fence.previousOwner !== attempt.owner) return `${label}.owner changed while fenced`
+    const confirmedProblem = confirmedStopRecordError(attempt, label)
+    if (confirmedProblem) return confirmedProblem
     if (attempt.quarantine !== undefined) {
       const problem = quarantineError(attempt.quarantine, `${label}.quarantine`)
       if (problem) return problem
@@ -207,7 +210,7 @@ export function planAttemptAuthorityError(attempt, label) {
     return null
   }
   if (attempt.state === 'terminal') {
-    if (has('fence') || has('cancellation')) return `${label} terminal attempt cannot leave or carry fence state`
+    if (has('fence') || has('cancellation') || has('confirmedStop')) return `${label} terminal attempt cannot leave or carry fence/confirmed-stop state`
     if (attempt.terminalReceipt !== undefined) {
       const problem = receiptError(attempt.terminalReceipt, attempt, `${label}.terminalReceipt`)
       if (problem) return problem
@@ -281,7 +284,7 @@ function currentNonTerminalAttempt(state, missionId, attempt) {
   for (let index = log.length - 1; index >= 0; index -= 1) {
     const candidate = log[index]
     if (!candidate || candidate.missionId !== missionId) continue
-    if (candidate.state === 'active' || candidate.state === 'fenced') return candidate
+    return candidate.state === 'active' || candidate.state === 'fenced' ? candidate : null
   }
   return null
 }
@@ -360,9 +363,10 @@ export function fencePlanAttemptInState(state, input) {
 export function recordPlanAttemptCancellationOutcomeInState(state, input) {
   const attempt = planAttemptById(state?.plan, input?.attemptId)
   if (!attempt || attempt.state !== 'fenced' || !isPlainObject(attempt.cancellation)) return { attempt: attempt ?? null, changed: false }
-  // A late callback/error after the first outcome, or after a restart, is
-  // reconciliation detail only and never mutates the frozen fence record.
-  if (attempt.cancellation.hostOutcome !== 'pending') return { attempt, changed: false }
+  // A late callback/error after the first outcome, after confirmed stop or
+  // after a restart is reconciliation detail only and never mutates the frozen
+  // fence/confirmed-stop history.
+  if (attempt.cancellation.hostOutcome !== 'pending' || planAttemptHasConfirmedStop(attempt)) return { attempt, changed: false }
   const outcome = PLAN_ATTEMPT_CANCELLATION_HOST_OUTCOMES.includes(input.hostOutcome) ? input.hostOutcome : 'unknown'
   if (!nonNegative(input.at)) return { attempt, changed: false }
   attempt.cancellation.hostOutcome = outcome

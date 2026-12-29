@@ -52,7 +52,7 @@
 | `tests-failed` | 最新测试发现回执失败，或不满足 minCount/required 检查。修复测试并重跑。 |
 | `review-exemption-invalid` | `review.mode:required` 且 mission 请求 `reviewPolicy:"none"`，但 `gates.allowReviewExemption` 关闭（或缺少理由）。 |
 | `merge-intent-pending` | 崩溃/失败前记录了合并意图；先运行 `tower.mission.merge` 对账，再进行其他门禁。 |
-| `plan-attempt-fenced` | 该 plan 节点的 worker attempt 已被持久 fence：在 Host 取消之前已撤销写入权，迟到输出不能授权 review、acceptance 或 merge。节点保持 terminating，直到 #449 confirmed-stop 恢复流程解决。 |
+| `plan-attempt-fenced` | 该 plan 节点的 worker attempt 已被持久 fence：在 Host 取消之前已撤销写入权，迟到输出不能授权 review、acceptance 或 merge。节点保持 terminating/draining 且禁止替换，直到 agent.confirmStop 记录与该 attempt 绑定的全新权威 Host 证据证明旧执行已停止或无法继续写入；确认后才可启动新的 attempt（新 id）。 |
 
 ## 合并失败（15 个）
 
@@ -62,7 +62,7 @@
 | `merge-hook-failed` | 在产生提交之前钩子/进程失败；仓库已恢复，mission 保持 `completed`。重试；`timeout: true` 表示 git 进程超时，慢钩子请调大 `timeoutMs`。 |
 | `merge-shape` | Git 产生了意外的合并父提交；检查仓库，不要强推。 |
 | `batch-invalid` | batch id/成员/回执/检查引用无效，或 close 证据不完整。 |
-| `plan-attempt-fenced` | 该 plan 节点的 worker attempt 已被持久 fence：在 Host 取消之前已撤销写入权，迟到输出不能授权 review、acceptance 或 merge。节点保持 terminating，直到 #449 confirmed-stop 恢复流程解决。 |
+| `plan-attempt-fenced` | 该 plan 节点的 worker attempt 已被持久 fence：在 Host 取消之前已撤销写入权，迟到输出不能授权 review、acceptance 或 merge。节点保持 terminating/draining 且禁止替换，直到 agent.confirmStop 记录与该 attempt 绑定的全新权威 Host 证据证明旧执行已停止或无法继续写入；确认后才可启动新的 attempt（新 id）。 |
 | `review-stale` | 已审查的提交包含在基线中，但分支 tip 不在：分支被部分合入或移动过。重新审查或手工修复分支；`tower.mission.merge` 不会强制合并。 |
 | `landed-unrecorded` | 工作已在基线中，但仅凭审查无法完成记录对账：最新审查不是 clean（因为控制塔在此后自行修复了它的发现），或工作以 cherry-pick 方式落地使分支 tip 不再是祖先。用 `tower.mission.merge({ missionId, record: { reason, commits } })` 说明谁解决了什么即可记录；该调用只对已落地的提交写 `merged`。 |
 | `forge-unavailable` | 请求了 PR landing，但前置条件缺失或不一致（forge provider/remote/config、凭据接缝、PR 身份或 Tower review gate）。请补齐配置或明确选择 `landing: "branch"`；Tower 不会自动回退。 |

@@ -57,7 +57,8 @@ import {
 import { openTurnInState } from './turns.js'
 import { isNotResumable, registerSpawnReservation } from './spawn.js'
 import { activateAndRecordSpawn, activationSignalFor, buildSpawnBriefing } from './spawn-support.js'
-import { appendManualPlanAttempt } from '../domain/plan/ownership.js'
+import { activePlanAttemptForNode, appendManualPlanAttempt } from '../domain/plan/ownership.js'
+import { fencedAttemptReplacementRefusal } from '../domain/plan/confirmed-stop.js'
 import { preflightManualPlanAttempt } from './plan-ownership.js'
 import { describeModelAssignment, modelAssignmentView } from '../domain/routing/provenance.js'
 import { removeUnrecordedWorktree, resolveCheckoutRoot } from './provision.js'
@@ -138,6 +139,19 @@ export async function spawnWithWorkerContext(options) {
     const existing = findAttemptByRequestId(state, request.requestId)
     if (existing) throw duplicateAttemptTokenError(existing, { requestId: request.requestId, missionId, environment: request.environment, context: request.contextLabel })
   }
+  // #449: a fenced plan attempt gates warm resume/wake before target-row
+  // heuristics or any operational open-attempt check. Unconfirmed is refused
+  // with the awaited confirmed-stop action; confirmed never warm-resumes the
+  // dead runtime identity (late old output must stay distinguishable), so only
+  // a fresh replacement identity through agent.spawn/agent.takeover is legal.
+  const fencedCurrent = activePlanAttemptForNode(state.plan, missionId)
+  if (fencedCurrent && fencedCurrent.state === 'fenced') {
+    const refusal = fencedAttemptReplacementRefusal(fencedCurrent, {
+      agentId: fencedCurrent.runtimeRefs?.agentId,
+      rosterName: fencedCurrent.runtimeRefs?.rosterName,
+    })
+    if (refusal) throw refusal
+  }
   const target = resolveWorkerContextTarget({ roster: state.roster ?? [], missionId, request })
   const openAttempts = openAttemptsForRoster(state, missionId, target.name)
   if (openAttempts.length > 0) {
@@ -188,6 +202,9 @@ export async function spawnWithWorkerContext(options) {
     role,
     actor: actor ?? { name: 'tower', role: 'tower' },
     config,
+    source: 'warm-resume',
+    rosterName: target.name,
+    agentId: target.agentId,
     ...(typeof args.reason === 'string' ? { reason: args.reason } : {}),
   })
   const priorAttempt = latestAttemptForRoster(state, missionId, target.name, target.agentId)

@@ -345,8 +345,8 @@ const DEFINITIONS = [
     code: 'plan-attempt-fenced',
     kinds: ['gate', 'merge'],
     summary: {
-      en: 'The worker attempt for this plan node is durably fenced: mutation rights were revoked before Host cancellation, so late output cannot authorize review, acceptance or merge. The node stays terminating until #449 confirmed-stop recovery resolves it.',
-      zh: '该 plan 节点的 worker attempt 已被持久 fence：在 Host 取消之前已撤销写入权，迟到输出不能授权 review、acceptance 或 merge。节点保持 terminating，直到 #449 confirmed-stop 恢复流程解决。',
+      en: 'The worker attempt for this plan node is durably fenced: mutation rights were revoked before Host cancellation, so late output cannot authorize review, acceptance or merge. The node stays terminating/draining with no replacement until agent.confirmStop records fresh authoritative Host evidence bound to the attempt that the old execution stopped or can no longer write; after confirmation a fresh attempt with a new id is eligible.',
+      zh: '该 plan 节点的 worker attempt 已被持久 fence：在 Host 取消之前已撤销写入权，迟到输出不能授权 review、acceptance 或 merge。节点保持 terminating/draining 且禁止替换，直到 agent.confirmStop 记录与该 attempt 绑定的全新权威 Host 证据证明旧执行已停止或无法继续写入；确认后才可启动新的 attempt（新 id）。',
     },
   },
   {

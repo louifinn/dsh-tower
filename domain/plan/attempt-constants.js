@@ -15,9 +15,9 @@ export const PLAN_ATTEMPT_METADATA_DEFAULT_LIMIT = 20
 export const PLAN_ATTEMPT_METADATA_MAX_LIMIT = 100
 export const PLAN_ATTEMPT_ROLES = Object.freeze(['worker', 'reviewer'])
 export const PLAN_ATTEMPT_OWNERS = Object.freeze(['scheduler', 'manual'])
-// #448: active -> fenced (permanent authority revocation) or active -> terminal.
-// A fenced attempt is never terminal and never returns to active; confirmed-stop
-// evidence and replacement are later tickets (#449).
+// #448/#449: active -> fenced (permanent authority revocation) or active -> terminal.
+// A fenced attempt is never terminal and never returns to active; #449 confirmed-stop
+// evidence may be appended to it, and only that evidence makes replacement eligible.
 export const PLAN_ATTEMPT_STATES = Object.freeze(['active', 'fenced', 'terminal'])
 export const PLAN_ATTEMPT_OUTCOMES = Object.freeze(['unknown', 'completed', 'failed', 'interrupted', 'cancelled'])
 export const PLAN_ATTEMPT_TERMINAL_OUTCOMES = Object.freeze(['completed', 'failed', 'interrupted', 'cancelled'])

@@ -22,6 +22,7 @@ import {
   planAttemptLogError,
   planAttemptPage,
   planAttemptVisibleToActor,
+  planStopGates,
   replayPlanAttempt,
 } from './attempts.js'
 import {
@@ -642,5 +643,6 @@ export function planReadView(state, options = {}) {
       includeEntries: options.evidenceOffset !== undefined || options.evidenceLimit !== undefined,
     }),
     gateBindings,
+    stopGates: planStopGates(state, { operator, actor }),
   }
 }

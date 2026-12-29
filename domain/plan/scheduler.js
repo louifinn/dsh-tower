@@ -1,6 +1,5 @@
 // Pure autonomous mission-DAG scheduler engine (#263, ADR 0018); policy: docs/reference/scheduler.md. @ts-check
-import { shapeFor } from '../shapes/index.js'
-import { hasDependencyPath } from '../planning.js'
+import { shapeFor } from '../shapes/index.js'; import { hasDependencyPath } from '../planning.js'
 import { isWorkerRole, isReviewerRole } from '../roles.js'
 import { scopesOverlap } from '../scope.js'
 import { isReviewExempt, reviewsForBranch, latestReview } from '../integration/review.js'
@@ -19,7 +18,7 @@ import {
 } from './state.js'
 import { planReviewGate } from './review.js'
 import { boundSchedulerActionBlocker, evaluateReviewEvidence } from './evidence.js'
-import { activePlanAttemptForNode, countUnrosteredManualLiveAttempts, schedulerClaimOwnershipBlocker, unresolvedManualPlanHold } from './ownership.js'
+import { activePlanAttemptForNode, countUnrosteredManualLiveAttempts, planAttemptHasConfirmedStop, schedulerClaimOwnershipBlocker, unresolvedManualPlanHold } from './ownership.js'
 import { LIVE_ROSTER, latestRosterRow, raiseAttention, boundList, dependencySatisfied, activeSchedulerHold, livenessEntry, normalizeLivenessObservation, mergeJobBlockReason, nodeMeta } from './reconcile.js'
 export { dependencySatisfied } from './reconcile.js'
 const GATE_BLOCKED_FAILURE = 'gate-blocked'
@@ -309,15 +308,15 @@ export function evaluateScheduler(draft, options) {
     // Terminal success states need no scheduler step.
     if (mission.status === 'merged' || mission.status === 'abandoned') continue
     if (mission.status === 'completed' && shape.canMerge === false) continue
-    // A scheduler run is in flight or starting (including `unverified`: it
-    // still blocks duplicate spawn/reviewer/merge until liveness settles).
+    // F368-2: a fenced current attempt preempts the run skip (a surviving live run blocks dupes until liveness settles).
+    const fencedCurrentAttempt = activePlanAttemptForNode(plan, mission.id)?.state === 'fenced'
     const run = runningByMission.get(mission.id)
-    if (run) {
+    if (run && !fencedCurrentAttempt) {
       const deferred = (scheduler.pending ?? []).find((entry) => entry && entry.actionId === (run.actionId ?? run.attemptId))
       if (deferred && deferred.deferredAt !== undefined && deferred.claimedAt === undefined) actions.push({ actionId: deferred.actionId, kind: deferred.kind, missionId: deferred.missionId, role: deferred.role, planRevision: deferred.planRevision })
       continue
     }
-    const liveAttempt = activePlanAttemptForNode(plan, mission.id); if (liveAttempt) { if (liveAttempt.state === 'fenced') { block(mission.id, 'terminating', `plan attempt ${liveAttempt.attemptId} is fenced since ${liveAttempt.fence?.at ?? 'unknown'}; mutation rights are revoked and the node stays terminating until #449 confirmed-stop recovery resolves it`); raiseAttention(scheduler, { key: `terminating:${mission.id}:${liveAttempt.attemptId}`, kind: 'plan-attempt-terminating', missionId: mission.id, reason: `attempt ${liveAttempt.attemptId} was fenced at ${liveAttempt.fence?.at ?? 'unknown'} and no confirmed stop is recorded yet; replacement is blocked`, planRevision, at: now }, ctx, attention) } continue } const manualHold = unresolvedManualPlanHold(plan, mission.id); if (manualHold) { block(mission.id, 'manual-attempt-held', `manual ${manualHold.role} attempt ${manualHold.attemptId} ended ${String(manualHold.terminalOutcome)} and remains owned by its operator until an explicit return-for-retry or release-without-retry choice`); raiseAttention(scheduler, { key: `manual-attempt-held:${mission.id}:${manualHold.attemptId}`, kind: 'manual-attempt-held', missionId: mission.id, reason: `manual attempt ${manualHold.attemptId} ended ${String(manualHold.terminalOutcome)}; node is parked for explicit operator choice and is never retried automatically`, planRevision, at: now }, ctx, attention); continue } // #448: explicit #450 choice required
+    const liveAttempt = activePlanAttemptForNode(plan, mission.id); if (liveAttempt) { if (liveAttempt.state === 'fenced') { const confirmedStop = planAttemptHasConfirmedStop(liveAttempt); if (confirmedStop) { block(mission.id, 'awaiting-replacement', `plan attempt ${liveAttempt.attemptId} is confirmed stopped at ${liveAttempt.confirmedStop.observedAt}; the node stays stopped/fenced awaiting an explicit operator replacement and is never retried automatically`); raiseAttention(scheduler, { key: `confirmed-stopped:${mission.id}:${liveAttempt.attemptId}`, kind: 'plan-attempt-stopped', missionId: mission.id, reason: `attempt ${liveAttempt.attemptId} is confirmed stopped (not completed); start a fresh replacement explicitly with agent.spawn or agent.takeover after reviewing the node`, planRevision, at: now }, ctx, attention) } else { block(mission.id, 'terminating', `plan attempt ${liveAttempt.attemptId} is fenced since ${liveAttempt.fence?.at ?? 'unknown'}; mutation rights are revoked and the node stays terminating/draining with NO confirmed stop; awaited: fresh authoritative Host subagent-catalog evidence bound to this attempt reporting the child inactive; run tower.agent.confirmStop({ attemptId: "${liveAttempt.attemptId}" }) — timeout, callback return/error, roster/catalog absence, unreadable catalog and restart are not proof`); raiseAttention(scheduler, { key: `terminating:${mission.id}:${liveAttempt.attemptId}`, kind: 'plan-attempt-terminating', missionId: mission.id, reason: `attempt ${liveAttempt.attemptId} was fenced at ${liveAttempt.fence?.at ?? 'unknown'} and no confirmed stop is recorded yet; awaited fresh authoritative Host evidence; run agent.confirmStop({ attemptId: "${liveAttempt.attemptId}" }); replacement is blocked`, planRevision, at: now }, ctx, attention) } } continue } const manualHold = unresolvedManualPlanHold(plan, mission.id); if (manualHold) { block(mission.id, 'manual-attempt-held', `manual ${manualHold.role} attempt ${manualHold.attemptId} ended ${String(manualHold.terminalOutcome)} and remains owned by its operator until an explicit return-for-retry or release-without-retry choice`); raiseAttention(scheduler, { key: `manual-attempt-held:${mission.id}:${manualHold.attemptId}`, kind: 'manual-attempt-held', missionId: mission.id, reason: `manual attempt ${manualHold.attemptId} ended ${String(manualHold.terminalOutcome)}; node is parked for explicit operator choice and is never retried automatically`, planRevision, at: now }, ctx, attention); continue } // #448: explicit #450 choice required
     if (mission.status === 'active') {
       // In progress (immutable) without a live tracked run: surface, never duplicate.
       block(mission.id, 'in-progress-unowned', 'mission is active but has no live roster worker; reconcile or resume it, the scheduler never spawns a second worker for an active mission')
@@ -770,6 +769,7 @@ function rowStillActive(row, blocked, planGate, scheduler, draft, pausedWorkflow
     return (scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isReviewerRole(run.role) && run.phase === 'unverified')
   }
   if (kind === 'agent-liveness-unknown') return Boolean(mission && mission.status === 'active' && !(scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isWorkerRole(run.role)) && latestRosterRow(draft, mission.id, 'worker'))
+  if (kind === 'plan-attempt-terminating') { const fenced = activePlanAttemptForNode(draft.plan, row.missionId); return Boolean(fenced && fenced.state === 'fenced' && !planAttemptHasConfirmedStop(fenced)) } if (kind === 'plan-attempt-stopped') { const fenced = activePlanAttemptForNode(draft.plan, row.missionId); return Boolean(fenced && fenced.state === 'fenced' && planAttemptHasConfirmedStop(fenced)) }
   if (kind === 'reviewer-died' || kind === 'reviewer-crash-no-record' || kind === 'reviewer-spawn-failed') {
     if (!mission || mission.status !== 'completed') return false
     const evidence = evaluateReviewEvidence(draft, mission, mission.worktree?.branch ?? null)

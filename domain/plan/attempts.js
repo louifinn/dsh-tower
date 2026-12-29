@@ -41,12 +41,14 @@ import { arbitratePlanAttemptTerminalInState, planAttemptAuthorityError } from '
 import {
   planAttemptPage,
   planAttemptVisibleToActor,
+  planStopGates,
+  projectConfirmedStop,
   projectPlanAttemptMetadata,
   replayPlanAttempt,
 } from './attempt-views.js'
 
 export * from './attempt-constants.js'
-export { planAttemptPage, planAttemptVisibleToActor, projectPlanAttemptMetadata, replayPlanAttempt }
+export { planAttemptPage, planAttemptVisibleToActor, planStopGates, projectConfirmedStop, projectPlanAttemptMetadata, replayPlanAttempt }
 
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const RUNTIME_REF_UNKNOWN = 'unknown'
@@ -54,7 +56,7 @@ const ATTEMPT_KEYS = new Set([
   'attemptId', 'seq', 'actionId', 'missionId', 'role', 'missionKind', 'owner', 'source',
   'ownershipHistory', 'state', 'planRevision', 'inputDigest', 'inputSnapshot', 'requestedAt',
   'startedAt', 'terminalOutcome', 'terminalAt', 'terminalDetail', 'terminalCode',
-  'runtimeRefs', 'dispatchOutcome', 'fence', 'cancellation', 'terminalReceipt', 'quarantine',
+  'runtimeRefs', 'dispatchOutcome', 'fence', 'cancellation', 'confirmedStop', 'terminalReceipt', 'quarantine',
 ])
 const OWNERSHIP_ACTION_KEYS = new Set(['action', 'owner', 'previousOwner', 'actor', 'role', 'at', 'ref', 'reason'])
 const RUNTIME_REF_KEY_SET = new Set(PLAN_ATTEMPT_RUNTIME_REF_KEYS)
