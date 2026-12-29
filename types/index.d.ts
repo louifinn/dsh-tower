@@ -1610,7 +1610,15 @@ export type AutomaticEventType =
   | 'tower.mission.pr-stale'
   | 'tower.mission.pr-closed'
 
-/** Recorded outcome of one best-effort wake attempt for an automatic event. */
+/**
+ * Recorded outcome of one best-effort wake attempt for an automatic event.
+ * #449/R487 F368-1: a wake refused by durable plan-attempt authority is
+ * reported by `flushAutomaticEventWakes` as `{ attempted: false, delivery:
+ * 'skipped', reason: 'plan-attempt-fenced', attemptId?, missionId?, role?,
+ * stopStatus?, confirmedStop? }` (or `plan-authority-unavailable` when the
+ * ledger cannot be read) without calling Host followup/steer; like every
+ * never-attempted skip it writes no durable wake marker and no job notifiedAt.
+ */
 export interface AutomaticEventWake {
   attempted: boolean
   delivery: 'followup' | 'steer' | 'skipped'
@@ -2490,7 +2498,12 @@ export interface SchedulerPendingRecord {
   deferredAt?: number
 }
 
-/** One tracked scheduler run; `unverified` means Host liveness is unknown/unreadable and is never live proof. */
+/**
+ * One tracked scheduler run; `unverified` means Host liveness is unknown/unreadable and is never live proof.
+ * #449/R487 F368-2: a run whose current plan attempt is `fenced` may survive here while Host still reports
+ * the child live, but the scheduler projection still blocks the node as `terminating`/`awaiting-replacement`
+ * with `plan-attempt-terminating`/`plan-attempt-stopped` attention and admits no action or duplicate launch.
+ */
 export interface SchedulerRunningRecord {
   missionId: string
   role: 'worker' | 'reviewer'

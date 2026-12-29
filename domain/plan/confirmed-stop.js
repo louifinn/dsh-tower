@@ -67,6 +67,54 @@ export function planAttemptHasConfirmedStop(attempt) {
 }
 
 /**
+ * Durable wake-authority refusal for one Host agent/session identity (#449,
+ * R487 F368-1). Automatic-event wakes call this on fresh durable state before
+ * any Host `followup`/`steer`: a fenced plan attempt is permanently
+ * non-runnable, so its bound identity must never be woken again — not while
+ * the stop is unconfirmed and not after confirmed stop or a newer replacement.
+ * `inactive` in the Host catalog is only idle/resumable, not permanent
+ * containment.
+ *
+ * The authoritative binding is the durable `plan.attemptLog[]` itself: every
+ * fenced attempt in the retained history is considered (including a
+ * historical confirmed-stopped attempt superseded by a replacement), and the
+ * identity is bound when its durable `runtimeRefs.agentId` or
+ * `runtimeRefs.sessionId` equals the recipient, or when a roster row durably
+ * stamped with that fenced attempt id carries the recipient agent id. Roster
+ * state/status and catalog activity are never consulted, so an idle, active,
+ * missing or freshly replaced roster projection cannot re-enable a fenced
+ * identity. Returns null when no fenced attempt is bound to the identity;
+ * otherwise a bounded refusal fact record (never raw prompts/output).
+ * @param {Record<string, any>} state durable Tower state (fresh load)
+ * @param {unknown} agentId Host agent/session id addressed by the event
+ * @returns {{ reason: 'plan-attempt-fenced', attemptId: string, missionId: string, role: string, stopStatus: 'terminating-unconfirmed' | 'confirmed-stopped', confirmedStop: boolean } | null}
+ */
+export function planWakeAuthorityRefusal(state, agentId) {
+  const id = typeof agentId === 'string' ? agentId : ''
+  if (!nonEmpty(id) || id === 'unknown') return null
+  const log = Array.isArray(state?.plan?.attemptLog) ? state.plan.attemptLog : []
+  const rows = Array.isArray(state?.roster) ? state.roster : []
+  for (const attempt of log) {
+    if (!isPlainObject(attempt) || attempt.state !== 'fenced') continue
+    const refs = isPlainObject(attempt.runtimeRefs) ? attempt.runtimeRefs : {}
+    const byAgent = knownRef(refs.agentId) && refs.agentId === id
+    const bySession = knownRef(refs.sessionId) && refs.sessionId === id
+    const byStampedRow = rows.some((row) => isPlainObject(row) && row.agentId === id && row.planAttemptId === attempt.attemptId)
+    if (!byAgent && !bySession && !byStampedRow) continue
+    const confirmed = planAttemptHasConfirmedStop(attempt)
+    return {
+      reason: 'plan-attempt-fenced',
+      attemptId: String(attempt.attemptId ?? ''),
+      missionId: String(attempt.missionId ?? ''),
+      role: String(attempt.role ?? ''),
+      stopStatus: confirmed ? 'confirmed-stopped' : 'terminating-unconfirmed',
+      confirmedStop: confirmed,
+    }
+  }
+  return null
+}
+
+/**
  * Role/actor-neutral derivation of the operator surface facts for one fenced
  * attempt. `draining` and `confirmedStopped` are evidence overlays: the durable
  * authority state stays `fenced` and never becomes `terminal`/`completed`.

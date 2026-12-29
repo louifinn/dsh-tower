@@ -1445,6 +1445,20 @@ additive read projections/records over the same `plan.attemptLog[]` authority.
   `plan-attempt-stopped` attention (confirmed stop is not completion, no
   automatic retry). Roster/activity/doctor-derived data never upgrades an
   unknown record to stopped.
+- A fenced **current** attempt is evaluated before the scheduler skips a
+  `runningByMission` entry (#449/R487 F368-2). A scheduler-owned attempt can be
+  fenced by a stop timeout/error while its roster row is still active and the
+  Host registry still reports the run live, so reconciliation keeps the
+  `scheduler.running` row. That surviving run must never hide the node's stop
+  state: the tick still records blocker `terminating` (unconfirmed) or
+  `awaiting-replacement` (confirmed) and the durable `plan-attempt-terminating`
+  or `plan-attempt-stopped` attention row with the available action. The
+  still-live run may stay truthfully tracked in the running projection while
+  the node is blocked, but no deferred action is re-proposed, no scheduler
+  action is admitted and no duplicate worker/reviewer launch or automatic
+  replacement occurs. While `plan-attempt-terminating` is active the
+  `plan-attempt-stopped` row is not; confirmation switches the projection
+  without granting any automatic action.
 
 ### Late old-attempt writes after confirmation
 
@@ -1460,6 +1474,45 @@ additive read projections/records over the same `plan.attemptLog[]` authority.
   normally. Host-side containment of an actually live OS process remains the
   Host's responsibility; Tower refuses to confirm unless the Host catalog
   explicitly reports the child inactive.
+
+### Automatic-event wake containment for fenced identities
+
+- Confirmed stop is not permanent Host termination: the Host catalog reading
+  `inactive` is only idle/resumable state, and a pending old job or
+  `human.answer` could otherwise `followup`/`steer` the same old agent identity
+  back to life after confirmation or replacement (#449/R487 F368-1). Automatic
+  event wakes are therefore a second unconditional authority gate, independent
+  of the catalog evidence.
+- The one automatic wake/flush seam (`host/auto-event-wake.js`
+  `flushAutomaticEventWakes`, reached by job settlement, pending-event drains
+  and direct `human.answer`/other catalog events) consults fresh durable state
+  (`tower.load({ persist: false })`) before any Host lookup or
+  `followup`/`steer`. The pure authority helper
+  `planWakeAuthorityRefusal(state, recipientAgentId)` in
+  `domain/plan/confirmed-stop.js` refuses when the recipient is bound to **any**
+  `fenced` attempt in `plan.attemptLog[]` — current or historical, unconfirmed
+  or confirmed-stopped, including a confirmed old attempt superseded by a new
+  replacement. Binding is durable: `runtimeRefs.agentId`,
+  `runtimeRefs.sessionId`, or a roster row whose `planAttemptId` is stamped
+  with that fenced attempt id. Roster state/status, catalog activity and
+  process-local caches are never consulted.
+- A refused wake returns `{ eventId, attempted: false, delivery: 'skipped',
+  reason: 'plan-attempt-fenced', attemptId, missionId, role, stopStatus:
+  'terminating-unconfirmed' | 'confirmed-stopped', confirmedStop }`; the Host
+  agents registry is not even looked up and no `followup`/`steer` is invoked.
+  It writes **no** `event.wake` marker and no job `notifiedAt`: consistent with
+  the existing never-attempted skip contract (absent owner/missing service),
+  there was no attempt to record or retry, and a fence is permanent. The
+  committed automatic event and durable inbox notice remain. If durable
+  authority cannot be read, the wake fails closed the same way with reason
+  `plan-authority-unavailable` (no Host call, no marker write). Both authority
+  skips are latched per Tower instance like every other skip.
+- Every automatic event type and every job settlement status (including a late
+  old verify job whose receipt the fenced attempt cannot land, so it settles
+  `failed`) goes through this gate. A fresh unfenced live owner — for example
+  the replacement attempt — is still woken by the ordinary idle→`followup` /
+  busy→`steer` rule. No new config key, facade method or model-facing tool is
+  added.
 
 ### Durable validation, reopen, role-projected reads and action guidance
 

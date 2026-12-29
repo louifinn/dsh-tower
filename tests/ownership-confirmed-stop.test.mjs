@@ -16,7 +16,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-confirmed-stop-hom
 process.env.DSH_HOME = home
 
 const { makeTransferHarness, execForAgent, planMissions } = await import('./helpers/ownership-transfer-harness.mjs')
-const { callFacade, facadeRejects, script, workerRow, git } = await import('./helpers/manual-ownership-harness.mjs')
+const { callFacade, facadeRejects, script, workerRow, git, waitFor } = await import('./helpers/manual-ownership-harness.mjs')
 const { validateState } = await import('../domain/state.js')
 const { liveWorkerCapacityUsage } = await import('../domain/plan/ownership.js')
 const { runtimeState } = await import('../host/tool-runtime.js')
@@ -825,5 +825,113 @@ test('#449 reopen preserves confirmed and unconfirmed fenced evidence unchanged;
     assert.deepEqual(after.plan.attemptLog.find((entry) => entry.attemptId === oldM1.attemptId), oldM1, 'old confirmed attempt is immutable after replacement')
     assert.deepEqual(after.plan.attemptLog.find((entry) => entry.attemptId === oldM2.attemptId), oldM2, 'unconfirmed fenced attempt is untouched')
     assert.equal(after.plan.attemptLog.find((entry) => entry.attemptId === oldM2.attemptId).confirmedStop, undefined)
+  })
+})
+
+test('#449/R487 F368-2 scheduler-owned fenced attempt stays visibly terminating with attention while its live run survives, then awaits replacement only after confirmation, with no duplicate launch', async () => {
+  await withHarness(CONFIG, async (harness) => {
+    const clock = installClock(harness)
+    await planMissions(harness, [{ title: 'Scheduler-owned fenced run visibility', scope: ['src/a.js'], tasks: ['a'] }])
+    harness.subagents.setHold(true)
+    const firstTick = await harness.tick({ now: clock.now() + 1000 })
+    assert.deepEqual(firstTick.executed.map((entry) => entry.ok), [true], JSON.stringify(firstTick.executed))
+    let state = await harness.tower.load({ persist: false })
+    const attempt = state.plan.attemptLog[0]
+    assert.ok(attempt, 'the scheduler launch minted a durable plan attempt')
+    assert.equal(attempt.owner, 'scheduler')
+    assert.equal(attempt.source, 'scheduler')
+    assert.equal(attempt.state, 'active')
+    const row = workerRow(state, 'M1')
+    assert.equal(row.state, 'active')
+    assert.equal(row.planAttemptId, attempt.attemptId)
+    assert.equal(attempt.runtimeRefs.agentId, row.agentId)
+    assert.equal(harness.subagents.activations.length, 1)
+    assert.equal(harness.liveAgents.get(row.agentId)?.status, 'running', 'the Host registry still reports the worker live')
+
+    // A normal next scheduler tick reconciles the fresh launch into an active
+    // tracked run (the state a fenced attempt actually races in production).
+    await waitFor(async () => workerRow(await harness.tower.load({ persist: false }), 'M1')?.state === 'active', { label: 'scheduler-owned roster row active' })
+    clock.advance(1000)
+    const reconcileTick = await harness.tick({ now: clock.now() + 1000 })
+    assert.deepEqual(reconcileTick.actions, [], 'the active tracked run admits no second scheduler action')
+    state = await harness.tower.load({ persist: false })
+    const runBefore = state.scheduler.running.find((run) => run.missionId === 'M1')
+    assert.ok(runBefore && runBefore.phase === 'running', 'the scheduler tracks the live worker run')
+    assert.equal(runBefore.agentId, row.agentId)
+    assert.equal(runBefore.rosterName, row.name)
+
+    // The Host cancellation transport times out after the durable fence. The
+    // roster row and the scheduler's running entry both survive while the Host
+    // still reports the child live.
+    harness.subagents.interrupt = () => {
+      const error = new Error('Host cancellation transport timed out')
+      error.code = 'ETIMEDOUT'
+      throw error
+    }
+    const stopped = await interruptAsTower(harness, row, 'stop the scheduler-owned attempt')
+    assert.ok(stopped.threw === true || stopped.ok === false, `the timeout is surfaced truthfully: ${JSON.stringify(stopped)}`)
+    state = await harness.tower.load({ persist: false })
+    let fenced = state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(fenced.state, 'fenced')
+    assert.equal(fenced.owner, 'scheduler')
+    assert.equal(fenced.terminalOutcome, 'unknown')
+    assert.equal(fenced.confirmedStop, undefined, 'a stop timeout is never confirmed stop')
+    assert.equal(fenced.cancellation.hostOutcome, 'error')
+    assert.equal(workerRow(state, 'M1').state, 'active', 'the timeout left the roster row active')
+    assert.ok(state.scheduler.running.some((run) => run.missionId === 'M1' && run.phase === 'running'), 'the scheduler run survived the timed-out stop')
+    assert.equal(harness.liveAgents.get(row.agentId)?.status, 'running', 'Host liveness still reports the fenced child live')
+    assert.equal(harness.subagents.activations.length, 1)
+
+    // The next scheduler tick must evaluate the fenced current attempt BEFORE
+    // skipping the surviving running row: the node is visibly terminating with
+    // actionable attention and no automatic retry/duplicate launch.
+    clock.advance(1000)
+    const tickWhileFenced = await harness.tick({ now: clock.now() + 1000 })
+    assert.deepEqual(tickWhileFenced.actions, [], 'no scheduler action is admitted for a fenced node while its run survives')
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.scheduler.blocked.find((entry) => entry.missionId === 'M1')?.reason, 'terminating', 'the fenced scheduler-owned node stays visibly terminating although its live run is still tracked')
+    const terminatingAttention = state.scheduler.needsHuman.find((entry) => entry.missionId === 'M1' && entry.kind === 'plan-attempt-terminating')
+    assert.ok(terminatingAttention, 'durable plan-attempt-terminating attention is projected for a scheduler-owned fenced attempt')
+    assert.match(terminatingAttention.reason, /agent\.confirmStop/)
+    assert.ok(state.scheduler.running.some((run) => run.missionId === 'M1' && run.phase === 'running'), 'the still-live run remains truthfully tracked while the node is terminating')
+    assert.equal(harness.subagents.activations.length, 1, 'the scheduler never launches a duplicate worker for the fenced node')
+    assert.equal(state.plan.attemptLog.length, 1, 'no attempt was minted or replaced automatically')
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+
+    // A repeat tick while still unconfirmed keeps the same attention and adds no action.
+    const repeatTick = await harness.tick({ now: clock.now() + 1500 })
+    assert.deepEqual(repeatTick.actions, [])
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.scheduler.blocked.find((entry) => entry.missionId === 'M1')?.reason, 'terminating')
+    assert.equal(state.scheduler.needsHuman.filter((entry) => entry.missionId === 'M1' && entry.kind === 'plan-attempt-terminating').length, 1)
+    assert.equal(harness.subagents.activations.length, 1)
+
+    // A fresh authoritative catalog read later confirms the bound child stopped.
+    harness.subagents.setActivity(row.agentId, 'inactive')
+    clock.advance(2000)
+    const confirmed = await confirmStop(harness, attempt.attemptId)
+    assert.equal(confirmed.ok, true, confirmed.output)
+    assert.equal(confirmed.fields.confirmed, true)
+    state = await harness.tower.load({ persist: false })
+    assert.ok(state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId).confirmedStop)
+    assert.equal(state.roster.find((entry) => entry.agentId === row.agentId).state, 'interrupted')
+
+    // The confirmed-stopped scheduler-owned node remains visibly parked awaiting
+    // an explicit operator replacement and still never auto-retries or duplicates.
+    const tickAfterConfirm = await harness.tick({ now: clock.now() + 1000 })
+    assert.deepEqual(tickAfterConfirm.actions, [], 'confirmed stop is not completion and admits no automatic action')
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.scheduler.blocked.find((entry) => entry.missionId === 'M1')?.reason, 'awaiting-replacement')
+    const stoppedAttention = state.scheduler.needsHuman.find((entry) => entry.missionId === 'M1' && entry.kind === 'plan-attempt-stopped')
+    assert.ok(stoppedAttention, 'durable plan-attempt-stopped attention is projected after confirmation')
+    assert.equal(state.scheduler.needsHuman.some((entry) => entry.missionId === 'M1' && entry.kind === 'plan-attempt-terminating'), false, 'the terminating attention is replaced once stop is confirmed')
+    assert.equal(harness.subagents.activations.length, 1, 'the scheduler never automatically retries or replaces the confirmed-stopped node')
+    assert.equal(state.plan.attemptLog.length, 1)
+    const oldAfter = state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(oldAfter.state, 'fenced')
+    assert.equal(oldAfter.confirmedStop.outcome, 'stopped')
+    assert.equal(oldAfter.terminalOutcome, 'unknown')
+    assert.equal(oldAfter.terminalReceipt, undefined)
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
   })
 })

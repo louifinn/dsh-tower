@@ -308,10 +308,10 @@ export function evaluateScheduler(draft, options) {
     // Terminal success states need no scheduler step.
     if (mission.status === 'merged' || mission.status === 'abandoned') continue
     if (mission.status === 'completed' && shape.canMerge === false) continue
-    // A scheduler run is in flight or starting (including `unverified`: it
-    // still blocks duplicate spawn/reviewer/merge until liveness settles).
+    // F368-2: a fenced current attempt preempts the run skip (a surviving live run blocks dupes until liveness settles).
+    const fencedCurrentAttempt = activePlanAttemptForNode(plan, mission.id)?.state === 'fenced'
     const run = runningByMission.get(mission.id)
-    if (run) {
+    if (run && !fencedCurrentAttempt) {
       const deferred = (scheduler.pending ?? []).find((entry) => entry && entry.actionId === (run.actionId ?? run.attemptId))
       if (deferred && deferred.deferredAt !== undefined && deferred.claimedAt === undefined) actions.push({ actionId: deferred.actionId, kind: deferred.kind, missionId: deferred.missionId, role: deferred.role, planRevision: deferred.planRevision })
       continue
