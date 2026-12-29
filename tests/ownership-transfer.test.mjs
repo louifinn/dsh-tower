@@ -336,6 +336,58 @@ test('a live attempt transferred during scheduler write-ahead is isolated, holds
   })
 })
 
+test('a manual-owned planned node with free capacity is still never scheduled, while an independent ready node advances in the remaining slot', async () => {
+  await withHarness({ ...DEFAULT_CONFIG, spawn: { maxLiveWorkers: 2 } }, async (harness) => {
+    harness.subagents.setHold(true)
+    await planMissions(harness, [{ title: 'Manual planned node', scope: ['src/a.js'], tasks: ['a'] }])
+    const firstTick = await harness.tick({ now: 3500, executeActions: false })
+    assert.deepEqual(firstTick.actions.map((entry) => `${entry.missionId}:${entry.kind}`), ['M1:spawn-worker'])
+    const actionM1 = firstTick.actions[0]
+    const claimed = await claimScheduledAction(harness.tower, actionM1, { now: 3510 })
+    assert.equal(claimed.ok, true, JSON.stringify(claimed))
+    const taken = await takeover(harness, { missionId: 'M1', reason: 'take the claimed attempt', callRef: 'call-447-free-slot' })
+    assert.equal(taken.ok, true, taken.output)
+    assert.equal(taken.fields.transferred, true)
+    let state = await harness.tower.load({ persist: true })
+    const frozenAttemptLog = JSON.stringify(state.plan.attemptLog)
+    assert.equal(state.missions.find((mission) => mission.id === 'M1').status, 'planned')
+    assert.equal(state.plan.attemptLog.length, 1)
+    assert.equal(state.plan.attemptLog[0].owner, 'manual')
+    assert.equal(state.plan.attemptLog[0].state, 'active')
+    assert.equal(liveWorkerCapacityUsage(state), 1, 'one of the two shared slots is occupied by the manual attempt')
+
+    // A free second slot exists, but the scheduler must never advance the
+    // manual-owned node while manual ownership lasts.
+    const tick = await harness.tick({ now: 3520 })
+    assert.equal(tick.actions.some((entry) => entry.missionId === 'M1'), false)
+    assert.equal(harness.subagents.activations.length, 0, 'no replacement worker was launched for the manual-owned node')
+    state = await harness.tower.load({ persist: true })
+    assert.equal(JSON.stringify(state.plan.attemptLog), frozenAttemptLog)
+    assert.equal(state.scheduler.pending.some((entry) => entry.missionId === 'M1'), false)
+
+    // An independent ready node still advances in the remaining slot.
+    const edited = await callFacade(harness.tools, 'tower.mission.hotEdit({ expectedRevision: 1, operations: [{ op: "add", mission: { title: "Independent after transfer", kind: "build", scope: ["src/b.js"], tasks: ["b"] } }] })', harness.exec)
+    assert.equal(edited.ok, true, edited.output)
+    const nextTick = await harness.tick({ now: 3530 })
+    assert.deepEqual(nextTick.actions.map((entry) => `${entry.missionId}:${entry.kind}`), ['M2:spawn-worker'])
+    assert.equal(harness.subagents.activations.length, 1)
+    state = await harness.tower.load({ persist: true })
+    assert.equal(state.plan.attemptLog.length, 2)
+    const m1Attempt = state.plan.attemptLog.find((entry) => entry.missionId === 'M1')
+    const m2Attempt = state.plan.attemptLog.find((entry) => entry.missionId === 'M2')
+    assert.equal(m1Attempt.owner, 'manual')
+    assert.equal(m1Attempt.state, 'active')
+    assert.equal(m1Attempt.ownershipHistory.length, 2)
+    assert.equal(m2Attempt.owner, 'scheduler')
+    assert.equal(m2Attempt.role, 'worker')
+    assert.equal(m2Attempt.state, 'active')
+    assert.equal(state.missions.find((mission) => mission.id === 'M1').status, 'planned')
+    assert.equal(workerRow(state, 'M2').state, 'active')
+    assert.equal(liveWorkerCapacityUsage(state), 2)
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+  })
+})
+
 test('agent.takeover on an unstarted planned node registers a fresh manual-owned attempt and atomically supersedes all that node\'s unclaimed scheduler intents while independent nodes continue', async () => {
   await withHarness(DEFAULT_CONFIG, async (harness) => {
     await planMissions(harness, [
