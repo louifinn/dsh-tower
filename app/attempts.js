@@ -659,6 +659,8 @@ export function resolveObservedAttempts(state, input = {}) {
   const resolved = []
   for (const attempt of Array.isArray(state.attempts) ? state.attempts : []) {
     if (!isOpenAttempt(attempt)) continue
+    // #451 R495: a marked identity-less row may have launched; never reap it as an orphan.
+    if (!attempt.agentId && attempt.activationRequestedAt != null) continue
     const row =
       roster.find((entry) => attempt.agentId !== null && entry.agentId === attempt.agentId) ??
       roster.find((entry) => entry.missionId === attempt.missionId && entry.name === attempt.rosterName) ??

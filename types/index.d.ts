@@ -1275,7 +1275,7 @@ export interface AttemptRecord {
    * write BEFORE any Host `startActivation` call (routing or direct branch).
    * Absent/null means no activation was requested; once present the never-launched
    * proof fails closed even if refusal rollback deleted the roster reservation,
-   * because a child may have been started. Never pruned while still `started`.
+   * because a child may have been started. Never pruned while still `started`; an identity-less marked open row is also skipped by the observation reaper and stays blocked/attention, never auto-retried.
    */
   activationRequestedAt?: number | null
 }

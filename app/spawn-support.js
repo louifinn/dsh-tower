@@ -454,6 +454,7 @@ export async function activateAndRecordSpawn(input) {
   let attempt = null
   /** @type {Record<string, any> | null} */
   let planOwnership = null
+  let activationIntent = null
   try {
     // #237 R2 P1: the reservation and the activation are writes, so they start
     // by re-checking that the pre-flight is still live. A deadline that expires
@@ -488,7 +489,7 @@ export async function activateAndRecordSpawn(input) {
     })
     assertLive('activate')
     // #451 F370-5: durable Host activation intent BEFORE either branch calls startActivation.
-    await recordActivationRequest(tower, { attemptId: attempt?.attemptId ?? '', missionId: mission.id, rosterName: name })
+    activationIntent = await recordActivationRequest(tower, { attemptId: attempt?.attemptId ?? '', missionId: mission.id, rosterName: name })
     if (routingPlan) {
       // ADR 0027: only this pre-start activation call may advance through the
       // planned direct fallback candidates. Once it returns, the child is
@@ -611,6 +612,9 @@ export async function activateAndRecordSpawn(input) {
       releaseCancellationForCleanup(tower)
       throw refusal
     }
+    // #265/#451 R495: a cancellation refusal after Host activation intent is
+    // not proof that no child exists. Release the reservation but keep the
+    // marked attempt open as unknown/attention.
     if (refusal) {
       const rollback = await rollbackSpawnWrites(tower, {
         missionId: mission.id,
@@ -620,19 +624,14 @@ export async function activateAndRecordSpawn(input) {
         placement: placement ?? { created, worktree, sandbox, provisioning, worktreeCreated: false, worktreeCreatedAt: null },
       })
       refundRollbackFacts(refusal, rollback)
-      // #265: the writes are rolled back, so there is no roster row to fail —
-      // but the attempt still ended and the tower still gets one message.
-      await closeAttempt(
-        tower,
-        attempt,
-        DEATH_CAUSE.cancelled,
-        refusal,
-        'refused before activation returned',
-        false,
-        refusal,
-      )
-      // #237 R3 P1: the rollback released the reservation, so a row-based
-      // cleanup would find nothing and leak the checkout.
+      if (activationIntent?.activationRequestedAt != null && !agentId) {
+        await closeAttempt(tower, attempt, DEATH_CAUSE.unknown,
+          `activation was requested but the spawn failed before a child id was recorded; the child may exist: ${String(error?.message ?? error)}`,
+          'failed after activation request; outcome unknown', false, error)
+      } else {
+        await closeAttempt(tower, attempt, DEATH_CAUSE.cancelled, refusal, 'refused before activation returned', false, refusal)
+      }
+      // #237 R3 P1: rollback removed the row, so clean up by path/name.
       await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
       releaseCancellationForCleanup(tower)
       throw refusal

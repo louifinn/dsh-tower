@@ -1800,11 +1800,7 @@ Exact proof required (verified under the state lock; the same pure predicate
   (together with no reservation/ending/child/runtime identity) can establish
   that activation was never requested. `reserveRoster` alone proves nothing:
   refusal rollback can delete the reserved row while the Host call was already
-  in flight. When refusal rollback releases this spawn's reservation it also
-  settles the linked open operational row as ended/`cancelled` (and terminalizes
-  its linked plan attempt through the first-wins arbiter) in the SAME durable
-  state write, so a started-without-row shape is not left behind; no Host stop
-  is fabricated.
+  in flight. When refusal rollback releases this spawn's reservation it settles the linked open operational row as ended/`cancelled` (and terminalizes its linked plan attempt through the first-wins arbiter) in the SAME durable state write ONLY while no activation-request intent was recorded. If `activationRequestedAt` is already present, rollback releases only the reservation and leaves the marked row `started` and its linked plan attempt `active`: a rejected activation promise without a childId does not prove that no Host child exists. The refusal path records only an unknown-outcome note (never a death or cancellation), the observation reaper skips such identity-less marked rows, and recovery stays blocked/attention with no automatic or advertised retry. Neither path fabricates a Host stop.
 - Anything else fails closed (`plan-attempt-not-proven-unlaunched`): a recorded
   runtime identity, a real ending (finite numeric `endedAt`, or any non-null
   ending value), an ended/failed or child-bound operational attempt, any

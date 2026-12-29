@@ -605,15 +605,17 @@ export async function releaseRosterReservation(tower, input) {
     }
     state.roster = state.roster.filter((row) => row !== entry)
     const now = Date.now()
-    // #451 F370-5: deleting the reservation while this spawn's own operational
-    // attempt is still open used to leave a misleading started-without-row
-    // state (a crash before the caller's closeAttempt looked like a launched
-    // orphan). When the caller names its attempt, settle it truthfully as
-    // ended/cancelled in the SAME durable write that deletes the reservation:
-    // no child was recorded, no Host stop is fabricated, and the linked plan
-    // attempt is terminalized by the same first-wins arbiter as any other
-    // cancellation. The activation-request intent marker (if already written)
-    // stays on the row.
+    // #451 F370-5: when this spawn's own operational attempt is still open and
+    // provably has no Host activation-request intent yet, settle it truthfully
+    // as ended/cancelled in the SAME durable write that deletes the reservation
+    // (no child was recorded; the linked plan attempt is terminalized by the
+    // first-wins arbiter). If activation intent WAS recorded, leave the row
+    // started and the plan attempt active: a Host call was requested and its
+    // rejection without a childId does not prove that no child exists.
+    // R495 follow-up: the marker check below is the boundary between those
+    // paths. It is not enough for the proof API to fail closed; rollback itself
+    // must not terminalize a possibly launched attempt and let policy retry.
+    // still released so no stale reserved row survives.
     let settledAttemptId
     const attemptId = typeof input.attemptId === 'string' && input.attemptId.length > 0 ? input.attemptId : ''
     if (attemptId && Array.isArray(state.attempts)) {
@@ -625,6 +627,7 @@ export async function releaseRosterReservation(tower, input) {
         (attempt.endedAt === undefined || attempt.endedAt === null) &&
         !attempt.cause &&
         !attempt.code &&
+        (attempt.activationRequestedAt === undefined || attempt.activationRequestedAt === null) &&
         attempt.missionId === input.missionId &&
         attempt.rosterName === entry.name
       ) {

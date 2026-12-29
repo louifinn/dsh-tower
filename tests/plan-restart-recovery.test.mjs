@@ -18,7 +18,7 @@ process.env.DSH_HOME = home
 const { makeTransferHarness, execForAgent, planMissions } = await import('./helpers/ownership-transfer-harness.mjs')
 const { callFacade, facadeRejects, waitFor, workerRow, git } = await import('./helpers/manual-ownership-harness.mjs')
 const { validateState } = await import('../domain/state.js')
-const { beginAttempt, resolveObservedAttempts, pruneAttempts, ATTEMPT_HISTORY_LIMIT } = await import('../app/attempts.js')
+const { beginAttempt, resolveObservedAttempts, pruneAttempts, ATTEMPT_HISTORY_LIMIT, ATTEMPT_ORPHAN_GRACE_MS } = await import('../app/attempts.js')
 const { recordActivationRequest } = await import('../app/activation-request.js')
 const { releaseRosterReservation, reserveRoster } = await import('../app/spawn.js')
 const { runtimeState } = await import('../host/tool-runtime.js')
@@ -1196,7 +1196,7 @@ test('#451 F370-5 activation-request intent survives rollback deleting the roste
   })
 })
 
-test('#451 F370-5 refusal rollback after the intent marker settles the linked operational row and plan attempt in the same durable write (no started-without-row crash window)', async () => {
+test('#451 F370-5 R495 rollback after activation intent releases only the reservation and keeps the possibly launched attempt open', async () => {
   await withHarness(async (harness) => {
     const clock = installClock(harness)
     await planOne(harness)
@@ -1207,9 +1207,7 @@ test('#451 F370-5 refusal rollback after the intent marker settles the linked op
     assert.equal(claim.ok, true, JSON.stringify(claim))
     let state = await harness.tower.load({ persist: false })
     const attempt = state.plan.attemptLog[0]
-    // Real spawn activation path with the fake Host refusing the in-flight
-    // activation request AFTER the intent marker was persisted: no childId is
-    // returned, so the refusal branch rolls back the reservation and closes the attempt.
+    // Same durable preamble as the real app activation path.
     const operational = await beginAttempt(harness.tower, { missionId: 'M1', rosterName: 'worker-m1', requestId: attempt.actionId, lastEvent: 'activation requested' })
     const reserved = await reserveRoster(harness.tower, {
       missionId: 'M1',
@@ -1222,53 +1220,155 @@ test('#451 F370-5 refusal rollback after the intent marker settles the linked op
     })
     const intent = await recordActivationRequest(harness.tower, { attemptId: operational.attemptId, missionId: 'M1', rosterName: 'worker-m1' })
     assert.equal(intent.recorded, true)
-    // Now drive the exact app rollback helper with the attemptId (the call
-    // activateAndRecordSpawn's refusal branch makes): releasing the reservation
-    // must settle the open operational row in the SAME state write.
+    // Drive the exact rollback helper with the spawning attemptId that
+    // activateAndRecordSpawn passes when its activation promise is refused
+    // without a childId AFTER recording intent. The reservation is released,
+    // but a Host child may exist: neither the operational row nor its linked
+    // plan attempt may be terminalized into a retryable cancelled history.
     const { rollbackSpawnWrites } = await import('../app/provision.js')
     const facts = await rollbackSpawnWrites(harness.tower, { missionId: 'M1', name: 'worker-m1', reservationId: reserved.reservationId, attemptId: operational.attemptId, placement: null })
     assert.equal(facts.reservation, 'released')
     state = await harness.tower.load({ persist: false })
     assert.equal(state.roster.some((row) => row.missionId === 'M1' && row.name === 'worker-m1'), false, 'reservation released')
-    const settledRow = state.attempts.find((row) => row.attemptId === operational.attemptId)
-    assert.ok(settledRow)
-    assert.equal(settledRow.state, 'ended', 'linked operational row settled in the same durable write as the reservation release')
-    assert.equal(settledRow.cause, 'cancelled')
-    assert.equal(settledRow.code, null)
-    assert.equal(settledRow.agentId, null)
-    assert.equal(Number.isFinite(settledRow.endedAt), true)
-    assert.equal(settledRow.activationRequestedAt, intent.activationRequestedAt, 'intent marker is preserved as durable audit on the settled row')
-    assert.equal(state.attemptTokens.find((row) => row.attemptId === operational.attemptId)?.state, 'ended')
-    // The linked plan attempt is terminalized by the same first-wins arbiter,
-    // so the node is resolvable terminal history, never a started-without-row
-    // blocked orphan.
-    const settledPlan = state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId)
-    assert.equal(settledPlan.state, 'terminal')
-    assert.equal(settledPlan.terminalOutcome, 'cancelled')
-    assert.equal(settledPlan.owner, 'scheduler')
-    assert.doesNotThrow(() => validateState(structuredClone(state)))
-    // Later closing/recordDeath repeats are idempotent duplicates; nothing revives the row.
-    const { recordDeath } = await import('../app/attempts.js')
-    const duplicateClose = await recordDeath(harness.tower, { attemptId: operational.attemptId, cause: 'cancelled', message: 'duplicate close after rollback settlement' })
-    assert.equal(duplicateClose.duplicate, true)
-    const after = await harness.tower.load({ persist: false })
-    assert.equal(after.revision, state.revision)
-    assert.deepEqual(after.attempts.find((row) => row.attemptId === operational.attemptId), settledRow)
-    // A fresh reopen shows terminal history resolved; no unsafe cancel needed.
+    const openRow = state.attempts.find((row) => row.attemptId === operational.attemptId)
+    assert.ok(openRow)
+    assert.equal(openRow.state, 'started', 'a possibly launched marked row must remain open')
+    assert.equal(openRow.endedAt, null)
+    assert.equal(openRow.agentId, null)
+    assert.equal(openRow.cause, null)
+    assert.equal(openRow.code, null)
+    assert.equal(openRow.activationRequestedAt, intent.activationRequestedAt, 'marker survives rollback on the open row')
+    assert.equal(state.attemptTokens.find((row) => row.attemptId === operational.attemptId)?.state, 'started')
+    const planAttempt = state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(planAttempt.state, 'active', 'linked plan attempt stays owned and active, not cancelled')
+    assert.equal(planAttempt.owner, 'scheduler')
+    assert.notEqual(planAttempt.terminalOutcome, 'cancelled', 'the open attempt was not terminalized as a safe cancellation')
+    assert.equal(typeof planAttempt.runtimeRefs.agentId, 'string')
+    assert.equal(planAttempt.runtimeRefs.agentId, 'unknown')
+    assert.doesNotThrow(() => validateState(structuredClone(state)), 'marked started-without-row state is schema-valid')
+    // The observed-attempt reaper must skip this identity-less marked row even
+    // past the orphan grace: closing it as a crash death would free the plan
+    // attempt for a duplicate while the first Host child may still be running.
+    const directReap = resolveObservedAttempts(structuredClone(state), {
+      authoritative: true,
+      now: Number(openRow.startedAt ?? 0) + ATTEMPT_ORPHAN_GRACE_MS + 1,
+      activity: {},
+    })
+    assert.deepEqual(directReap, [], 'no automatic death or freed slot for an identity-less attempt after activation intent')
+    // A fresh reopen and a later scheduler tick stay blocked/attention and
+    // never fabricate a second attempt.
     const reopened = await reopen(harness)
+    harness.tower = reopened.tower
     const recovery = recoveryOf(reopened.status)
-    assert.equal(recovery.status, 'terminal')
-    assert.equal(recovery.terminalOutcome, 'cancelled')
+    assert.equal(recovery.status, 'blocked-attention')
+    assert.equal(recovery.owner, 'scheduler')
     assert.equal(recovery.attemptId, attempt.attemptId)
+    assert.equal(recovery.neverLaunchedProof, undefined)
+    assert.equal(recovery.operatorAction, undefined)
+    assert.doesNotMatch(String(recovery.nextAction), /agent\.cancelUnlaunchedAttempt|agent\.takeover|agent\.interrupt|confirmStop/)
+    const tick = await harness.tick({ now: clock.now() + 180_000 })
+    assert.equal(tick.executed?.length ?? 0, 0, 'normal policy must not mint a retry after activation intent without evidence')
     assert.equal(harness.subagents.activations.length, 0)
-    // Normal policy may later mint a fresh attempt; the old row stays ended.
-    harness.subagents.setHold(true)
-    const freshTick = await harness.tick({ now: clock.now() + 180_000 })
-    assert.ok(freshTick.actions.some((entry) => entry.missionId === 'M1' && entry.kind === 'spawn-worker'), JSON.stringify(freshTick))
-    state = await harness.tower.load({ persist: false })
-    assert.equal(state.plan.attemptLog.length, 2)
-    assert.equal(state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId).state, 'terminal')
-    assert.equal(state.attempts.find((row) => row.attemptId === operational.attemptId).state, 'ended')
+    state = await reopened.tower.load({ persist: false })
+    assert.equal(state.plan.attemptLog.length, 1)
+    assert.equal(state.plan.attemptLog[0].state, 'active')
+    assert.equal(state.attempts.find((row) => row.attemptId === operational.attemptId).state, 'started')
+    assert.equal(state.attempts.find((row) => row.attemptId === operational.attemptId).activationRequestedAt, intent.activationRequestedAt)
+    // The explicit verb also refuses this uncertain row with zero mutation.
+    const beforeRevision = state.revision
+    const beforeActivity = activityRows(harness)
+    const beforeJson = JSON.stringify(state)
+    const refused = await callFacade(harness.tools, `tower.agent.cancelUnlaunchedAttempt(${JSON.stringify({ attemptId: attempt.attemptId, reason: 'try to cancel after activation intent and refused rollback', callRef: 'recovery-cancel-after-refusal-intent' })})`, harness.exec)
+    assert.equal(refused.ok, false, refused.output)
+    assert.match(String(refused.output), /activation-request-recorded/)
+    state = await reopened.tower.load({ persist: false })
+    assert.equal(state.revision, beforeRevision)
+    assert.equal(activityRows(harness), beforeActivity)
+    assert.equal(JSON.stringify(state), beforeJson)
+    assert.equal(harness.subagents.interrupts?.length ?? 0, 0)
+  })
+})
+
+test('#451 F370-5 R495 a refused Host activation after intent leaves the attempt unknown-parked and the plan attempt active, never cancelled or retried', async () => {
+  await withHarness(async (harness) => {
+    await planOne(harness)
+    const { activateAndRecordSpawn } = await import('../app/spawn-support.js')
+    const { TowerToolError } = await import('../domain/errors.js')
+    const state0 = await harness.tower.load({ persist: false })
+    const mission = state0.missions.find((entry) => entry.id === 'M1')
+    const controller = new AbortController()
+    const failure = new TowerToolError('cancelled', 'the activation request was cancelled by the caller', { details: { phase: 'activate' } })
+    let markerBeforeHostCall = null
+    let calls = 0
+    harness.subagents.startActivation = async () => {
+      calls += 1
+      const onDisk = JSON.parse(fs.readFileSync(harness.tower.paths.state, 'utf8'))
+      const open = (onDisk.attempts ?? []).filter((row) => row.state === 'started')
+      assert.equal(open.length, 1, 'one open operational attempt exists when Host is called')
+      assert.equal(typeof open[0].activationRequestedAt, 'number', 'intent is durable before the Host call that will be refused')
+      markerBeforeHostCall = open[0].activationRequestedAt
+      // Simulate an in-flight activation refused through the deadline signal:
+      // the promise rejects without a childId, but a Host child may exist.
+      controller.abort(failure)
+      throw failure
+    }
+    await assert.rejects(
+      () => activateAndRecordSpawn({
+        tower: harness.tower,
+        subagents: harness.subagents,
+        provider: 'spawn',
+        preset: 'tower-worker',
+        name: 'worker-m1-refused-after-intent',
+        exec: harness.exec,
+        briefing: 'F370-5 refusal after durable intent',
+        cwd: harness.repo,
+        branch: null,
+        review: null,
+        mission,
+        role: 'worker',
+        config: harness.tower.config,
+        agentOptions: {},
+        routingPlan: null,
+        readModelPolicy: null,
+        takeover: false,
+        worktree: null,
+        sandbox: null,
+        provisioning: 'test',
+        created: true,
+        placement: { created: true, worktree: null, sandbox: null, provisioning: 'test', worktreeCreated: false, worktreeCreatedAt: null },
+        signal: controller.signal,
+        reach: () => {},
+        assertLive: () => {},
+        recordSpawnSuccess: () => {},
+        recordSpawnThrottle: () => {},
+        actor: { name: 'tower', role: 'tower' },
+        attemptFields: { context: 'fresh', environment: 'fresh' },
+      }),
+      (error) => error === failure,
+    )
+    assert.equal(calls, 1, 'the Host activation was invoked exactly once')
+    const state = await harness.tower.load({ persist: false })
+    assert.equal(state.roster.some((row) => row.missionId === 'M1'), false, 'the refused reservation was released during rollback')
+    const operational = state.attempts.find((row) => row.activationRequestedAt === markerBeforeHostCall)
+    assert.ok(operational, 'the marked operational attempt remains in the ledger')
+    assert.equal(operational.state, 'started', 'the refused post-intent attempt stays open, not ended/cancelled')
+    assert.equal(operational.endedAt, null)
+    assert.equal(operational.agentId, null)
+    assert.equal(operational.cause, null)
+    assert.equal(operational.code, null)
+    assert.match(String(operational.lastEvent ?? ''), /outcome unknown/i)
+    assert.match(String(operational.message ?? ''), /child may exist/i)
+    const planAttempt = state.plan.attemptLog.find((entry) => entry.attemptId === operational.planAttemptId)
+    assert.ok(planAttempt, 'the operational row is linked to its durable plan attempt')
+    assert.equal(planAttempt.state, 'active', 'the plan attempt is not terminalized by the refused activation')
+    assert.notEqual(planAttempt.terminalOutcome, 'cancelled')
+    assert.equal(planAttempt.terminalOutcome, 'unknown', 'an active owner with an unknown outcome is shown as needing attention, not as dead')
+    assert.equal(planAttempt.owner, 'manual')
+    assert.equal(state.plan.attemptLog.filter((entry) => entry.state === 'active').length, 1, 'still exactly one owner for the refused launch')
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+    const reaped = resolveObservedAttempts(structuredClone(state), { authoritative: true, now: Number(operational.startedAt ?? 0) + ATTEMPT_ORPHAN_GRACE_MS + 1, activity: {} })
+    assert.deepEqual(reaped, [], 'no automatic crash classification or freed slot for the refused marked attempt')
+    assert.equal(harness.subagents.activations.length, 0, 'the fake Host threw before returning a childId')
   })
 })
 
