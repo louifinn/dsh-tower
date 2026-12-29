@@ -36,6 +36,7 @@ const NODE_KEYS = new Set([
 /** #445: exported canonical node key vocabulary for attempt snapshot validation/replay. */
 export const PLAN_SNAPSHOT_NODE_KEYS = Object.freeze([...NODE_KEYS].sort())
 const TASK_KEYS = new Set(['text', 'status'])
+const INPUT_TASK_KEYS = new Set(['text'])
 const EDGE_KEYS = new Set(['from', 'to'])
 const RECORD_KEYS = new Set(['revision', 'previousRevision', 'operations', 'actor', 'role', 'at', 'reason', 'digest', 'snapshot'])
 const OPERATION_KEYS = Object.freeze({
@@ -196,6 +197,22 @@ export function canonicalPlanNode(mission, meta = {}) {
 }
 
 /**
+ * #445: canonical plan-bearing execution input for one node. It is the #444
+ * canonical plan node with mutable task progress (`tasks[].status`) removed:
+ * tasks contribute only their text/content, matching planDigest. Plan revision
+ * snapshots keep their historical planned task statuses; attempts, attempt
+ * coverage and plan-level input digests bind plan content, never progress.
+ * @param {Record<string, any>} mission
+ * @param {{ priority?: number }} [meta]
+ * @returns {Record<string, any>}
+ */
+export function canonicalPlanInputNode(mission, meta = {}) {
+  const node = canonicalPlanNode(mission, meta)
+  if (Array.isArray(node.tasks)) node.tasks = node.tasks.map((task) => ({ text: task.text }))
+  return /** @type {Record<string, any>} */ (canonicalizePlanValue(node))
+}
+
+/**
  * Complete canonical snapshot of the current plan content: nodes sorted by
  * mission id with canonical plan fields and priority metadata, plus dependency
  * edges derived from each node's deps and sorted deterministically.
@@ -220,6 +237,25 @@ export function canonicalPlanSnapshot(state) {
   }
   edges.sort((a, b) => comparePlanIds(a.from, b.from) || comparePlanIds(a.to, b.to))
   return /** @type {{ nodes: Array<Record<string, any>>, edges: Array<{ from: string, to: string }> }} */ (canonicalizePlanValue({ nodes, edges }))
+}
+
+/**
+ * #445: complete canonical plan-input snapshot used for plan-level evidence
+ * digests (for example plan auto-review). It is canonicalPlanSnapshot with
+ * mutable task progress stripped from each node, so ordinary task_start/done
+ * never stales a plan pass while plan-bearing content changes still do.
+ * @param {Record<string, any>} state
+ * @returns {{ nodes: Array<Record<string, any>>, edges: Array<{ from: string, to: string }> }}
+ */
+export function canonicalPlanInputSnapshot(state) {
+  const snapshot = canonicalPlanSnapshot(state)
+  return /** @type {{ nodes: Array<Record<string, any>>, edges: Array<{ from: string, to: string }> }} */ (canonicalizePlanValue({
+    nodes: snapshot.nodes.map((node) => ({
+      ...node,
+      tasks: Array.isArray(node.tasks) ? node.tasks.map((task) => ({ text: task.text })) : [],
+    })),
+    edges: snapshot.edges,
+  }))
 }
 
 /**
@@ -406,16 +442,25 @@ function boundedStringError(value, label, max) {
   return null
 }
 
-/** @param {any} tasks @param {string} label @returns {string | null} */
-function tasksError(tasks, label) {
+/**
+ * @param {any} tasks
+ * @param {string} label
+ * @param {{ taskStatus?: boolean }} [options] taskStatus:false validates #445
+ * plan-input nodes whose tasks carry text only (no mutable progress status).
+ * @returns {string | null}
+ */
+function tasksError(tasks, label, options = {}) {
   if (!Array.isArray(tasks)) return `${label} is not an array`
+  const allowStatus = options.taskStatus !== false
+  const allowed = allowStatus ? TASK_KEYS : INPUT_TASK_KEYS
   for (let index = 0; index < tasks.length; index += 1) {
     const task = tasks[index]
     const where = `${label}[${index}]`
     if (!isPlainObject(task)) return `${where} is not an object`
-    const extra = unexpectedKey(task, TASK_KEYS)
+    const extra = unexpectedKey(task, allowed)
     if (extra !== null) return `${where} has unexpected field ${extra}`
     if (typeof task.text !== 'string' || task.text.length === 0) return `${where}.text is not a non-empty string`
+    if (!allowStatus) continue
     // The state contract restricts task status to TASK_STATUSES; canonicalPlanNode
     // only uses status strings, so the snapshot validator checks that shape and
     // never adds its own numeric cap that could reject accepted legacy content.
@@ -450,7 +495,7 @@ function stringArrayError(list, label) {
  * by canonicalPlanNode clamping or by the existing plan graph limits.
  * @param {unknown} node @param {string} label @returns {string | null}
  */
-function snapshotNodeError(node, label) {
+function snapshotNodeError(node, label, options = {}) {
   if (!isPlainObject(node)) return `${label} is not an object`
   const extra = unexpectedKey(node, NODE_KEYS)
   if (extra !== null) return `${label} has unexpected field ${extra}`
@@ -465,7 +510,7 @@ function snapshotNodeError(node, label) {
     const problem = stringArrayError(node[key], `${label}.${key}`)
     if (problem) return problem
   }
-  const taskProblem = tasksError(node.tasks, `${label}.tasks`)
+  const taskProblem = tasksError(node.tasks, `${label}.tasks`, options)
   if (taskProblem) return taskProblem
   if (typeof node.deferred !== 'boolean') return `${label}.deferred is not a boolean`
   if (!Number.isInteger(node.priority) || node.priority < 0 || node.priority > 9) return `${label}.priority is not an integer 0..9`
@@ -485,11 +530,12 @@ function snapshotNodeError(node, label) {
 /**
  * #445: exported canonical plan-node validator reused by attempt snapshot
  * validation. Mirrors the exact plan-bearing node contract and never adds a
- * hidden length cap.
- * @param {unknown} node @param {string} label @returns {string | null}
+ * hidden length cap. `taskStatus:false` validates the attempt input shape where
+ * tasks carry text only; the default keeps #444 revision snapshot validation.
+ * @param {unknown} node @param {string} label @param {{ taskStatus?: boolean }} [options] @returns {string | null}
  */
-export function planSnapshotNodeError(node, label) {
-  return snapshotNodeError(node, label)
+export function planSnapshotNodeError(node, label, options = {}) {
+  return snapshotNodeError(node, label, options)
 }
 
 /** @param {any} snapshot @param {string} label @param {{ maxNodes?: number, maxEdges?: number }} limits @returns {string | null} */

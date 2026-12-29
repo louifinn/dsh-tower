@@ -1914,17 +1914,27 @@ export interface PlanAttemptReviewObject {
 }
 
 /**
+ * #445: one frozen plan-bearing task instruction. Mutable task progress
+ * (`PlanRevisionTask.status`) is execution state, not plan-bearing input, so
+ * attempts, attempt coverage and plan-level input digests use text only
+ * (matching planDigest) while #444 revision snapshots retain planned statuses.
+ */
+export interface PlanAttemptInputTask {
+  text: string
+}
+
+/**
  * #445: immutable canonical plan-bearing execution input frozen at attempt
  * start. Extends #444's canonical plan node with `planRevision`, `role` and the
  * `review` policy/object. Contains plan content/metadata only, never raw prompts,
- * transcripts, tool output, credentials or reasoning.
+ * transcripts, tool output, credentials, reasoning or mutable task progress.
  */
 export interface PlanAttemptInputSnapshot {
   id: string
   title: string
   kind: MissionKind
   scope: string[]
-  tasks: PlanRevisionTask[]
+  tasks: PlanAttemptInputTask[]
   context: string
   references: string[]
   reviewPolicy: ReviewPolicy

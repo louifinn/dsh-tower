@@ -85,7 +85,17 @@ test('property: survey attempts freeze survey plan-bearing inputs with worker ro
     assert.equal(snapshot.kind, 'survey')
     assert.equal(snapshot.reviewPolicy, 'required-clean')
     assert.equal(snapshot.tasks[0].text, task.trim())
+    assert.equal(Object.hasOwn(snapshot.tasks[0], 'status'), false, 'task progress status is never part of frozen plan-bearing input')
     assert.equal(planAttemptSnapshotDigest(snapshot), canonicalPlanDigest(snapshot))
+    const progressed = structuredClone(state)
+    progressed.missions[0].tasks[0].status = 'done'
+    progressed.missions[0].status = 'completed'
+    progressed.missions[0].owner = 'worker-1'
+    assert.equal(
+      planAttemptSnapshotDigest(canonicalPlanAttemptSnapshot(progressed, 'M1', { role: 'worker' })),
+      planAttemptSnapshotDigest(snapshot),
+      'task/mission progress never changes plan-input identity',
+    )
   }), { numRuns: 50 })
 })
 

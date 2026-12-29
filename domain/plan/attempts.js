@@ -16,8 +16,8 @@
 import {
   PLAN_SNAPSHOT_NODE_KEYS,
   canonicalPlanDigest,
+  canonicalPlanInputNode,
   canonicalPlanJson,
-  canonicalPlanNode,
   canonicalizePlanValue,
   planSnapshotNodeError,
 } from './revisions.js'
@@ -175,9 +175,12 @@ export function findPlanAttemptForActor(plan, missionId, actor, options = {}) {
 /**
  * Canonical plan-bearing execution input for one node at one revision. It
  * extends #444's canonical plan node with the frozen planRevision, execution
- * role and the review policy/object governing the execution. Reviewer attempts
- * also freeze the subject worker-attempt tuple they examine. The snapshot is
- * plan content/metadata only: never raw prompts, transcripts, tool output,
+ * role and the review policy/object governing the execution. Mutable task
+ * progress (`tasks[].status`) is not plan-bearing input: tasks freeze as text
+ * only, matching planDigest, so ordinary task_start/done/drop never mutates a
+ * digest or invalidates the attempt's own evidence. Reviewer attempts also
+ * freeze the subject worker-attempt tuple they examine. The snapshot is plan
+ * content/metadata only: never raw prompts, transcripts, tool output,
  * credentials or runtime observations.
  * @param {Record<string, any>} state
  * @param {string} missionId
@@ -193,7 +196,7 @@ export function canonicalPlanAttemptSnapshot(state, missionId, options) {
   const mission = (Array.isArray(state?.missions) ? state.missions : []).find((entry) => entry && entry.id === missionId)
   if (!mission) throw new TypeError(`plan attempt snapshot references unknown mission ${String(missionId)}`)
   const prior = (Array.isArray(plan.graph?.nodes) ? plan.graph.nodes : []).find((node) => node && node.id === missionId)
-  const node = canonicalPlanNode(mission, { priority: prior?.priority })
+  const node = canonicalPlanInputNode(mission, { priority: prior?.priority })
   /** @type {Record<string, any>} */
   const review = { policy: node.reviewPolicy, exemptionReason: node.reviewExemptionReason }
   if (isReviewerRole(role)) {
@@ -473,9 +476,11 @@ export function settlePlanAttemptFromOperationalInState(state, operationalAttemp
 
 /**
  * Compare the plan-bearing node content frozen on an attempt with the node's
- * current canonical plan content. An edit to an unrelated node leaves this
- * true; changing this node's input makes old attempt evidence non-applicable to
- * the expanded/changed node. Priority comes from scheduler plan metadata.
+ * current canonical plan content. Mutable task progress is excluded from both
+ * sides (tasks compare by text/content only, matching the frozen snapshot and
+ * planDigest). An edit to an unrelated node leaves this true; changing this
+ * node's plan-bearing input makes old attempt evidence non-applicable to the
+ * expanded/changed node. Priority comes from scheduler plan metadata.
  * @param {Record<string, any>} state
  * @param {Record<string, any> | null | undefined} attempt
  * @returns {boolean}
@@ -486,7 +491,7 @@ export function attemptMatchesCurrentPlanNode(state, attempt) {
   if (!mission) return false
   const plan = isPlainObject(state?.plan) ? state.plan : {}
   const prior = (Array.isArray(plan.graph?.nodes) ? plan.graph.nodes : []).find((node) => node && node.id === attempt.missionId)
-  const current = canonicalPlanNode(mission, { priority: prior?.priority })
+  const current = canonicalPlanInputNode(mission, { priority: prior?.priority })
   /** @type {Record<string, any>} */
   const frozen = {}
   for (const key of PLAN_SNAPSHOT_NODE_KEYS) {
@@ -512,7 +517,7 @@ function frozenSnapshotError(attempt) {
   delete nodeCandidate.planRevision
   delete nodeCandidate.role
   delete nodeCandidate.review
-  const nodeProblem = planSnapshotNodeError(nodeCandidate, 'inputSnapshot')
+  const nodeProblem = planSnapshotNodeError(nodeCandidate, 'inputSnapshot', { taskStatus: false })
   if (nodeProblem) return nodeProblem
   if (!isPlainObject(snapshot.review)) return 'review is not an object'
   const extraReview = unexpectedKey(snapshot.review, REVIEW_KEYS)

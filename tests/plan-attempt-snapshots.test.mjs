@@ -11,10 +11,11 @@ import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../app/tower.js'
 import { tickScheduler } from '../app/scheduler.js'
-import { hotEditPlan, readPlanDag } from '../app/plan-control.js'
+import { hotEditPlan, pauseScheduler, readPlanDag, resumeScheduler } from '../app/plan-control.js'
 import { runPlanReviewRound } from '../app/plan-review.js'
 import { planReviewGate, planReviewProjection } from '../domain/plan/review.js'
-import { canonicalPlanDigest, canonicalPlanSnapshot, planSnapshotDigest } from '../domain/plan/revisions.js'
+import { canonicalPlanDigest, canonicalPlanInputSnapshot, planSnapshotDigest } from '../domain/plan/revisions.js'
+import { evaluateReviewEvidence } from '../domain/plan/evidence.js'
 import { validateState } from '../domain/state.js'
 import { registerTowerTools, __testResetToolSurface } from '../host/tool-registry.js'
 import { __testResetComponentRegistry } from '../host/capability-registry.js'
@@ -83,6 +84,16 @@ async function towerReview(tower, missionId, overrides = {}) {
   })
 }
 
+async function reviewerReview(tower, missionId, reviewerRow, overrides = {}) {
+  return tower.submitReview({
+    missionId,
+    agentId: reviewerRow.agentId,
+    actor: { name: reviewerRow.name, role: 'reviewer' },
+    ...CLEAN,
+    ...overrides,
+  })
+}
+
 function workerRow(state, missionId) {
   const rows = (state.roster ?? []).filter((row) => row.missionId === missionId && row.role === 'worker')
   return rows[rows.length - 1]
@@ -130,7 +141,7 @@ test('scheduler claim records the durable scheduler-owned attempt with frozen ca
   assert.equal(snapshot.role, 'worker')
   assert.equal(snapshot.id, 'M1')
   assert.equal(snapshot.title, 'Build one')
-  assert.deepEqual(snapshot.tasks, [{ text: 't1', status: 'open' }, { text: 't2', status: 'open' }])
+  assert.deepEqual(snapshot.tasks, [{ text: 't1' }, { text: 't2' }], 'plan-bearing tasks freeze text only, never mutable progress status')
   assert.equal(snapshot.context, 'ctx one')
   assert.deepEqual(snapshot.scope, ['src/a.js'])
   assert.deepEqual(snapshot.references, ['docs/a.md'])
@@ -666,7 +677,7 @@ test('plan auto-review passes are immutable evidence for their exact revision an
   state = await tower.load()
   assert.equal(state.plan.evidenceLog.length, 1)
   const pass1 = structuredClone(state.plan.evidenceLog[0])
-  const digest1 = planSnapshotDigest(canonicalPlanSnapshot(state))
+  const digest1 = planSnapshotDigest(canonicalPlanInputSnapshot(state))
   assert.equal(pass1.kind, 'plan-review')
   assert.equal(pass1.verdict, 'pass')
   assert.equal(pass1.decidedBy, 'reviewer')
@@ -675,10 +686,20 @@ test('plan auto-review passes are immutable evidence for their exact revision an
   assert.equal(planReviewGate(state, tower.config).ok, true)
   assert.equal(planReviewProjection(state, tower.config).status, 'passed')
   const pass1Bytes = JSON.stringify(pass1)
+  // Ordinary task progress is not plan-bearing input: it must not stale the pass.
+  await tower.mission({ id: 'M1', task_start: 'a' })
+  await tower.mission({ id: 'M1', task_done: 'a' })
+  state = await tower.load()
+  assert.equal(state.plan.revision, 1)
+  assert.equal(planSnapshotDigest(canonicalPlanInputSnapshot(state)), digest1, 'task progress leaves the canonical plan-input digest unchanged')
+  assert.equal(planReviewGate(state, tower.config).ok, true, 'task progress does not invalidate a plan auto-review pass')
+  assert.equal(planReviewProjection(state, tower.config).status, 'passed')
+  assert.equal(planReviewProjection(state, tower.config).stale, false)
+  assert.equal(JSON.stringify(state.plan.evidenceLog[0]), pass1Bytes)
   // Accepted edit creates revision 2 with different canonical content/digest.
   await hotEditPlan(tower, { expectedRevision: 1, operations: [{ op: 'retitle', missionId: 'M1', title: 'Plan review target revised' }], note: 'new revision requires own pass' }, { now: 9100, actor: { name: 'tower', role: 'tower' } })
   state = await tower.load()
-  const digest2 = planSnapshotDigest(canonicalPlanSnapshot(state))
+  const digest2 = planSnapshotDigest(canonicalPlanInputSnapshot(state))
   assert.notEqual(digest2, digest1)
   assert.equal(state.plan.revision, 2)
   assert.equal(JSON.stringify(state.plan.evidenceLog[0]), pass1Bytes, 'old pass remains immutable historical evidence for revision 1/digest 1')
@@ -819,6 +840,346 @@ test('role redaction: a non-operator worker sees only its own attempt binding, n
   const afterB = await readPlanDag(tower, { limit: 5, attemptLimit: 10 }, { actor: actorB })
   assert.equal(afterB.gateBindings.M1.attemptId, workerB.attemptId)
   assert.equal(afterB.planAttempts.entries[0].attemptId, workerB.attemptId)
+})
+
+test('task progress is not plan-bearing input: task_start/stop/done/drop keep the frozen attempt and its review and merge gates applicable', async () => {
+  const { tower, rt, vcs } = await scaffold({ scheduler: { autoMerge: false }, spawn: { maxLiveWorkers: 4 } })
+  const merges = attachFakeMerge(rt, tower)
+  await ensureFakeBranch(vcs, 'M1')
+  await tower.plan({ missions: [{ title: 'Progress node', scope: ['src/a.js'], tasks: ['a', 'b', 'c'], context: 'progress ctx' }] })
+  let tick = await tickScheduler(tower, { now: 13_000 })
+  assert.deepEqual(tick.actions.map((entry) => `${entry.missionId}:${entry.kind}`), ['M1:spawn-worker'])
+  await tickScheduler(tower, { now: 13_050 })
+  let state = await tower.load()
+  const workerA = structuredClone(state.plan.attemptLog[0])
+  const snapshotBytes = JSON.stringify(workerA.inputSnapshot)
+  assert.equal(workerA.inputSnapshot.tasks.some((task) => Object.hasOwn(task, 'status')), false, 'frozen plan-bearing tasks carry text only, never mutable progress')
+  const digestBeforeProgress = workerA.inputDigest
+  // Ordinary worker task progress never edits the plan revision or plan-bearing input.
+  await tower.mission({ id: 'M1', task_start: 'a' })
+  await tower.mission({ id: 'M1', task_stop: 'a' })
+  await tower.mission({ id: 'M1', task_start: 'a' })
+  await tower.mission({ id: 'M1', task_done: 'a' })
+  await tower.mission({ id: 'M1', task_start: 'b' })
+  await tower.mission({ id: 'M1', task_done: 'b' })
+  await tower.mission({ id: 'M1', task_drop: 'c', task_drop_reason: 'not needed' })
+  state = await tower.load()
+  const mission = state.missions.find((entry) => entry.id === 'M1')
+  assert.deepEqual(mission.tasks.map((task) => [task.text, task.status]), [['a', 'done'], ['b', 'done'], ['c', 'dropped']])
+  assert.equal(state.plan.revision, 1)
+  assert.equal(JSON.stringify(state.plan.attemptLog[0].inputSnapshot), snapshotBytes, 'task progress never mutates the frozen attempt snapshot')
+  assert.equal(state.plan.attemptLog[0].inputDigest, digestBeforeProgress)
+  assert.equal(workerA.inputSnapshot.tasks.map((task) => task.text).join(','), 'a,b,c')
+  await settleFakeWorker(tower, workerRow(state, 'M1').name, { cause: 'report', state: 'inactive', missionStatus: 'completed' })
+  await tickScheduler(tower, { now: 13_100 })
+  // A human/tower clean verdict for the attempt still binds and passes the real gate.
+  const review = await towerReview(tower, 'M1')
+  assert.equal(review.review.status, 'clean')
+  state = await tower.load()
+  assert.equal(state.reviews.length, 1)
+  const bound = state.reviews[0]
+  assert.equal(bound.attemptId, workerA.attemptId)
+  assert.equal(bound.planRevision, 1)
+  assert.equal(bound.inputDigest, workerA.inputDigest)
+  const read = await readPlanDag(tower, { limit: 5, attemptLimit: 10, evidenceLimit: 10 }, { actor: { role: 'tower', name: 'tower' } })
+  assert.equal(read.gateBindings.M1.attemptCurrent, true, 'task progress is not a plan-input change')
+  assert.equal(read.gateBindings.M1.review.applicable, true)
+  assert.equal(read.gateBindings.M1.review.reviewId, review.review.id)
+  const gate = await tower.evaluateGate({ missionId: 'M1', action: 'merge' })
+  assert.equal(gate.ok, true, JSON.stringify(gate.blockers))
+  assert.equal(gate.blockers.some((entry) => /plan-input|changed since worker attempt|acceptance-stale|review-stale/.test(`${entry.code} ${entry.detail}`)), false)
+  // The scheduler still authorizes and records the merge for the same attempt.
+  tower.config.scheduler.autoMerge = true
+  tick = await tickScheduler(tower, { now: 13_200 })
+  state = await tower.load()
+  assert.deepEqual(tick.actions.map((entry) => `${entry.missionId}:${entry.kind}`), ['M1:merge'], JSON.stringify({ blocked: state.scheduler.blocked, running: state.scheduler.running, pending: state.scheduler.pending }))
+  assert.equal(merges.length, 1)
+  assert.equal(state.missions[0].status, 'merged')
+  const auth = evidenceOfKind(state, 'merge-authorization')
+  assert.equal(auth.length, 1)
+  assert.equal(auth[0].attemptId, workerA.attemptId)
+  assert.equal(auth[0].planRevision, 1)
+  assert.equal(auth[0].inputDigest, workerA.inputDigest)
+  assert.equal(state.plan.attemptLog[0].inputDigest, workerA.inputDigest)
+  assert.equal(JSON.stringify(state.plan.attemptLog[0].inputSnapshot), snapshotBytes)
+  assert.doesNotThrow(() => validateState(structuredClone(state)))
+})
+
+test('an old reviewer attempt cannot bind a clean verdict or evidence run to a successor worker attempt', async () => {
+  const { tower, rt, vcs } = await scaffold({ scheduler: { autoMerge: false }, spawn: { maxLiveWorkers: 4 }, review: { mode: 'required', maxRoundsPerReviewer: 5 } })
+  await ensureFakeBranch(vcs, 'M1')
+  await tower.plan({ missions: [{ title: 'Reviewer subject node', scope: ['src/a.js'], tasks: ['a'], context: 'rev1 context' }] })
+  let tick = await tickScheduler(tower, { now: 14_000 })
+  assert.deepEqual(tick.actions.map((entry) => entry.kind), ['spawn-worker'])
+  await tickScheduler(tower, { now: 14_050 })
+  let state = await tower.load()
+  const workerA = structuredClone(state.plan.attemptLog[0])
+  await settleFakeWorker(tower, workerRow(state, 'M1').name, { cause: 'report', state: 'inactive', missionStatus: 'completed' })
+  // The scheduler launches reviewer attempt RA, which freezes worker A as its subject.
+  tick = await tickScheduler(tower, { now: 14_100 })
+  state = await tower.load()
+  assert.deepEqual(tick.actions.map((entry) => `${entry.missionId}:${entry.kind}`), ['M1:spawn-reviewer'], JSON.stringify({ blocked: state.scheduler.blocked, pending: state.scheduler.pending }))
+  const reviewerAttemptA = state.plan.attemptLog.find((entry) => entry.role === 'reviewer')
+  assert.ok(reviewerAttemptA)
+  assert.deepEqual(reviewerAttemptA.inputSnapshot.review.subject, { attemptId: workerA.attemptId, planRevision: 1, inputDigest: workerA.inputDigest })
+  // Give the fake reviewer row a usable recorded commit (no real checkout in the scripted VCS).
+  await tower.withStateLock(async (_paths, held) => {
+    const draft = await tower.load()
+    const row = draft.roster.find((entry) => entry.missionId === 'M1' && entry.role === 'reviewer' && entry.name === reviewerAttemptA.runtimeRefs.rosterName)
+    assert.ok(row, 'reviewer roster row exists')
+    row.reviewCommit = 'c'.repeat(40)
+    delete row.reviewCheckout
+    draft.revision += 1
+    draft.updatedAt = Date.now()
+    await tower.writeState(draft, held)
+  })
+  // RA ends without a verdict; its roster registration stays behind. Pause the
+  // scheduler while reconciling so it does not immediately launch a replacement
+  // for A before the successor revision exists.
+  await settleFakeWorker(tower, reviewerAttemptA.runtimeRefs.rosterName, { cause: 'report', state: 'inactive' })
+  await pauseScheduler(tower, { reason: 'reviewer ended without verdict; keep its registration for the successor scenario' })
+  await tickScheduler(tower, { now: 14_110 })
+  state = await tower.load()
+  assert.equal(state.plan.attemptLog.find((entry) => entry.attemptId === reviewerAttemptA.attemptId).state, 'terminal')
+  // New revision and successor worker attempt B exist; RA still remembers only A.
+  await tower.mission({ id: 'M1', status: 'active' })
+  await tower.mission({ id: 'M1', status: 'paused' })
+  await hotEditPlan(tower, {
+    expectedRevision: 1,
+    operations: [
+      { op: 'retitle', missionId: 'M1', title: 'Reviewer subject node v2' },
+      { op: 'retask', missionId: 'M1', tasks: ['a', 'evidence'], context: 'rev2 context' },
+      { op: 'resume', missionId: 'M1' },
+    ],
+    note: 'successor must earn its own reviewer attempt',
+  }, { now: 14_200, actor: { name: 'tower', role: 'tower' } })
+  await resumeScheduler(tower, { note: 'launch the successor worker attempt' })
+  tick = await tickScheduler(tower, { now: 14_300 })
+  state = await tower.load()
+  assert.deepEqual(tick.actions.map((entry) => `${entry.missionId}:${entry.kind}`), ['M1:spawn-worker'], JSON.stringify({ blocked: state.scheduler.blocked, pending: state.scheduler.pending }))
+  const workerB = state.plan.attemptLog.filter((entry) => entry.role === 'worker').at(-1)
+  assert.notEqual(workerB.attemptId, workerA.attemptId)
+  assert.equal(workerB.planRevision, 2)
+  await settleFakeWorker(tower, workerRow(state, 'M1').name, { cause: 'report', state: 'inactive', missionStatus: 'completed' })
+  state = await tower.load()
+  assert.equal((state.reviews ?? []).length, 0)
+  const revisionBeforeOldReviewer = state.revision
+  const rowA = state.roster.find((entry) => entry.name === reviewerAttemptA.runtimeRefs.rosterName)
+  assert.ok(rowA, 'old reviewer roster row is still registered')
+  await assert.rejects(
+    () => reviewerReview(tower, 'M1', rowA),
+    (error) => error.code === 'invalid-transition' && /examined worker attempt|current worker attempt|frozen subject/i.test(error.message),
+  )
+  state = await tower.load()
+  assert.equal(state.revision, revisionBeforeOldReviewer, 'the refused verdict writes nothing')
+  assert.equal((state.reviews ?? []).length, 0)
+  assert.equal(evidenceOfKind(state, 'review-verdict').length, 0)
+  assert.equal(state.missions[0].status, 'completed')
+  // An old reviewer also cannot attach an evidence run to the successor attempt.
+  await assert.rejects(
+    () => tower.recordTestRun({
+      missionId: 'M1',
+      source: { by: rowA.name, role: 'reviewer', agentId: rowA.agentId },
+      receipt: { ok: true, status: 'passed', name: 'old reviewer evidence', kind: 'tests', tests: [{ name: 'x', status: 'passed' }], count: 1 },
+    }),
+    (error) => error.code === 'invalid-transition' && /examined worker attempt|current worker attempt|frozen subject/i.test(error.message),
+  )
+  state = await tower.load()
+  assert.equal((state.missions[0].testRuns ?? []).length, 0)
+  assert.equal(evidenceOfKind(state, 'evidence-run').length, 0)
+  // A fresh scheduler reviewer attempt for B freezes B as its subject and works legitimately.
+  tick = await tickScheduler(tower, { now: 14_400 })
+  state = await tower.load()
+  assert.deepEqual(tick.actions.map((entry) => `${entry.missionId}:${entry.kind}`), ['M1:spawn-reviewer'], JSON.stringify({ blocked: state.scheduler.blocked, pending: state.scheduler.pending }))
+  const reviewerAttemptB = state.plan.attemptLog.filter((entry) => entry.role === 'reviewer').at(-1)
+  assert.notEqual(reviewerAttemptB.attemptId, reviewerAttemptA.attemptId)
+  assert.deepEqual(reviewerAttemptB.inputSnapshot.review.subject, { attemptId: workerB.attemptId, planRevision: 2, inputDigest: workerB.inputDigest })
+  await tower.withStateLock(async (_paths, held) => {
+    const draft = await tower.load()
+    const row = draft.roster.find((entry) => entry.missionId === 'M1' && entry.role === 'reviewer' && entry.name === reviewerAttemptB.runtimeRefs.rosterName)
+    assert.ok(row, 'fresh reviewer roster row exists')
+    row.reviewCommit = await tower.branchTip(draft.missions.find((entry) => entry.id === 'M1'))
+    delete row.reviewCheckout
+    draft.revision += 1
+    draft.updatedAt = Date.now()
+    await tower.writeState(draft, held)
+  })
+  state = await tower.load()
+  // A worker-only run first proves the reviewer's own evidence page never leaks it.
+  const rowBWorker = workerRow(state, 'M1')
+  await tower.recordTestRun({
+    missionId: 'M1',
+    source: { by: rowBWorker.name, role: 'worker', agentId: rowBWorker.agentId },
+    receipt: { ok: true, status: 'passed', name: 'worker-only-run', kind: 'tests', tests: [{ name: 'a', status: 'passed' }], count: 1 },
+  })
+  state = await tower.load()
+  const rowB = state.roster.find((entry) => entry.name === reviewerAttemptB.runtimeRefs.rosterName)
+  const reviewB = await reviewerReview(tower, 'M1', rowB)
+  assert.equal(reviewB.review.status, 'clean')
+  state = await tower.load()
+  assert.equal(state.reviews.length, 1)
+  assert.equal(state.reviews[0].attemptId, workerB.attemptId)
+  assert.equal(state.reviews[0].inputDigest, workerB.inputDigest)
+  assert.equal(state.reviews[0].reviewerAttemptId, reviewerAttemptB.attemptId)
+  assert.equal(state.reviews[0].reviewerInputDigest, reviewerAttemptB.inputDigest)
+  const verdicts = evidenceOfKind(state, 'review-verdict')
+  assert.equal(verdicts.length, 1)
+  assert.equal(verdicts[0].attemptId, workerB.attemptId)
+  assert.equal(verdicts[0].reviewerAttemptId, reviewerAttemptB.attemptId)
+  // The producing reviewer sees its own verdict row, without worker-only runs or operator fields.
+  const reviewerActor = { role: 'reviewer', name: rowB.name, agentId: rowB.agentId, missionId: 'M1' }
+  const reviewerRead = await readPlanDag(tower, { limit: 5, attemptLimit: 10, evidenceOffset: 0, evidenceLimit: 10 }, { actor: reviewerActor })
+  assert.equal(reviewerRead.planEvidence.scope, 'own-attempts')
+  assert.equal(reviewerRead.planEvidence.total, 1, JSON.stringify(reviewerRead.planEvidence))
+  assert.equal(reviewerRead.planEvidence.entries[0].kind, 'review-verdict')
+  assert.equal(reviewerRead.planEvidence.entries[0].reviewId, reviewB.review.id)
+  assert.equal(reviewerRead.planEvidence.entries[0].reviewerAttemptId, undefined)
+  assert.equal(reviewerRead.planEvidence.entries[0].producerAttemptId, undefined)
+  assert.equal(JSON.stringify(reviewerRead.planEvidence).includes('worker-only-run'), false)
+  // Defense in depth: even a ledger record whose producer is pointed at RA is refused.
+  const tampered = structuredClone(state)
+  const tamperedRecord = tampered.plan.evidenceLog.find((entry) => entry.kind === 'review-verdict')
+  tamperedRecord.reviewerAttemptId = reviewerAttemptA.attemptId
+  const tamperedRow = tampered.reviews.find((entry) => entry.id === reviewB.review.id)
+  tamperedRow.reviewerAttemptId = reviewerAttemptA.attemptId
+  tamperedRow.reviewerInputDigest = reviewerAttemptA.inputDigest
+  const tamperedEvidence = evaluateReviewEvidence(tampered, tampered.missions.find((entry) => entry.id === 'M1'), tampered.missions[0].worktree.branch)
+  assert.equal(tamperedEvidence.applicable, false)
+  assert.match(String(tamperedEvidence.problem), /frozen subject|examined worker attempt|current worker attempt|inconsistent/i)
+  assert.doesNotThrow(() => validateState(structuredClone(state)))
+})
+
+test('an already-landed successor attempt with only an old clean verdict is not auto-reconciled and record cannot inherit it', async () => {
+  const { tower, rt, vcs } = await scaffold({ scheduler: { autoMerge: false }, spawn: { maxLiveWorkers: 4 } })
+  await ensureFakeBranch(vcs, 'M1')
+  await tower.plan({ missions: [{ title: 'Landed successor', scope: ['src/a.js'], tasks: ['a'], context: 'rev1 context' }] })
+  let tick = await tickScheduler(tower, { now: 15_000 })
+  assert.deepEqual(tick.actions.map((entry) => entry.kind), ['spawn-worker'])
+  let state = await tower.load()
+  const workerA = structuredClone(state.plan.attemptLog[0])
+  await settleFakeWorker(tower, workerRow(state, 'M1').name, { cause: 'report', state: 'inactive', missionStatus: 'completed' })
+  const reviewA = await towerReview(tower, 'M1')
+  assert.equal(reviewA.review.status, 'clean')
+  await tickScheduler(tower, { now: 15_050 })
+  state = await tower.load()
+  const reviewABytes = JSON.stringify(state.reviews[0])
+  // A later accepted revision and successor worker attempt B with no verdict of its own.
+  await tower.mission({ id: 'M1', status: 'active' })
+  await tower.mission({ id: 'M1', status: 'paused' })
+  await hotEditPlan(tower, {
+    expectedRevision: 1,
+    operations: [
+      { op: 'retitle', missionId: 'M1', title: 'Landed successor v2' },
+      { op: 'retask', missionId: 'M1', tasks: ['a', 'b'], context: 'rev2 context' },
+      { op: 'resume', missionId: 'M1' },
+    ],
+    note: 'successor work needs its own evidence',
+  }, { now: 15_100, actor: { name: 'tower', role: 'tower' } })
+  tick = await tickScheduler(tower, { now: 15_200 })
+  assert.deepEqual(tick.actions.map((entry) => `${entry.missionId}:${entry.kind}`), ['M1:spawn-worker'])
+  state = await tower.load()
+  const workerB = state.plan.attemptLog.filter((entry) => entry.role === 'worker').at(-1)
+  assert.notEqual(workerB.attemptId, workerA.attemptId)
+  assert.equal(workerB.planRevision, 2)
+  assert.notEqual(workerB.inputDigest, workerA.inputDigest)
+  await settleFakeWorker(tower, workerRow(state, 'M1').name, { cause: 'report', state: 'inactive', missionStatus: 'completed' })
+  state = await tower.load()
+  const branchTip = await tower.branchTip(state.missions[0])
+  assert.equal(await tower.isAncestor(tower.root, branchTip, await tower.revParse(tower.root, 'HEAD')), true, 'the successor branch tip is already contained in base')
+  assert.equal(state.missions[0].status, 'completed')
+  // Without record: the old clean verdict for A must not reconcile landed successor B.
+  const merged = await tower.merge({ missionId: 'M1', activity: {} })
+  assert.equal(merged.ok, false, JSON.stringify(merged))
+  assert.ok(merged.blockers.some((entry) => entry.code === 'no-review' || /bound to attempt|not current worker attempt|must earn its own review/i.test(entry.detail)), JSON.stringify(merged.blockers))
+  state = await tower.load()
+  assert.equal(state.missions[0].status, 'completed')
+  assert.equal(state.missions[0].mergedCommit, undefined)
+  assert.equal(evidenceOfKind(state, 'merge-authorization').length, 0)
+  assert.equal(JSON.stringify(state.reviews[0]), reviewABytes)
+  // With explicit record: the old clean verdict still cannot stand in for B's review.
+  const recorded = await tower.merge({ missionId: 'M1', activity: {}, record: { reason: 'old clean verdict inherited for landed successor', commits: [branchTip] } })
+  assert.equal(recorded.ok, false, JSON.stringify(recorded))
+  assert.ok(recorded.blockers.some((entry) => entry.code === 'no-review' || /bound to attempt|not current worker attempt|must earn its own review/i.test(entry.detail)), JSON.stringify(recorded.blockers))
+  state = await tower.load()
+  assert.equal(state.missions[0].status, 'completed')
+  assert.equal(state.missions[0].mergedCommit, undefined)
+  assert.equal(evidenceOfKind(state, 'merge-authorization').length, 0)
+  assert.equal(JSON.stringify(state.reviews[0]), reviewABytes)
+  assert.equal(evidenceOfKind(state, 'review-verdict').length, 1)
+  assert.equal(evidenceOfKind(state, 'review-verdict')[0].attemptId, workerA.attemptId)
+  assert.doesNotThrow(() => validateState(structuredClone(state)))
+})
+
+test('explicit human record reconciliation still works for a landed bound attempt whose own applicable verdict is not clean', async () => {
+  const { tower, rt, vcs } = await scaffold({ scheduler: { autoMerge: false }, spawn: { maxLiveWorkers: 4 } })
+  await ensureFakeBranch(vcs, 'M1')
+  await tower.plan({ missions: [{ title: 'Bound record node', scope: ['src/a.js'], tasks: ['a'], context: 'record ctx' }] })
+  let tick = await tickScheduler(tower, { now: 15_500 })
+  assert.deepEqual(tick.actions.map((entry) => entry.kind), ['spawn-worker'])
+  let state = await tower.load()
+  const worker = structuredClone(state.plan.attemptLog[0])
+  await settleFakeWorker(tower, workerRow(state, 'M1').name, { cause: 'report', state: 'inactive', missionStatus: 'completed' })
+  const verdict = await towerReview(tower, 'M1', {
+    status: 'p2-1items',
+    merge: 'fix-then-merge',
+    findings: [{ severity: 'p2', file: 'src/a.js', line: 1, requirement: 'human checked the follow-up fix' }],
+    decision: 'fix first then land',
+  })
+  assert.equal(verdict.review.status, 'p2-1items')
+  // The non-clean verdict returned the mission to active; the human resolved
+  // the finding and re-completed it before recording the landed merge.
+  await tower.mission({ id: 'M1', task_done: 'a' })
+  await tower.mission({ id: 'M1', status: 'completed', note: 'human resolved the P2 after the bound verdict' })
+  state = await tower.load()
+  assert.equal(state.missions[0].status, 'completed')
+  assert.equal(state.reviews[0].attemptId, worker.attemptId)
+  const branchTip = await tower.branchTip(state.missions[0])
+  assert.equal(await tower.isAncestor(tower.root, branchTip, await tower.revParse(tower.root, 'HEAD')), true)
+  const recorded = await tower.merge({ missionId: 'M1', activity: {}, record: { reason: 'human resolved the P2 after the bound verdict; work already landed', commits: [branchTip] } })
+  assert.equal(recorded.ok, true, JSON.stringify(recorded))
+  assert.equal(recorded.recorded, true)
+  assert.equal(recorded.basis, 'review-superseded')
+  state = await tower.load()
+  assert.equal(state.missions[0].status, 'merged')
+  assert.equal(state.reviews[0].attemptId, worker.attemptId)
+  assert.equal(state.reviews[0].inputDigest, worker.inputDigest)
+  assert.doesNotThrow(() => validateState(structuredClone(state)))
+})
+
+test('legacy passed plan auto-review marker survives unrelated evidence writes until an authoritative plan-review record exists', async () => {
+  const { tower } = await createPlanTower({ scheduler: { enabled: true, autoMerge: false }, plan: { autoReview: { enabled: true, maxRounds: 3, timeoutMs: 5000 } }, review: { mode: 'off' } })
+  const rt = createFakeSchedulerRuntime()
+  tower.schedulerRuntime = rt
+  await tower.plan({ missions: [{ title: 'Legacy reviewed plan', scope: ['src/a.js'], tasks: ['a'] }] })
+  let state = await tower.load()
+  // Downgrade to a pre-#445 legacy state with a valid passed marker and no evidence ledger.
+  delete state.plan.evidenceLog
+  delete state.plan.evidenceSeq
+  state.plan.review = { revision: 1, status: 'passed', round: 1, startedAt: 9500, decidedAt: 9501, digest: state.plan.digest, reviewId: 'pr-1', passedBy: 'reviewer' }
+  state.revision += 1
+  state.updatedAt = Date.now()
+  await tower.writeState(state)
+  state = await tower.load()
+  assert.equal(Object.hasOwn(state.plan, 'evidenceLog'), false)
+  assert.equal(planReviewGate(state, tower.config).ok, true)
+  assert.equal(planReviewProjection(state, tower.config).status, 'passed')
+  // Existing plan auto-review admission still launches the worker.
+  const tick = await tickScheduler(tower, { now: 16_000 })
+  assert.deepEqual(tick.actions.map((entry) => `${entry.missionId}:${entry.kind}`), ['M1:spawn-worker'])
+  state = await tower.load()
+  const row = workerRow(state, 'M1')
+  await tower.recordTestRun({
+    missionId: 'M1',
+    source: { by: row.name, role: 'worker', agentId: row.agentId },
+    receipt: { ok: true, status: 'passed', name: 'tests', kind: 'tests', tests: [{ name: 'a.test.mjs', status: 'passed' }], count: 1 },
+  })
+  state = await tower.load()
+  assert.equal(state.plan.evidenceLog.some((entry) => entry.kind === 'evidence-run'), true)
+  assert.equal(state.plan.evidenceLog.some((entry) => entry.kind === 'plan-review'), false)
+  assert.equal(planReviewProjection(state, tower.config).status, 'passed')
+  assert.equal(planReviewProjection(state, tower.config).stale, false)
+  assert.equal(planReviewGate(state, tower.config).ok, true)
+  assert.doesNotThrow(() => validateState(structuredClone(state)))
 })
 
 // --- real temporary Git repo + tower_script facade ---------------------------
