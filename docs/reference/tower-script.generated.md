@@ -58,8 +58,8 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `mission.plan` | admin | tower | no | no | core | tower only | Create a plan of missions in one state transaction. |
 | `mission.list` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | List missions, newest page first. |
 | `mission.get` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read one mission detail with review projection. |
-| `mission.update` | write | tower, worker, survey, survey-sandbox | no | no | core | tower or the mission owning worker/survey; landing edits are tower-only | Update one mission: lifecycle, tasks, scope, notes, checkpoints; landing edits are tower-only. |
-| `mission.updateMany` | admin | tower | no | no | core | tower only | Atomically update several missions in one call. |
+| `mission.update` | write | tower, worker, survey, survey-sandbox | no | no | core | tower or the mission owning worker/survey; landing edits are tower-only | Update one mission: tasks, metadata and checkpoints; lifecycle or plan-bearing scope patches are refused on plan-bearing nodes and must use hotEdit, scheduler gates or ownership-aware execution. |
+| `mission.updateMany` | admin | tower | no | no | core | tower only | Atomically update several missions in one call; lifecycle or plan-bearing scope patches on plan-bearing nodes are refused per item. |
 | `mission.accept` | admin | tower | no | yes | core | tower only; synchronous human acceptance gate | Record human acceptance of an artifact mission at its committed tip. |
 | `mission.complete` | action | tower, worker, survey, survey-sandbox | yes | no | core | owning worker/survey (tower break-glass subject to state checks) | Report mission completion; default async through the durable job layer. |
 | `mission.diff` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the bounded mission branch patch or file stats. |
@@ -256,12 +256,12 @@ Read one mission detail with review projection. Access: `read`; roles: tower, wo
 
 ### `mission.update`
 
-Update one mission: lifecycle, tasks, scope, notes, checkpoints; landing edits are tower-only. Access: `write`; roles: tower, worker, survey, survey-sandbox; ownership: tower or the mission owning worker/survey; landing edits are tower-only.
+Update one mission: tasks, metadata and checkpoints; lifecycle or plan-bearing scope patches are refused on plan-bearing nodes and must use hotEdit, scheduler gates or ownership-aware execution. Access: `write`; roles: tower, worker, survey, survey-sandbox; ownership: tower or the mission owning worker/survey; landing edits are tower-only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
 | `missionId` | yes | string | Mission id, e.g. M1. |
-| `status` | no | string (enum: planned, active, completed, blocked, paused, merged, abandoned) | New lifecycle status: planned, active, completed, blocked, paused, merged or abandoned. |
+| `status` | no | string (enum: planned, active, completed, blocked, paused, merged, abandoned) | New lifecycle status for non-plan legacy missions: planned, active, completed, blocked, paused, merged or abandoned. On plan-bearing nodes direct lifecycle patches are refused with guidance to mission.hotEdit, scheduler gates or ownership-aware execution. |
 | `note` | no | string | Append a decision-log note. |
 | `blocker` | no | string | Report a blocker (also sets status to blocked). |
 | `clearBlockers` | no | boolean | Clear all recorded blockers. |
@@ -271,7 +271,7 @@ Update one mission: lifecycle, tasks, scope, notes, checkpoints; landing edits a
 | `taskAdd` | no | array (items: string) | Append 1-20 open task strings. |
 | `taskStart` | no | string | Start the first task containing this text. |
 | `taskStop` | no | string | Return the in-progress task to open. |
-| `scope` | no | any | Full relative-glob array or additive { add, remove } patch. |
+| `scope` | no | any | Full relative-glob array or additive { add, remove } patch. On plan-bearing nodes generic scope patches are refused because they can reopen completed work without an accepted revision; use mission.hotEdit retask scope instead. |
 | `allowMissingScope` | no | boolean | Accept scope entries matching no tracked file yet. |
 | `deferred` | no | boolean | Tower: step a planned/active mission out of the overlap check, or false to rejoin. |
 | `widen` | no | object | Tower: how a scope widen treats conflicting neighbours. |
@@ -283,7 +283,7 @@ Update one mission: lifecycle, tasks, scope, notes, checkpoints; landing edits a
 
 ### `mission.updateMany`
 
-Atomically update several missions in one call. Access: `admin`; roles: tower; ownership: tower only.
+Atomically update several missions in one call; lifecycle or plan-bearing scope patches on plan-bearing nodes are refused per item. Access: `admin`; roles: tower; ownership: tower only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
@@ -487,6 +487,7 @@ Spawn a worker, reviewer or survey child; completion arrives through automatic e
 | `environment` | no | string (enum: auto, reuse, recreate) | With context worker:<name>: auto (default), reuse or recreate. |
 | `attemptId` | no | string | Optional caller-supplied idempotency token. |
 | `spawnModel` | no | string | Per-spawn model selection: a profile-defined spawn.models alias, or "inherit" to follow the tower/parent current model. Omit for the role default. Only agent.spawn and agent.takeover accept it. |
+| `reason` | no | string (maxLength 400) | Optional bounded audit reason recorded on the manual-owned plan attempt this spawn or warm resume registers. |
 | `full` | no | boolean | Return full objects. |
 
 ### `agent.takeover`
@@ -502,6 +503,7 @@ Replace a live worker entry that is no longer running. Access: `admin`; roles: t
 | `worktreeRoot` | no | string | Optional absolute parent directory for the worktree. |
 | `includeDirtyBase` | no | boolean | Use the recorded snapshotCommit baseline when true. |
 | `spawnModel` | no | string | Per-spawn model selection for the replacement: a profile-defined spawn.models alias, or "inherit". Omit for the role default. Only agent.spawn and agent.takeover accept it. |
+| `reason` | no | string (maxLength 400) | Optional bounded audit reason recorded on the manual-owned plan attempt this replacement registers. |
 | `full` | no | boolean | Return full objects. |
 
 ### `agent.roster`
@@ -542,8 +544,9 @@ Persist a durable message and steer/preempt or wake the recipient. Access: `writ
 | `body` | yes | string | Full message body (markdown). |
 | `scope` | no | string | Optional scope tag, e.g. the mission id. |
 | `preempt` | no | boolean | Tower-only: preempt the recipient in-flight turn so the message takes effect; never stops the agent. |
-| `wake` | no | boolean | Start a turn for a stopped recipient by delivering the persisted message. |
+| `wake` | no | boolean | Start a turn for a stopped recipient by delivering the persisted message. On a plan node an eligible wake registers a fresh manual-owned attempt before delivery; steering a running owned attempt changes nothing. |
 | `consentRef` | no | string | Optional audit reference recording who consented to this instruction. |
+| `reason` | no | string (maxLength 400) | Optional bounded audit reason recorded on the fresh manual-owned plan attempt an eligible wake registers. |
 
 ### `agent.interrupt`
 

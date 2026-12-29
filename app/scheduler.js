@@ -29,10 +29,8 @@ import {
 import { evaluateScheduler, scheduledActionBlocker } from '../domain/plan/scheduler.js'
 import { reconcileSchedulerDraft, normalizeLivenessObservation, addSchedulerHold, LIVE_ROSTER } from '../domain/plan/reconcile.js'
 import { schedulerAttentionDraft } from '../domain/plan/review.js'
-import {
-  appendScheduledPlanAttempt,
-  settlePlanAttemptInState,
-} from '../domain/plan/attempts.js'
+import { settlePlanAttemptInState } from '../domain/plan/attempts.js'
+import { appendScheduledPlanAttempt } from '../domain/plan/ownership.js'
 import {
   appendMergeAuthorizationEvidence,
   evaluateAcceptanceEvidence,

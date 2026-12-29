@@ -1866,8 +1866,11 @@ export type PlanRevisionReplay =
     }
   | { available: false; revision: number; reason: 'not-retained' }
 
-/** #445: execution role of a durable scheduler-owned plan attempt. Survey nodes run as `worker` with `missionKind: "survey"`. */
+/** #445/#446: execution role of a durable plan attempt. Survey nodes run as `worker` with `missionKind: "survey"`. */
 export type PlanAttemptRole = 'worker' | 'reviewer'
+
+/** #446: durable attempt owner class. Scheduler claims and authorised manual operators both register here. */
+export type PlanAttemptOwner = 'scheduler' | 'manual'
 
 /** #445: lifecycle authority state of an attempt; evidence/history is separately immutable. */
 export type PlanAttemptState = 'active' | 'terminal'
@@ -1888,14 +1891,20 @@ export interface PlanAttemptRuntimeRefs {
   requestToken: string
 }
 
-/** #445: one ordered ownership action; later ownership tickets extend the action vocabulary without rewriting history. */
+/**
+ * #445/#446: one ordered ownership action. Scheduler acquisitions record the
+ * scheduler actor/role; manual acquisitions record the authorised Tower/human
+ * operator actor/role, call reference and optional bounded reason. Later
+ * ownership tickets extend the action vocabulary without rewriting history.
+ */
 export interface PlanAttemptOwnershipAction {
   action: 'acquire'
-  owner: 'scheduler'
-  actor: 'scheduler'
-  role: 'scheduler'
+  owner: PlanAttemptOwner
+  actor: string
+  role: string
   at: number
   ref?: string
+  reason?: string
 }
 
 /** #445: subject worker-attempt tuple frozen into a reviewer attempt's input snapshot. */
@@ -1952,8 +1961,9 @@ export interface PlanAttemptInputSnapshot {
 }
 
 /**
- * #445: one immutable authoritative scheduler-owned attempt in
- * `PlanStateRecord.attemptLog[]`. The attempt id is non-reused (monotonic
+ * #445/#446: one immutable authoritative attempt in `PlanStateRecord.attemptLog[]`.
+ * Scheduler claims record `scheduler`; manual spawn, eligible wake and warm
+ * resume record `manual`. The attempt id is non-reused (monotonic
  * `seq`/`attemptSeq` never decrements); the frozen revision/digest/snapshot are
  * fixed before any Host side effect. Later ownership/fence tickets extend
  * terminal fields, while the first terminal write wins.
@@ -1965,8 +1975,8 @@ export interface PlanAttemptRecord {
   missionId: string
   role: PlanAttemptRole
   missionKind: MissionKind
-  owner: 'scheduler'
-  source: 'scheduler'
+  owner: PlanAttemptOwner
+  source: PlanAttemptOwner
   ownershipHistory: PlanAttemptOwnershipAction[]
   state: PlanAttemptState
   planRevision: number
@@ -1997,7 +2007,10 @@ export interface PlanAttemptPage {
   scope: 'operator' | 'own-attempts'
 }
 
-/** #445: result of `mission.planDag({ attemptId })` — own/operator frozen attempt replay, or unavailable without leaking another attempt. */
+/**
+ * #445/#446: result of `mission.planDag({ attemptId })` — own/operator frozen attempt replay, or unavailable without leaking another attempt.
+ * Operator replay keeps the complete `ownershipHistory`; a worker/reviewer own-attempt replay redacts operator/manual actor, role, call ref and bounded reason per ADR 0033 §7.
+ */
 export type PlanAttemptReplay =
   | PlanAttemptRecord & { available: true }
   | { available: false; attemptId: string; reason: 'not-retained-or-not-visible' }

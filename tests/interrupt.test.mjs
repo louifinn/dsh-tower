@@ -168,6 +168,18 @@ async function spawnWorker(repo, tools) {
   return { spawned, name: spawned.name, childId: spawned.agentId }
 }
 
+/** Make a pre-plan fixture a legacy non-plan mission (#446 keeps its behavior unchanged). */
+async function legacyNonPlan(tower) {
+  await tower.withStateLock(async (_paths, held) => {
+    const draft = await tower.load()
+    delete draft.plan
+    delete draft.scheduler
+    draft.revision += 1
+    draft.updatedAt = Date.now()
+    await tower.writeState(draft, held)
+  })
+}
+
 /** Init + plan + record a worker directly (no activation, no worktree). */
 async function rosterWorker(repo, tools, { name = 'worker-m1', agentId = 'agent-interrupt-worker' } = {}) {
   await call(tools, 'tower_init', { repoRoot: repo })
@@ -176,6 +188,7 @@ async function rosterWorker(repo, tools, { name = 'worker-m1', agentId = 'agent-
     missions: [{ title: 'Interrupt case', scope: ['src/**'], tasks: ['work'] }],
   })
   const tower = await Tower.open(repo)
+  await legacyNonPlan(tower)
   await tower.recordSpawn({
     missionId: 'M1',
     name,
@@ -494,6 +507,7 @@ test('tower_send: the shipped default delivers without interrupting the running 
 })
 
 test('tower_send advertises the wake contract without undeclared parameters', () => {
+  // #446 adds the optional bounded audit reason for plan-node manual registration.
   const { tools } = makeCtx()
   const send = tools.get('tower_send')
   assert.equal(send.parameters.additionalProperties, false)
@@ -501,6 +515,7 @@ test('tower_send advertises the wake contract without undeclared parameters', ()
     'body',
     'consentRef',
     'interrupt',
+    'reason',
     'scope',
     'subject',
     'to',
@@ -729,6 +744,7 @@ test('#296 tower_send: a broadcast still delivers the healthy targets after a hu
       ],
     })
     const tower = await Tower.open(repo)
+    await legacyNonPlan(tower)
     await tower.recordSpawn({
       missionId: 'M1', name: 'worker-hung', role: 'worker', agentId: 'agent-hung',
       parentSessionId: 'tower-agent', cwd: null, branch: null,
@@ -913,7 +929,13 @@ test('#296 tower_send: the ordinary wake path keeps its receipt and writes no de
       wake: true,
     })
     assert.deepEqual(subagents.order, ['send'])
-    assert.deepEqual(sent.deliveries, [{ target: name, pushed: true, interrupted: false, woke: true }])
+    // #446: waking a stopped worker on a plan node also returns its fresh manual attempt receipt.
+    const { planAttemptId, planOwner, planRevision, inputDigest, ...wakeReceipt } = sent.deliveries[0]
+    assert.deepEqual(wakeReceipt, { target: name, pushed: true, interrupted: false, woke: true })
+    assert.match(planAttemptId, /^plan-attempt-\d+-M1-worker$/)
+    assert.equal(planOwner, 'manual')
+    assert.equal(planRevision, 1)
+    assert.match(inputDigest, /^[0-9a-f]{64}$/)
     const tower = await Tower.open(repo)
     const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
     assert.equal(
@@ -945,7 +967,12 @@ test('tower_send wake:true starts a turn for a stopped agent and reports it', as
     assert.deepEqual(subagents.order, ['send'], 'wake delivers the persisted message to the idle child')
     assert.equal(subagents.sends.length, 1)
     assert.equal(subagents.sends[0][1], childId)
-    assert.deepEqual(sent.deliveries, [{ target: name, pushed: true, interrupted: false, woke: true }])
+    const { planAttemptId, planOwner, planRevision, inputDigest, ...wakeReceipt } = sent.deliveries[0]
+    assert.deepEqual(wakeReceipt, { target: name, pushed: true, interrupted: false, woke: true })
+    assert.match(planAttemptId, /^plan-attempt-\d+-M1-worker$/)
+    assert.equal(planOwner, 'manual')
+    assert.equal(planRevision, 1)
+    assert.match(inputDigest, /^[0-9a-f]{64}$/)
 
     // #243: a turn that was actually started is visible to liveness checks.
     const after = await tower.load()
@@ -1204,6 +1231,7 @@ test('tower_send broadcast delivers the live target and refuses the terminal one
       ],
     })
     const tower = await Tower.open(repo)
+    await legacyNonPlan(tower)
     await tower.recordSpawn({
       missionId: 'M1', name: 'worker-live', role: 'worker', agentId: 'agent-live',
       parentSessionId: 'tower-agent', cwd: null, branch: null,
@@ -1256,6 +1284,7 @@ test('tower_send broadcast keeps its receipts when a per-target wake reconcile f
       ],
     })
     const tower = await Tower.open(repo)
+    await legacyNonPlan(tower)
     await tower.recordSpawn({
       missionId: 'M1', name: 'worker-repaired', role: 'worker', agentId: 'agent-repaired',
       parentSessionId: 'tower-agent', cwd: null, branch: null,

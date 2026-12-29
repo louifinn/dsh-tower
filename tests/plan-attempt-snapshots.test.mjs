@@ -107,6 +107,24 @@ function attemptsOf(state, missionId) {
   return (state.plan.attemptLog ?? []).filter((entry) => entry.missionId === missionId)
 }
 
+// #446 refuses direct lifecycle status patches on plan-bearing nodes. These
+// #445 evidence-binding scenarios need a paused/active fixture only to create a
+// later accepted revision and attempt on the same node; write that fixture
+// directly so the public status-patch refusal stays covered by its own suite.
+async function fixtureMissionStatus(tower, missionId, status) {
+  await tower.withStateLock(async (_paths, held) => {
+    const draft = await tower.load()
+    const mission = draft.missions.find((entry) => entry.id === missionId)
+    mission.status = status
+    mission.updatedAt = Date.now()
+    if (status !== 'paused') delete mission.pauseCause
+    draft.revision += 1
+    draft.updatedAt = Date.now()
+    validateState(draft, tower.paths.state)
+    await tower.writeState(draft, held)
+  })
+}
+
 test('scheduler claim records the durable scheduler-owned attempt with frozen canonical input before spawning; projections link to it', async () => {
   const { tower, rt } = await scaffold()
   await tower.plan({ missions: [{ title: 'Build one', scope: ['src/a.js'], tasks: ['t1', 't2'], context: 'ctx one', references: ['docs/a.md'] }] })
@@ -390,8 +408,7 @@ test('reviewer attempt freezes its review policy/subject; a clean bound verdict 
   // The node's input changes under a later accepted revision (future work is a
   // new plan revision with its own frozen input). Use the legacy lifecycle
   // update only to reach paused, then the accepted hot edit supplies rev2.
-  await tower.mission({ id: 'M1', status: 'active' })
-  await tower.mission({ id: 'M1', status: 'paused' })
+  await fixtureMissionStatus(tower, 'M1', 'paused')
   await hotEditPlan(tower, {
     expectedRevision: 1,
     operations: [
@@ -615,8 +632,7 @@ test('evidence/test runs bind to the examining attempt; a new attempt cannot inh
   const gateA = await tower.evaluateGate({ missionId: 'M1', action: 'merge' })
   assert.equal(gateA.blockers.some((entry) => entry.code === 'tests-missing'), false, JSON.stringify(gateA.blockers))
   // New revision + new worker attempt B on the same node.
-  await tower.mission({ id: 'M1', status: 'active' })
-  await tower.mission({ id: 'M1', status: 'paused' })
+  await fixtureMissionStatus(tower, 'M1', 'paused')
   await hotEditPlan(tower, {
     expectedRevision: 1,
     operations: [
@@ -942,8 +958,7 @@ test('an old reviewer attempt cannot bind a clean verdict or evidence run to a s
   state = await tower.load()
   assert.equal(state.plan.attemptLog.find((entry) => entry.attemptId === reviewerAttemptA.attemptId).state, 'terminal')
   // New revision and successor worker attempt B exist; RA still remembers only A.
-  await tower.mission({ id: 'M1', status: 'active' })
-  await tower.mission({ id: 'M1', status: 'paused' })
+  await fixtureMissionStatus(tower, 'M1', 'paused')
   await hotEditPlan(tower, {
     expectedRevision: 1,
     operations: [
@@ -1064,8 +1079,7 @@ test('an already-landed successor attempt with only an old clean verdict is not 
   state = await tower.load()
   const reviewABytes = JSON.stringify(state.reviews[0])
   // A later accepted revision and successor worker attempt B with no verdict of its own.
-  await tower.mission({ id: 'M1', status: 'active' })
-  await tower.mission({ id: 'M1', status: 'paused' })
+  await fixtureMissionStatus(tower, 'M1', 'paused')
   await hotEditPlan(tower, {
     expectedRevision: 1,
     operations: [
@@ -1129,7 +1143,7 @@ test('explicit human record reconciliation still works for a landed bound attemp
   // The non-clean verdict returned the mission to active; the human resolved
   // the finding and re-completed it before recording the landed merge.
   await tower.mission({ id: 'M1', task_done: 'a' })
-  await tower.mission({ id: 'M1', status: 'completed', note: 'human resolved the P2 after the bound verdict' })
+  await fixtureMissionStatus(tower, 'M1', 'completed')
   state = await tower.load()
   assert.equal(state.missions[0].status, 'completed')
   assert.equal(state.reviews[0].attemptId, worker.attemptId)

@@ -32,6 +32,7 @@ export const PLAN_ATTEMPT_TOKEN_MAX = 200
 export const PLAN_ATTEMPT_METADATA_DEFAULT_LIMIT = 20
 export const PLAN_ATTEMPT_METADATA_MAX_LIMIT = 100
 export const PLAN_ATTEMPT_ROLES = Object.freeze(['worker', 'reviewer'])
+export const PLAN_ATTEMPT_OWNERS = Object.freeze(['scheduler', 'manual'])
 export const PLAN_ATTEMPT_STATES = Object.freeze(['active', 'terminal'])
 export const PLAN_ATTEMPT_OUTCOMES = Object.freeze(['unknown', 'completed', 'failed', 'interrupted', 'cancelled'])
 export const PLAN_ATTEMPT_TERMINAL_OUTCOMES = Object.freeze(['completed', 'failed', 'interrupted', 'cancelled'])
@@ -49,7 +50,7 @@ const ATTEMPT_KEYS = new Set([
   'startedAt', 'terminalOutcome', 'terminalAt', 'terminalDetail', 'terminalCode',
   'runtimeRefs', 'dispatchOutcome',
 ])
-const OWNERSHIP_ACTION_KEYS = new Set(['action', 'owner', 'actor', 'role', 'at', 'ref'])
+const OWNERSHIP_ACTION_KEYS = new Set(['action', 'owner', 'actor', 'role', 'at', 'ref', 'reason'])
 const RUNTIME_REF_KEY_SET = new Set(PLAN_ATTEMPT_RUNTIME_REF_KEYS)
 const REVIEW_KEYS = new Set(['policy', 'exemptionReason', 'subject'])
 const REVIEW_SUBJECT_KEYS = new Set(['attemptId', 'planRevision', 'inputDigest'])
@@ -173,6 +174,37 @@ export function findPlanAttemptForActor(plan, missionId, actor, options = {}) {
 }
 
 /**
+ * Resolve the durable plan attempt explicitly bound to one roster row for an
+ * interrupt/terminal write. Never falls back to mission/role: a row's stamped
+ * `planAttemptId` is authoritative when present (even if stale/terminal), and
+ * only an un-stamped row may match an active attempt by its runtimeRefs agent
+ * identity. Returns null when no safe binding exists.
+ * @param {any} plan
+ * @param {any} row
+ * @returns {Record<string, any> | null}
+ */
+export function planAttemptBoundToRosterRow(plan, row) {
+  if (!isPlainObject(row) || !isNonEmptyString(row.missionId)) return null
+  if (isNonEmptyString(row.planAttemptId)) {
+    const bound = planAttemptById(plan, row.planAttemptId)
+    if (!bound || bound.missionId !== row.missionId) return null
+    if (isNonEmptyString(row.role) && bound.role !== row.role) return null
+    return bound
+  }
+  const agentId = isNonEmptyString(row.agentId) ? row.agentId : ''
+  if (!agentId) return null
+  const log = planAttemptLog(plan)
+  for (let index = log.length - 1; index >= 0; index -= 1) {
+    const attempt = log[index]
+    if (!attempt || attempt.missionId !== row.missionId || attempt.state !== 'active') continue
+    if (isNonEmptyString(row.role) && attempt.role !== row.role) continue
+    const refs = isPlainObject(attempt.runtimeRefs) ? attempt.runtimeRefs : {}
+    if (refs.agentId === agentId) return attempt
+  }
+  return null
+}
+
+/**
  * Canonical plan-bearing execution input for one node at one revision. It
  * extends #444's canonical plan node with the frozen planRevision, execution
  * role and the review policy/object governing the execution. Mutable task
@@ -226,82 +258,6 @@ export function ensurePlanAttemptLedger(plan) {
   if (!isPlainObject(plan)) return
   if (!Array.isArray(plan.attemptLog)) plan.attemptLog = []
   if (!Number.isInteger(plan.attemptSeq) || plan.attemptSeq < 0) plan.attemptSeq = plan.attemptLog.length
-}
-
-/**
- * Append one new scheduler-owned attempt to the state draft. The caller holds
- * the state lock and persists the same draft before any Host call. A repeated
- * call for the same launch action returns the existing record instead of
- * minting a new id. A reviewer launch is only recorded when the node already
- * has a durable scheduler worker attempt to examine; a legacy/manual-completed
- * node with no worker attempt keeps the legacy unbound review path and returns
- * `{ attempt: null, created: false }` without mutating the plan or consuming
- * an attempt id/counter.
- * @param {Record<string, any>} state
- * @param {{ actionId: string, missionId: string, role: string, requestedAt?: number }} action
- * @param {number} now
- * @returns {{ attempt: Record<string, any> | null, created: boolean }}
- */
-export function appendScheduledPlanAttempt(state, action, now) {
-  if (!isPlainObject(state?.plan)) throw new TypeError('appendScheduledPlanAttempt requires plan state')
-  const plan = state.plan
-  const existing = planAttemptForAction(plan, { actionId: action.actionId, missionId: action.missionId, role: action.role })
-  if (existing) return { attempt: existing, created: false }
-  const mission = (Array.isArray(state.missions) ? state.missions : []).find((entry) => entry && entry.id === action.missionId)
-  if (!mission) throw new TypeError(`scheduled attempt references unknown mission ${String(action.missionId)}`)
-  const planRevision = Number.isInteger(plan.revision) ? plan.revision : 0
-  if (planRevision < 1) throw new TypeError('scheduled attempt requires a committed plan revision')
-  if (isReviewerRole(action.role) && !latestWorkerPlanAttempt(plan, action.missionId)) {
-    // #445/F364-5: no subject-bound reviewer attempt can be minted without a
-    // durable scheduler worker attempt. Legacy/unbound nodes keep their
-    // historical reviewer launch (no attempt id, snapshot or evidence binding).
-    return { attempt: null, created: false }
-  }
-  ensurePlanAttemptLedger(plan)
-  const snapshot = canonicalPlanAttemptSnapshot(state, action.missionId, { role: /** @type {'worker'|'reviewer'} */ (action.role) })
-  const inputDigest = planAttemptSnapshotDigest(snapshot)
-  const seq = plan.attemptSeq + 1
-  plan.attemptSeq = seq
-  const attemptId = `plan-attempt-${seq}-${action.missionId}-${action.role}`
-  const requestedAt = Number.isFinite(action.requestedAt) ? Number(action.requestedAt) : now
-  /** @type {Record<string, any>} */
-  const attempt = {
-    attemptId,
-    seq,
-    actionId: action.actionId,
-    missionId: action.missionId,
-    role: action.role,
-    missionKind: typeof snapshot.kind === 'string' ? snapshot.kind : 'build',
-    owner: 'scheduler',
-    source: 'scheduler',
-    ownershipHistory: [{
-      action: 'acquire',
-      owner: 'scheduler',
-      actor: 'scheduler',
-      role: 'scheduler',
-      at: now,
-      ref: action.actionId,
-    }],
-    state: 'active',
-    planRevision,
-    inputDigest,
-    inputSnapshot: snapshot,
-    requestedAt,
-    startedAt: now,
-    terminalOutcome: 'unknown',
-    terminalAt: 'unknown',
-    runtimeRefs: {
-      operationalAttemptId: RUNTIME_REF_UNKNOWN,
-      rosterName: RUNTIME_REF_UNKNOWN,
-      agentId: RUNTIME_REF_UNKNOWN,
-      sessionId: RUNTIME_REF_UNKNOWN,
-      turnId: RUNTIME_REF_UNKNOWN,
-      requestToken: action.actionId,
-    },
-    dispatchOutcome: 'unknown',
-  }
-  plan.attemptLog.push(attempt)
-  return { attempt, created: true }
 }
 
 /**
@@ -563,7 +519,7 @@ function attemptRecordError(attempt, label) {
   if (boundedString(attempt.missionId, 128) === null) return `${label}.missionId is invalid`
   if (!PLAN_ATTEMPT_ROLES.includes(attempt.role)) return `${label}.role is invalid`
   if (boundedString(attempt.missionKind, 80) === null) return `${label}.missionKind is invalid`
-  if (attempt.owner !== 'scheduler' || attempt.source !== 'scheduler') return `${label}.owner/source must be scheduler`
+  if (!PLAN_ATTEMPT_OWNERS.includes(attempt.owner) || attempt.source !== attempt.owner) return `${label}.owner/source must match scheduler or manual`
   if (!Array.isArray(attempt.ownershipHistory) || attempt.ownershipHistory.length === 0) return `${label}.ownershipHistory is not a non-empty array`
   for (let index = 0; index < attempt.ownershipHistory.length; index += 1) {
     const action = attempt.ownershipHistory[index]
@@ -571,10 +527,17 @@ function attemptRecordError(attempt, label) {
     if (!isPlainObject(action)) return `${where} is not an object`
     const extraAction = unexpectedKey(action, OWNERSHIP_ACTION_KEYS)
     if (extraAction !== null) return `${where} has unexpected field ${extraAction}`
-    if (!PLAN_ATTEMPT_OWNERSHIP_ACTIONS.includes(action.action)) return `${where}.action is invalid`
-    if (action.owner !== 'scheduler' || action.actor !== 'scheduler' || action.role !== 'scheduler') return `${where} must record scheduler acquire`
+    if (!PLAN_ATTEMPT_OWNERSHIP_ACTIONS.includes(action.action) || action.action !== 'acquire' || index !== 0) return `${where}.action is invalid`
+    if (!PLAN_ATTEMPT_OWNERS.includes(action.owner) || action.owner !== attempt.owner) return `${where}.owner does not match the attempt owner`
+    if (action.owner === 'scheduler') {
+      if (action.actor !== 'scheduler' || action.role !== 'scheduler') return `${where} must record scheduler acquire`
+    } else {
+      if (boundedString(action.actor, PLAN_ATTEMPT_ID_MAX) === null || action.actor === 'scheduler') return `${where}.actor is invalid`
+      if (typeof action.role !== 'string' || !isTowerRole(action.role)) return `${where}.role must be an authorised tower operator role`
+    }
     if (typeof action.at !== 'number' || !Number.isFinite(action.at) || action.at < 0) return `${where}.at is invalid`
     if (action.ref !== undefined && boundedString(action.ref, PLAN_ATTEMPT_ID_MAX) === null) return `${where}.ref is invalid`
+    if (action.reason !== undefined && (typeof action.reason !== 'string' || action.reason.length === 0 || action.reason.length > PLAN_ATTEMPT_VALUE_MAX)) return `${where}.reason is invalid`
   }
   if (!PLAN_ATTEMPT_STATES.includes(attempt.state)) return `${label}.state is invalid`
   if (!Number.isInteger(attempt.planRevision) || attempt.planRevision < 1) return `${label}.planRevision is invalid`
@@ -729,6 +692,15 @@ export function replayPlanAttempt(plan, attemptId, options = {}) {
   if (!attempt || (!operator && !planAttemptVisibleToActor(attempt, options.actor))) {
     return { available: false, attemptId: typeof attemptId === 'string' ? attemptId : 'unknown', reason: 'not-retained-or-not-visible' }
   }
+  // ADR 0033 §7: workers/reviewers see only their own attempt identity, frozen
+  // input/digest and necessary state. Operator/manual ownership narratives
+  // (actor, role, call ref, bounded reason) stay operator-only; scheduler
+  // system identity may remain, but its call ref is redacted too.
+  const ownershipHistory = operator
+    ? structuredClone(attempt.ownershipHistory)
+    : attempt.ownershipHistory.map((entry) => entry.owner === 'scheduler'
+      ? { action: entry.action, owner: entry.owner, actor: 'scheduler', role: 'scheduler', at: entry.at }
+      : { action: entry.action, owner: entry.owner, actor: 'redacted', role: 'redacted', at: entry.at })
   return {
     available: true,
     attemptId: attempt.attemptId,
@@ -751,6 +723,6 @@ export function replayPlanAttempt(plan, attemptId, options = {}) {
     ...(attempt.terminalCode !== undefined ? { terminalCode: attempt.terminalCode } : {}),
     dispatchOutcome: attempt.dispatchOutcome,
     runtimeRefs: structuredClone(attempt.runtimeRefs),
-    ownershipHistory: structuredClone(attempt.ownershipHistory),
+    ownershipHistory,
   }
 }

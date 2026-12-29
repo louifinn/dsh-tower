@@ -8,10 +8,11 @@ import fc from 'fast-check'
 import { applyHotEdit } from '../../domain/plan/edit.js'
 import { validateState } from '../../domain/state.js'
 import {
-  appendScheduledPlanAttempt,
   canonicalPlanAttemptSnapshot,
   planAttemptSnapshotDigest,
+  settlePlanAttemptInState,
 } from '../../domain/plan/attempts.js'
+import { appendScheduledPlanAttempt } from '../../domain/plan/ownership.js'
 import { canonicalPlanDigest } from '../../domain/plan/revisions.js'
 
 function baseState() {
@@ -96,6 +97,9 @@ test('property: reviewer launches without a durable worker attempt are never min
   // concrete subject and receives the next monotonic id.
   const worker = appendScheduledPlanAttempt(state, { actionId: 'act-prop-worker', missionId: 'M1', role: 'worker', requestedAt: 1000 }, 2000)
   assert.equal(worker.created, true)
+  // #446: a reviewer attempt starts only after the worker attempt settles;
+  // at most one active owner may exist on a node.
+  settlePlanAttemptInState(state, { attemptId: worker.attempt.attemptId, outcome: 'completed', at: 2500 })
   const reviewer = appendScheduledPlanAttempt(state, { actionId: 'act-prop-review', missionId: 'M1', role: 'reviewer', requestedAt: 1001 }, 3000)
   assert.equal(reviewer.created, true)
   assert.equal(reviewer.attempt.seq, worker.attempt.seq + 1)
@@ -155,6 +159,10 @@ test('property: scheduler attempts get unique monotonic ids/sequence and counter
       assert.equal(replay.attempt.attemptId, result.attempt.attemptId)
       assert.equal(state.plan.attemptSeq, index)
       assert.equal(JSON.stringify(state.plan.attemptLog), before)
+      // #446: at most one active owner per node; settle before the next launch.
+      const settled = settlePlanAttemptInState(state, { attemptId: result.attempt.attemptId, outcome: 'failed', at: 3000 + index })
+      assert.equal(settled.changed, true)
+      assert.equal(state.plan.attemptLog[index - 1].state, 'terminal')
       assert.doesNotThrow(() => validateState(structuredClone(state)))
     }
     const intact = structuredClone(state)

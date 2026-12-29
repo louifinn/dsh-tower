@@ -423,7 +423,7 @@ function describeUnrecordedChild(refusal, attempt, agentId) {
  *   recordSpawnSuccess: (root: string, maxLiveWorkers: any) => void,
  *   recordSpawnThrottle: (root: string, maxLiveWorkers: any) => void,
  *   attemptFields?: { requestId?: string | null, context?: string | null, environment?: string | null, checkpointId?: string | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null, summarySource?: string | null, summaryChars?: number | null },
- *   worktreeOverride?: any,
+ *   actor?: any, ownershipReason?: string | null, worktreeOverride?: any,
  *   onAbort?: (facts: { agentId: string | null, entry: any, attempt: any }) => Promise<any> | any,
  * }} input
  */
@@ -432,9 +432,10 @@ export async function activateAndRecordSpawn(input) {
     tower, subagents, provider, preset, name, exec, briefing, cwd, branch, review,
     mission, role, config, agentOptions = {}, routingPlan = null, readModelPolicy = null, takeover, worktree, sandbox,
     provisioning, created, reach, assertLive, signal, placement,
-    markStarted, recordSpawnSuccess, recordSpawnThrottle,
+    markStarted, recordSpawnSuccess, recordSpawnThrottle, actor = null, ownershipReason = null,
     attemptFields = null, worktreeOverride = null, onAbort = null,
   } = input
+  const planActor = actor ?? { name: 'tower', role: 'tower' }
   let completed = false
   const maxLiveWorkers = config.spawn.maxLiveWorkers
   const maxDepth = config.spawn.maxDepth ?? 1
@@ -460,6 +461,10 @@ export async function activateAndRecordSpawn(input) {
       missionId: mission.id,
       rosterName: name,
       lastEvent: 'activation requested',
+      planRole: role,
+      planActor,
+      planSource: attemptFields?.context && attemptFields.context !== 'fresh' ? 'warm-resume' : 'manual-spawn',
+      ...(typeof ownershipReason === 'string' && ownershipReason.trim().length > 0 ? { planReason: ownershipReason } : {}),
       ...(attemptFields ?? {}),
     })
     reserved = await tower.reserveRoster({
@@ -685,6 +690,7 @@ export async function activateAndRecordSpawn(input) {
     briefingChars: briefing.length,
     takeover,
     rosterEntry: entry,
+    planAttemptId: attempt?.planAttemptId ?? null,
     attemptId: attempt?.attemptId ?? null,
     environment: attempt?.environment ?? attemptFields?.environment ?? null,
     context: attempt?.context ?? attemptFields?.context ?? null,

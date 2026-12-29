@@ -75,6 +75,7 @@ app/ownership.js
 app/plan-action-gate.js
 app/plan-attempt-links.js
 app/plan-control.js
+app/plan-ownership.js
 app/plan-review.js
 app/plan.js
 app/provision.js
@@ -289,6 +290,7 @@ domain/plan/attempts.js
 domain/plan/edit.js
 domain/plan/evidence-validation.js
 domain/plan/evidence.js
+domain/plan/ownership.js
 domain/plan/reconcile.js
 domain/plan/review.js
 domain/plan/revisions.js

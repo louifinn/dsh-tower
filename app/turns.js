@@ -181,7 +181,16 @@ export function openTurnInState(state, input, at = Date.now()) {
     const byName = typeof rosterName === 'string' && rosterName.length > 0 && refs.rosterName === rosterName
     if (!byAgent && !byName) continue
     /** @type {any} */ (turn).planAttemptId = attempt.attemptId
-    linkPlanAttemptRuntimeInState(state, { planAttemptId: attempt.attemptId, turnId: turn.id })
+    // Opening a turn happens only after an accepted activation/wake/resume
+    // (post-delivery for wake and in-place resume), so this link records the
+    // honest accepted dispatch outcome and the agent/roster identity (#446/R481).
+    linkPlanAttemptRuntimeInState(state, {
+      planAttemptId: attempt.attemptId,
+      turnId: turn.id,
+      ...(typeof turn.agentId === 'string' && turn.agentId.length > 0 ? { agentId: turn.agentId } : {}),
+      ...(typeof turn.rosterName === 'string' && turn.rosterName.length > 0 ? { rosterName: turn.rosterName } : {}),
+      dispatchOutcome: 'accepted',
+    })
     break
   }
   return turn

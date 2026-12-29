@@ -756,9 +756,11 @@ before any write and appends nothing. A failed state commit leaves the previous
 bytes only. An interruption after the durable commit leaves the new revision
 with its complete record even if best-effort activity/events were not written.
 Archive copying and closed-cycle continuation are ticket #453, and
-ownership transfers/fences/manual registration are later tickets; #445 adds
-only scheduler-owned attempts, frozen input snapshots and bound evidence (see
-"Scheduler-owned attempts, frozen input and bound evidence" below).
+ownership transfers/fences/recovery are later tickets; #445 adds
+scheduler-owned attempts, frozen input snapshots and bound evidence, and #446
+adds manual-owned registration and enforcement over the same durable ledger (see
+"Scheduler-owned attempts, frozen input and bound evidence" and "Manual
+ownership registration and lifecycle enforcement" below).
 
 ## Scheduler-owned attempts, frozen input and bound evidence (#445)
 
@@ -894,6 +896,11 @@ its additive response with:
   snapshot/digest/runtimeRefs/ownershipHistory }` for an operator or the
   caller's own attempt; another/unknown attempt reports `{ available: false,
   attemptId, reason: "not-retained-or-not-visible" }` without identity leak.
+  Operator replay keeps the complete `ownershipHistory` audit. A non-operator
+  own-attempt replay applies the ADR 0033 §7 boundary: manual/operator acquire
+  entries replace `actor`/`role` with `redacted` and omit `ref` and `reason`;
+  scheduler-owned entries keep only the system identity and time, never a call
+  reference or operator narrative.
 - `planEvidence`: `{ total, offset, limit, entries, truncated, nextOffset,
   omitted, evidenceSeq, scope }`. Entry bodies are opt-in (`evidenceOffset`/
   `evidenceLimit`) so the combined default `planDag` response stays inside the
@@ -921,12 +928,127 @@ attempt evidence rows. A reviewer record is bound to the worker subject in
 `attemptId` but named the producing reviewer in `reviewerAttemptId`/
 `producerAttemptId`; the producing reviewer therefore sees that record while
 other worker evidence rows stay hidden, and reviewer/producer identities,
-`source`/`actionId`/`authorizationRef` plus operator-only narratives are
-stripped from non-operator projections. Full role-separated audit/doctor views
+`source`/`actionId`/`authorizationRef` plus operator-only narratives
+(including manual `ownershipHistory` actor/role/ref/reason) are stripped or
+redacted from non-operator projections. Full role-separated audit/doctor views
 remain later tickets. The measured surface baseline (config keys, sections,
 tools, components) is unchanged: only additive optional fields on the existing
 `mission.planDag`/`mission.schedulerStatus` read contracts changed;
 `types/index.d.ts` and generated reference docs are updated.
+
+## Manual ownership registration and lifecycle enforcement (#446)
+
+`domain/plan/ownership.js` is the single durable ownership registration
+authority for plan-bearing nodes. Scheduler claims (`appendScheduledPlanAttempt`)
+and manual execution (`appendManualPlanAttempt`) enter the same state-locked
+transaction and append to the same `state.plan.attemptLog[]` with the monotonic
+non-reused `attemptSeq`/`attemptId`. Non-plan missions return `null` and keep
+their legacy manual behavior.
+
+Manual spawn (`agent.spawn` fresh/recreated), warm resume
+(`agent.spawn({context:"worker:<name>"})`) and eligible wake of a stopped/ended
+worker (`agent.send({wake:true})`) commit a distinct **manual-owned** attempt
+before Host activation/sendMessage. The attempt freezes the current
+`planRevision`, canonical node input digest and immutable snapshot exactly like a
+scheduler attempt, and records `owner: "manual"`, `source: "manual"` and the
+initial `ownershipHistory` acquire action with the authorised Tower operator's
+`actor`, `role`, `at`, call `ref` (operational attempt id or message id) and
+optional bounded `reason`. `agent.spawn`, `agent.takeover` and `agent.send`
+accept optional `reason` (max 400 chars) for this audit field. New public output
+fields are additive: spawn reports/delivery receipts carry `planAttemptId`;
+eligible wake receipts also carry `planOwner`, `planRevision` and `inputDigest`.
+Plain steering of a running owned attempt is ownership-neutral: it delivers the
+message, does not alter owner/attempt identity/revision/snapshot and creates no
+attempt. The existing `attemptId` spawn token remains the caller's idempotency
+token, distinct from the durable `planAttemptId`. Once a fresh/manual wake or
+warm-resume activation is accepted, opening/linking its turn binds the
+attempt's `runtimeRefs` (operational attempt, roster/agent, turn) and records
+`dispatchOutcome: "accepted"`; a rejected dispatch is never rewritten as
+accepted.
+
+Eligibility is fail-closed on plan-bearing nodes:
+
+- planned, paused and blocked nodes may start a manual attempt. Registration
+  writes only the durable ownership record and never opens the gate early. An
+  operator wake clears the node's scheduling gate state (`paused`/`pauseCause`
+  or `blockers`) and sets the worker node active only in the post-delivery
+  `reconcileWokenTurn` transaction for the confirmed wake. If Host delivery
+  rejects (including `agent-not-resumable`), times out or is cancelled, the
+  pre-registered wake attempt settles `terminal`/`failed` with
+  `dispatchOutcome: "failed"` and a bounded `terminalCode`/`terminalDetail`, its
+  roster link is removed, and the original gate/status is left untouched so
+  the same stopped row can be retried once the Host recovers; no active orphan
+  attempt or permanently blocked gate remains;
+- completed nodes accept new manual work only when accepted plan revisions
+  prove new work for this node. Freshness compares the authoritative current
+  `plan.revisionLog` snapshot node's canonical plan-bearing input against the
+  latest durable worker attempt's frozen node input (or against the first
+  accepted snapshot when no worker attempt exists) and requires the plan
+  revision to be newer than the attempt. Mutable live mission fields written by
+  legacy/generic paths are never evidence: an unrelated revision, an
+  annotation-only edit, another node's retitle or live drift in
+  tasks/scope/deferred/landing cannot qualify. A genuine accepted `retask`
+  through `mission.hotEdit` that changes this node's canonical input does.
+  An unchanged/completed node is refused with guidance to append future tasks;
+- `merged`/`abandoned` terminal nodes are refused without writes or Host side
+  effects;
+- a raw `active` node with no durable attempt/ownership provenance is refused as
+  `legacy-active-unowned`; implicit adoption never fabricates legacy history
+  (explicit legacy resolution is a later ticket);
+- a node with any active durable attempt is refused for another registration;
+  the scheduler cannot claim/duplicate a live manual attempt and manual paths
+  cannot duplicate an active scheduler attempt. Manual registration atomically
+  removes unclaimed scheduler intents for that node only and marks their
+  projection cancelled/superseded; a replay of the stale action cannot launch a
+  Host worker. A claimed in-flight scheduler action blocks manual registration
+  until it settles;
+- only authorised Tower/human operator actors may acquire manual ownership;
+  workers/reviewers cannot acquire or transfer it through wake/spawn. Existing
+  role contracts and plan auto-review gates remain in force. A manual reviewer
+  attempt on a plan node with a durable worker attempt freezes that worker as
+  its `review.subject`; manual and scheduler reviewer launches on legacy
+  workerless completed plan nodes keep the historical unbound review path and
+  fabricate no subject or attempt;
+- `spawn.maxLiveWorkers` is one shared ceiling. Live manual attempts, active
+  scheduled/taken-over attempts, budget-counting live roster workers/reviewers
+  and unclaimed scheduler launch reservations count through the same capacity
+  helper (read-only survey work follows its existing budget exemption).
+  Registrations that would exceed it fail with `worker-limit` before any manual
+  attempt, roster reservation, worktree/Host launch or scheduler claim. A manual
+  node is isolated while independent ready nodes are still admitted within the
+  remaining slots; a live attempt never frees a slot merely by becoming manual.
+
+Generic `mission.update` and `mission.updateMany` lifecycle patches (`status`,
+`clearBlockers`/`clear_blockers`, `blocker`, and plan-bearing `scope`) on
+plan-bearing nodes are refused with `invalid-transition` and
+`details.reason: "plan-lifecycle-owned"` plus guidance toward
+`mission.hotEdit`, scheduler gates and ownership-aware
+`agent.spawn`/wake/warm-resume operations. Generic scope is refused because it
+could reopen a completed node or rewrite planned input without an accepted
+revision; use `mission.hotEdit` `retask` scope instead. Generic metadata, task
+progress, acceptance and ordinary hot edits remain allowed; all-or-nothing
+bulk updates leave no partial write. Non-plan legacy missions keep their
+status-patch behavior. Terminating a roster row (`tower_interrupt`) settles
+only the plan attempt explicitly bound to that row (`planAttemptId`, or an
+active attempt whose `runtimeRefs` name the row's agent when unstamped) and
+never falls back to mission/role, so interrupting an older quiet predecessor
+cannot terminalise or free the capacity of a newer live attempt.
+
+`ownershipHistory` records the manual acquire action as
+`{action:"acquire", owner:"manual", actor, role, at, ref, reason?}` validated
+fail-closed on load/write; terminal settlement, runtime links, role-projected
+`mission.planDag.planAttempts`/`planAttempt` replay and completion settlement
+apply to manual attempts through the same ledger. This ticket does not implement
+live takeover transfer of a scheduler-owned running attempt, fences/confirmed
+stop/replacement, quarantine, explicit return/release or `resolveLegacy`; those
+are later tickets. Existing non-live takeover creates a new manual attempt and
+is counted by the same capacity authority.
+
+No facade method, tool, config key, section or component is added: the optional
+`reason` inputs and additive receipt fields extend existing contracts, and the
+measured surface baseline counts are unchanged. The generated facade/tools
+references and `types/index.d.ts` carry the strengthened inputs, outputs and
+`PlanAttemptOwner`/ownership-history types.
 
 ## Limits, migration and known boundaries
 

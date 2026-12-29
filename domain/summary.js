@@ -257,6 +257,7 @@ export function spawnSummary(report, activation) {
     summary.requestId = report.requestId
     if (report.attemptId !== undefined && report.attemptId !== null) summary.attemptId = report.attemptId
   }
+  if (report.planAttemptId !== undefined && report.planAttemptId !== null) summary.planAttemptId = report.planAttemptId
   summary.rosterEntry = report.rosterEntry
   summary.activation = { childId: activation?.childId ?? report.agentId }
   if (activation?.messageId !== undefined) summary.activation.messageId = activation.messageId

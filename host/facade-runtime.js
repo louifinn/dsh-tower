@@ -21,6 +21,7 @@ import { componentEnabled } from './capability-registry.js'
 import { runRuleSet } from './facade-rule.js'
 import { runPlanReviseHumanGate } from './plan-review-human.js'
 import { readPlanDag, readSchedulerStatus, hotEditPlan, pauseScheduler, resumeScheduler, requestPlanReview } from '../app/plan-control.js'
+import { assertFacadePlanLifecyclePatch } from '../app/plan-ownership.js'
 import { openPullRequest } from '../app/forge-open.js'
 import { prStatus, refreshPullRequest } from '../app/forge-sync.js'
 import { landPullRequest } from '../app/forge-merge.js'
@@ -338,6 +339,7 @@ async function runFacadeExecutor(ctx, call) {
     }
   }
   if (method === 'verify.record') return recordVerifiedCheck(tower, actor, input)
+  if (tower && (method === 'mission.update' || method === 'mission.updateMany')) await assertFacadePlanLifecyclePatch(tower, method, legacy)
   if (method === 'mission.diff') {
     // #F104 participant boundary restored on the production facade path: the
     // generic handler call below bypasses authorize()'s inspectViewAccess.
