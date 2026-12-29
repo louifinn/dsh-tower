@@ -52,11 +52,14 @@ export async function applyManualOwnershipChoice(tower, input) {
     state.updatedAt = at
     validateState(state, tower.paths.state)
     await tower.writeState(state, held)
+    // Activity is readable by every role (mission.get / roster / transcript),
+    // so this advisory row never names the operator actor, role, callRef or
+    // reason (#450 R489/F369-1). The operator audit lives in ownershipHistory.
     await tower.appendActivity({
       at,
       type: 'plan.ownership',
       missionId: result.missionId,
-      text: `plan attempt ${result.attemptId} explicit choice ${result.action} by ${result.actor} (${result.actorRole}): owner ${result.previousOwner} -> ${result.owner}, state ${result.state}, node ${result.previousMissionStatus} -> ${result.missionStatus}; no Host launch was performed`,
+      text: `plan attempt ${result.attemptId} recorded explicit choice ${result.action}: owner ${result.previousOwner} -> ${result.owner}, state ${result.state}, node ${result.previousMissionStatus} -> ${result.missionStatus}; no Host launch was performed`,
     }).catch(() => {})
     return result
   })

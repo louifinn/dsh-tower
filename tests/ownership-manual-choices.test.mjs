@@ -1102,3 +1102,137 @@ test('#450 non-plan legacy missions keep lifecycle updates and new controls are 
     assert.equal(harness.subagents.activations.length, 1)
   })
 })
+
+test('#450 R489/F369-1: release-choice operator actor, reason and callRef never leak to worker/reviewer/survey scheduler projections, activity, events or messages; tower receipt and full audit keep them', async () => {
+  const OPERATOR_ACTOR = 'operator-sentinel-7731'
+  const OPERATOR_REASON = 'OPERATOR-NARRATIVE-SENSITIVE-7731'
+  const OPERATOR_REF = 'ref-secret-01'
+  const sentinels = [OPERATOR_ACTOR, OPERATOR_REASON, OPERATOR_REF]
+  for (const method of ['releaseWithoutRetry', 'releaseOwnership']) {
+    await withHarness(CONFIG, async (harness) => {
+      const clock = installClock(harness)
+      await planOne(harness)
+      const failed = await failManual(harness)
+      const old = failed.attempt
+      // A real tower-role roster actor distinct from the default 'tower' name, so
+      // the actor sentinel is unambiguous in every serialized projection.
+      await editState(harness.tower, (state) => {
+        state.roster.push({ name: OPERATOR_ACTOR, role: 'tower', agentId: 'operator-agent-7731', missionId: null, parentSessionId: 'owner-1', state: 'active', lastEvent: 'tower' })
+        state.roster.push({ name: 'reviewer-m1', role: 'reviewer', agentId: 'reviewer-agent-1', missionId: 'M1', parentSessionId: 'owner-1', state: 'inactive', lastEvent: 'reviewer' })
+      })
+      const operatorExec = execForAgent(harness, 'operator-agent-7731')
+      const reviewerExec = execForAgent(harness, 'reviewer-agent-1')
+      // The failed attempt's own worker, read through the survey preset projection.
+      const surveyExec = execForAgent(harness, failed.row.agentId)
+      surveyExec.agent.session.header.agentPreset = 'tower-survey'
+
+      const chosenAt = clock.now()
+      const chosen = await choice(harness, method, { attemptId: old.attemptId, reason: OPERATOR_REASON, callRef: OPERATOR_REF }, operatorExec)
+      assert.equal(chosen.ok, true, chosen.output)
+      assert.equal(chosen.fields.actor, OPERATOR_ACTOR, 'tower receipt names the operator')
+      assert.equal(chosen.fields.actorRole, 'tower')
+      assert.equal(chosen.fields.reason, OPERATOR_REASON)
+      assert.equal(chosen.fields.ref, OPERATOR_REF)
+
+      // One normal scheduler tick materializes the release gate, attention row,
+      // automatic event and activity lines.
+      const tick = await harness.tick({ now: clock.now() + 1000 })
+      assert.deepEqual(tick.actions, [], `${method} never schedules anything`)
+      const state = await harness.tower.load({ persist: false })
+      const expectedBlock = method === 'releaseWithoutRetry' ? 'released-without-retry' : 'ownership-released'
+      const blockedRow = state.scheduler.blocked.find((entry) => entry.missionId === 'M1')
+      assert.equal(blockedRow?.reason, expectedBlock)
+      assert.ok(blockedRow.detail, 'a neutral non-operator-safe blocked detail still exists')
+      const attentionRow = state.scheduler.needsHuman.find((entry) => entry.missionId === 'M1' && entry.kind === 'manual-claim-released')
+      assert.ok(attentionRow, 'the release attention row exists')
+      assert.ok(attentionRow.reason, 'a neutral non-operator-safe needsHuman reason still exists')
+      for (const sentinel of sentinels) {
+        assert.equal(blockedRow.detail.includes(sentinel), false, `persisted blocked detail leaks ${sentinel}`)
+        assert.equal(attentionRow.reason.includes(sentinel), false, `persisted needsHuman reason leaks ${sentinel}`)
+        assert.equal(JSON.stringify(state.events ?? []).includes(sentinel), false, `events leak ${sentinel}`)
+        assert.equal(JSON.stringify(state.messages ?? []).includes(sentinel), false, `messages leak ${sentinel}`)
+        assert.equal(fs.readFileSync(harness.tower.paths.activity, 'utf8').includes(sentinel), false, `activity leaks ${sentinel}`)
+      }
+
+      // The tower-only audit retains actor, role, at, ref and the required reason.
+      const audited = state.plan.attemptLog.find((entry) => entry.attemptId === old.attemptId).ownershipHistory.at(-1)
+      assert.equal(audited.action, ACTIONS[method])
+      assert.equal(audited.actor, OPERATOR_ACTOR)
+      assert.equal(audited.role, 'tower')
+      assert.equal(audited.at, chosenAt)
+      assert.equal(audited.ref, OPERATOR_REF)
+      assert.equal(audited.reason, OPERATOR_REASON)
+
+      // The tower operator still reads scheduler status and the full attempt replay audit.
+      const operatorStatus = await callFacade(harness.tools, 'tower.mission.schedulerStatus({})', operatorExec)
+      assert.equal(operatorStatus.blocked.find((entry) => entry.missionId === 'M1')?.reason, expectedBlock)
+      const operatorReplay = await planDagAttempt(harness, old.attemptId, operatorExec)
+      assert.equal(operatorReplay.available, true)
+      assert.deepEqual(operatorReplay.ownershipHistory.at(-1), audited)
+      assert.equal(operatorReplay.ownershipHistory.at(-1).actor, OPERATOR_ACTOR)
+      assert.equal(operatorReplay.ownershipHistory.at(-1).reason, OPERATOR_REASON)
+      assert.equal(operatorReplay.ownershipHistory.at(-1).ref, OPERATOR_REF)
+
+      // Every non-tower read projection stays free of the operator narrative.
+      const readers = [
+        ['own failed worker', failed.workerExec],
+        ['reviewer', reviewerExec],
+        ['survey', surveyExec],
+      ]
+      const reads = [
+        ['schedulerStatus', 'tower.mission.schedulerStatus({})'],
+        ['planDag', 'tower.mission.planDag({ limit: 5 })'],
+        ['planDag attempt replay', `tower.mission.planDag(${JSON.stringify({ attemptId: old.attemptId })})`],
+      ]
+      for (const [label, exec] of readers) {
+        for (const [name, expression] of reads) {
+          const read = await callFacade(harness.tools, expression, exec)
+          const serialized = JSON.stringify(read)
+          for (const sentinel of sentinels) {
+            assert.equal(serialized.includes(sentinel), false, `${label} ${name} leaks operator sentinel ${sentinel}`)
+          }
+          if (name === 'schedulerStatus' || name === 'planDag') {
+            const blocked = read.blocked?.find((entry) => entry.missionId === 'M1')
+            assert.equal(blocked?.reason, expectedBlock, `${label} ${name} keeps the neutral release reason`)
+            assert.ok(blocked?.detail && !sentinels.some((s) => blocked.detail.includes(s)), `${label} ${name} blocked detail is actor/reason-neutral`)
+            const nh = read.needsHuman?.find((entry) => entry.kind === 'manual-claim-released')
+            assert.ok(nh?.reason && !sentinels.some((s) => nh.reason.includes(s)), `${label} ${name} needsHuman reason is actor/reason-neutral`)
+          }
+        }
+        // mission.get returns a large status envelope; project only its bounded
+        // mission activity tail so the tower_script output limit is not hit.
+        const activityRead = await script(harness.tools, [
+          'const v = await tower.mission.get({ missionId: "M1" })',
+          'const rows = (v.detail?.activity ?? v.activity ?? []).slice(-30)',
+          'inspect(JSON.stringify(rows))',
+          'return rows',
+        ].join('\n'), exec)
+        assert.equal(activityRead.ok, true, activityRead.output)
+        for (const sentinel of sentinels) {
+          assert.equal(String(activityRead.output).includes(sentinel), false, `${label} mission.get activity leaks operator sentinel ${sentinel}`)
+        }
+      }
+      // Defense in depth: scheduler rows persisted by an older build with the
+      // leaky wording are still sanitized for every non-operator reader.
+      await editState(harness.tower, (draft) => {
+        const blocked = draft.scheduler.blocked.find((entry) => entry.missionId === 'M1')
+        blocked.detail = `legacy leak ${OPERATOR_ACTOR} ${OPERATOR_REF} ${OPERATOR_REASON}`
+        const attention = draft.scheduler.needsHuman.find((entry) => entry.missionId === 'M1' && entry.kind === 'manual-claim-released')
+        attention.reason = `legacy attention ${OPERATOR_ACTOR} ${OPERATOR_REF} ${OPERATOR_REASON}`
+      })
+      for (const [label, exec] of readers) {
+        for (const expression of ['tower.mission.schedulerStatus({})', 'tower.mission.planDag({ limit: 5 })']) {
+          const read = await callFacade(harness.tools, expression, exec)
+          const serialized = JSON.stringify(read)
+          for (const sentinel of sentinels) {
+            assert.equal(serialized.includes(sentinel), false, `${label} legacy persisted scheduler row leaks operator sentinel ${sentinel}`)
+          }
+        }
+      }
+      const operatorLegacy = await callFacade(harness.tools, 'tower.mission.schedulerStatus({})', operatorExec)
+      assert.match(operatorLegacy.blocked.find((entry) => entry.missionId === 'M1').detail, /legacy leak/, 'tower-only read still sees the durable scheduler row verbatim')
+      assert.equal(harness.subagents.activations.length, 1, 'only the original manual attempt ever launched')
+      assert.doesNotThrow(() => validateState(structuredClone(state)))
+    })
+  }
+})

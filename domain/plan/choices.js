@@ -325,7 +325,11 @@ function releaseChoiceGate(latest, choice, missionId, planRevision, now) {
   const releasedWithoutRetry = choice.action === 'release-without-retry'
   const reason = releasedWithoutRetry ? 'released-without-retry' : 'ownership-released'
   const label = releasedWithoutRetry ? 'releaseWithoutRetry' : 'releaseOwnership'
-  const detail = `plan attempt ${latest.attemptId} on ${missionId} was explicitly released by tower operator ${choice.actor} (${label}: ${choice.reason}); this durable choice bars automatic retry, replacement, claim, review, merge or completion, and the node stays parked for later planning or abandon`
+  // ADR 0033 §7 / R489 F369-1: scheduler projections are readable by every
+  // role, so the persisted gate/attention narrative is actor-, callRef- and
+  // reason-neutral. The full operator audit (actor, role, at, ref, reason)
+  // stays in the attempt's ownershipHistory and the tower-only receipt/replay.
+  const detail = `plan attempt ${latest.attemptId} on ${missionId} was explicitly released without automatic retry by a Tower operator via ${label}; this durable choice bars automatic retry, replacement, claim, review, merge or completion, and the node stays parked for later planning or abandon`
   return {
     block: reason,
     detail,
@@ -333,7 +337,7 @@ function releaseChoiceGate(latest, choice, missionId, planRevision, now) {
       key: `manual-claim-released:${missionId}:${latest.attemptId}:${choice.action}`,
       kind: 'manual-claim-released',
       missionId,
-      reason: `manual ownership claim for attempt ${latest.attemptId} was explicitly released by ${choice.actor} via ${label}; no automatic retry or scheduling is admitted for this attempt`,
+      reason: `manual ownership claim for attempt ${latest.attemptId} was explicitly released without automatic retry by a Tower operator via ${label}; no automatic retry or scheduling is admitted for this attempt`,
       planRevision,
       at: now,
     },
