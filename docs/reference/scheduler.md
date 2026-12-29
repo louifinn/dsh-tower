@@ -756,11 +756,14 @@ before any write and appends nothing. A failed state commit leaves the previous
 bytes only. An interruption after the durable commit leaves the new revision
 with its complete record even if best-effort activity/events were not written.
 Archive copying and closed-cycle continuation are ticket #453, and
-ownership transfers/fences/recovery are later tickets; #445 adds
-scheduler-owned attempts, frozen input snapshots and bound evidence, and #446
-adds manual-owned registration and enforcement over the same durable ledger (see
-"Scheduler-owned attempts, frozen input and bound evidence" and "Manual
-ownership registration and lifecycle enforcement" below).
+fences/recovery are later tickets; #445 adds
+scheduler-owned attempts, frozen input snapshots and bound evidence, #446
+adds manual-owned registration and enforcement over the same durable ledger, and
+#447 makes `agent.takeover` the explicit plan-node ownership-transfer/takeover
+verb (live in-place transfer and atomic unstarted acquisition; see
+"Scheduler-owned attempts, frozen input and bound evidence", "Manual
+ownership registration and lifecycle enforcement" and "Live ownership transfer
+and explicit takeover" below).
 
 ## Scheduler-owned attempts, frozen input and bound evidence (#445)
 
@@ -1038,17 +1041,129 @@ cannot terminalise or free the capacity of a newer live attempt.
 `{action:"acquire", owner:"manual", actor, role, at, ref, reason?}` validated
 fail-closed on load/write; terminal settlement, runtime links, role-projected
 `mission.planDag.planAttempts`/`planAttempt` replay and completion settlement
-apply to manual attempts through the same ledger. This ticket does not implement
-live takeover transfer of a scheduler-owned running attempt, fences/confirmed
-stop/replacement, quarantine, explicit return/release or `resolveLegacy`; those
-are later tickets. Existing non-live takeover creates a new manual attempt and
-is counted by the same capacity authority.
+apply to manual attempts through the same ledger. Live in-place transfer of a
+scheduler-owned running/claimed attempt and explicit takeover of an unstarted
+planned node are added by #447 below; fences/confirmed stop/replacement,
+quarantine, explicit return/release and `resolveLegacy` remain later tickets.
 
 No facade method, tool, config key, section or component is added: the optional
 `reason` inputs and additive receipt fields extend existing contracts, and the
 measured surface baseline counts are unchanged. The generated facade/tools
 references and `types/index.d.ts` carry the strengthened inputs, outputs and
 `PlanAttemptOwner`/ownership-history types.
+
+## Live ownership transfer and explicit takeover (#447)
+
+`agent.takeover` in the existing `tower_script` `agent` namespace is the single
+explicit ownership-transfer/takeover verb for plan nodes (no new tool, config
+key or feature flag). Its public input extends the #446 `reason` (max 400
+characters) with an optional bounded `callRef` (max 200 characters, also
+accepted by `agent.spawn`), recorded as the audit action's call/session
+reference. When `callRef` is omitted on a live plan transfer the calling
+operator session reference is recorded (`actor.agentId`, or a bounded
+`takeover-<missionId>` fallback for synthetic callers); an unstarted takeover
+without `callRef` records the operational attempt reference as before.
+
+**Live scheduled attempt — transfer in place.** When the target plan node has
+an active `scheduler`-owned durable attempt, an authorised Tower/human operator
+call transfers that same attempt id in place:
+
+- the attempt stays `state: "active"`, keeps its `attemptId`, `seq`,
+  `planRevision`, `inputDigest`, byte-identical `inputSnapshot`, `runtimeRefs`
+  and `source: "scheduler"` (the original origin). `owner` changes to
+  `"manual"`;
+- the worker keeps running uninterrupted. No Host activation, reservation,
+  provisioning, stop, fence, interrupt, cancellation, steering send, restart
+  or replacement is issued, and no new attempt id/worker/reservation is
+  created;
+- an immutable `transfer` action is appended to `ownershipHistory`:
+  `{ action: "transfer", owner: "manual", previousOwner: "scheduler", actor,
+  role, at, ref, reason? }`. The initial `acquire` action and all earlier
+  history entries remain byte-identical. Load/write validation enforces an
+  append-only owner chain: the first action is `acquire` whose owner equals
+  `source`; each later action is a `transfer` whose `previousOwner` equals the
+  prior action's `owner`, whose `owner` differs, and which carries bounded
+  `actor`/`role`/`ref`/time plus optional bounded `reason`; the record `owner`
+  must equal the last action's owner. Operator replay through
+  `mission.planDag({ attemptId })` exposes the full chain; worker/reviewer
+  own-attempt replay keeps its ADR 0033 §7 redaction;
+- the transfer transaction detaches only that node from scheduler advancement:
+  its unclaimed and claimed `scheduler.pending` intents are removed,
+  `scheduler.running` rows for the node are removed, corresponding
+  `pending`/`started` `scheduler.attempts` projection rows are marked
+  `cancelled` (`cause: "ownership-transferred"`), and its `queue`/`blocked`
+  projections are removed. Other nodes' pending/running/holds/queue entries are
+  untouched;
+- the active manual-owned attempt still consumes the shared
+  `spawn.maxLiveWorkers` ceiling (live roster row or unrostered active attempt
+  via the same capacity helper); the transfer frees no slot and never
+  double-counts. A fresh scheduler tick skips that node entirely (no spawn,
+  review or merge while manual ownership lasts), independent ready nodes are
+  admitted only within remaining capacity, and replaying stale scheduler state
+  is rejected without a runtime call or new attempt;
+- if the scheduler had already claimed the attempt in its write-ahead window
+  but not yet recorded a roster row/Host child, the transfer is still allowed
+  on the durable active attempt. A later/continuing internal scheduler dispatch
+  is marked by the Host runtime on its private `exec` (never a public input)
+  and launches that SAME attempt under its durable owner instead of being
+  refused as a manual duplicate or minting a new id.
+
+**Unstarted planned node — acquire a fresh manual attempt.** When a
+planned/paused/blocked plan node has no active durable attempt, `agent.takeover`
+registers one fresh **manual-owned** attempt through the same existing
+registration authority: a new non-reused `attemptId`/`seq`, the current
+`planRevision` with canonical frozen snapshot and SHA-256 `inputDigest`,
+`owner: "manual"`, `source: "manual"` and one `acquire` action carrying
+`actor`, `role`, `at`, `ref` and optional `reason`. In the same state-locked
+write it atomically supersedes **every** unclaimed scheduler intent for that
+node (`scheduler.pending` entries of any kind removed; matching
+`scheduler.attempts` rows marked `cancelled` with `cause: "superseded"`;
+placeholder `scheduler.running`/`queue`/`blocked` entries removed). Supersession
+is durable in the state file, so it holds across Tower restart/reopen and a
+replayed/stale action cannot launch a Host worker. Other nodes' intents remain
+untouched and independent ready nodes continue under the scheduler within
+remaining capacity. Concurrent takeovers of the same node have exactly one
+winner; the loser gets a stable `invalid-transition` refusal with no extra
+attempt, ownership action, roster reservation or Host activation.
+
+**Refusals and boundaries.** Terminal `merged`/`abandoned` plan nodes refuse
+takeover (`invalid-transition`, `details.reason: "plan-node-terminal"`);
+completed nodes without an accepted fresh revision refuse with the existing
+guidance to append future work; legacy `active-unowned` plan nodes refuse
+explicitly (no fabricated provenance). A second/concurrent takeover of an
+already manual-owned live attempt refuses stably with `invalid-transition`
+(`details.reason: "plan-attempt-already-manual"`); plain `agent.send` steers
+the running owner. A role mismatch refuses (`plan-attempt-role-mismatch`).
+Workers/reviewers and unknown callers are refused `not-authorized` without any
+state/ownership/Host change; the durable authority also rejects non-operator
+actors. Existing plan-review, role, shared live-worker budget, review,
+acceptance, scope-fence and merge gates remain in force — ownership transfer
+never waives a gate. Completion of a transferred attempt settles that same
+attempt atomically and returns the node to normal gated scheduler handling
+(review/merge still wait for their evidence; `autoMerge` cannot bypass a missing
+clean review). Fences, confirmed stop, quarantine and actual replacement of a
+stopped attempt belong to #448/#449; this ticket issues no stop/replacement and
+fails closed with guidance instead.
+
+**Non-plan legacy behavior.** Missions without a plan-bearing node keep their
+existing takeover semantics: a live worker is still refused `takeover-refused`;
+taking over a stopped entry replaces the roster entry/owner generation with the
+existing audit and creates no durable plan attempt.
+
+**Public receipt.** Spawn/takeover reports and summaries carry additive
+`planOwner`, `planRevision`, `inputDigest`, `planOwnershipAction`
+(`"acquire"` or `"transfer"`), `ownershipAction` (the action recorded by this
+call) and, for a transfer, `transferred: true` and `previousOwner`. A live
+transfer also keeps `planAttemptId` equal to the original attempt id. No raw
+prompt/output/transcript content is stored in the durable ledger or audit
+action.
+
+**Surface-budget decision (2026-12-29).** #447 adds no facade method, tool,
+config key, section or component: it widens descriptions/summaries, adds the
+optional `callRef` input on existing `agent.takeover`/`agent.spawn`, and adds
+additive receipt fields on the existing spawn/takeover output. The measured
+surface baseline counts therefore stay unchanged (no baseline edit); generated
+facade/tools references and `types/index.d.ts` are regenerated/updated.
 
 ## Limits, migration and known boundaries
 

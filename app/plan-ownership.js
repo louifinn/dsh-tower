@@ -10,8 +10,10 @@ import {
   appendManualPlanAttempt,
   checkManualPlanAttemptEligibility,
   isPlanBearingMission,
+  terminalMission,
+  transferLivePlanAttemptInState,
 } from '../domain/plan/ownership.js'
-import { latestWorkerPlanAttempt, planAttemptById, settlePlanAttemptInState } from '../domain/plan/attempts.js'
+import { latestWorkerPlanAttempt, planAttemptById, planAttemptForAction, settlePlanAttemptInState } from '../domain/plan/attempts.js'
 
 /**
  * Register the durable plan attempt for a fresh/recreated operational spawn
@@ -202,6 +204,115 @@ export async function registerManualWakeAttempt(tower, input) {
   return registered
     ? { planAttemptId: registered.attemptId, planOwner: registered.owner, planRevision: registered.planRevision, inputDigest: registered.inputDigest }
     : null
+}
+
+/**
+ * Verify that an internal scheduler dispatch (identified by the Host runtime's
+ * private exec marker, never a public argument) is launching its own claimed
+ * durable plan attempt. The claim created the attempt before the Host call, so
+ * this dispatch must link to that SAME attempt instead of being refused as a
+ * duplicate manual acquisition or minting a second one. Non-plan missions and
+ * ordinary public calls are not scheduler dispatches. A marker that does not
+ * match the request token or an active durable attempt fails closed.
+ * @param {any} tower
+ * @param {{ schedulerActionId?: string, requestId?: string | null, missionId: string, role: string }} input
+ * @returns {Promise<boolean>}
+ */
+export async function assertSchedulerPlanDispatch(tower, input) {
+  const schedulerActionId = typeof input?.schedulerActionId === 'string' ? input.schedulerActionId : ''
+  if (schedulerActionId.length === 0) return false
+  if (schedulerActionId !== input.requestId) {
+    throw new TowerToolError(
+      'invalid-transition',
+      `scheduler dispatch reference ${schedulerActionId} does not match the request token for plan node ${input.missionId}; refusing to launch an unowned or duplicate worker`,
+      { details: { reason: 'scheduler-dispatch-mismatch', missionId: input.missionId, actionId: schedulerActionId } },
+    )
+  }
+  const state = await tower.load()
+  if (!isPlanBearingMission(state, input.missionId)) return false
+  const attempt = planAttemptForAction(state.plan, { actionId: schedulerActionId, missionId: input.missionId, role: input.role })
+  if (!attempt || attempt.state !== 'active') {
+    // #445/#447 compatibility: a legacy/unbound reviewer launch on a plan node
+    // with no durable worker attempt mints no attempt and keeps the historical
+    // reviewer path (never a worker duplicate, never a fabricated subject). It
+    // is still the scheduler's own claimed dispatch, so it skips the manual
+    // registration preflight and registers no fabricated manual attempt.
+    if (isReviewerRole(input.role) && !latestWorkerPlanAttempt(state.plan, input.missionId)) return true
+    throw new TowerToolError(
+      'invalid-transition',
+      `scheduler dispatch ${schedulerActionId} for plan node ${input.missionId} has no active durable ${input.role} attempt to own it; refusing to start an unowned or duplicate worker`,
+      { details: { reason: 'scheduler-plan-attempt-missing', missionId: input.missionId, actionId: schedulerActionId } },
+    )
+  }
+  return true
+}
+
+/**
+ * Explicit plan-node takeover through the single ownership authority (#447).
+ * Under the state lock this either transfers an active scheduler-owned attempt
+ * in place (atomic revision + audit append + scheduler detachment for that node
+ * only) or reports that the node is unstarted/legacy so the caller continues
+ * the normal new-attempt registration path. Terminal plan nodes refuse before
+ * any write. Non-plan missions return `{ kind: 'not-plan' }` and keep legacy
+ * replacement behavior.
+ * @param {any} tower
+ * @param {{ missionId: string, role: string, actor: any, callRef?: string, reason?: string, config?: any, at?: number }} input
+ * @returns {Promise<{ kind: 'not-plan' } | { kind: 'unstarted' } | { kind: 'transferred', attempt: Record<string, any>, action: Record<string, any> }>}
+ */
+export async function takeoverPlanOwnership(tower, input) {
+  return tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    if (!isPlanBearingMission(state, input.missionId)) return { kind: 'not-plan' }
+    const mission = (Array.isArray(state.missions) ? state.missions : []).find((entry) => entry && entry.id === input.missionId)
+    if (!mission) throw new TowerToolError('mission-not-found', `unknown mission "${input.missionId}"`)
+    if (terminalMission(mission)) {
+      throw new TowerToolError(
+        'invalid-transition',
+        `mission ${input.missionId} is ${mission.status} (terminal); terminal plan nodes can never be taken over. Use mission.hotEdit to add future work as a new node, or the existing review/merge operations; no ownership or attempt changed`,
+        { details: { reason: 'plan-node-terminal', missionId: input.missionId, status: mission.status } },
+      )
+    }
+    if (!activePlanAttemptForNode(state.plan, input.missionId)) {
+      // Reuse the same new-manual-attempt eligibility authority before any
+      // provisioning/Host work so terminal/completed/legacy-active-unowned,
+      // out-of-role, plan-review and shared-budget refusals are consistent and
+      // fail closed with their guidance.
+      checkManualPlanAttemptEligibility(state, {
+        missionId: input.missionId,
+        role: input.role,
+        actor: input.actor,
+        config: input.config ?? tower.config,
+      })
+      return { kind: 'unstarted' }
+    }
+    const now = Number.isFinite(input.at) ? Number(input.at) : Date.now()
+    const actorId = typeof input.actor?.agentId === 'string' && input.actor.agentId.length > 0 ? input.actor.agentId : ''
+    const fallbackRef = actorId.length > 0 ? actorId : `takeover-${input.missionId}`
+    const rawRef = typeof input.callRef === 'string' && input.callRef.trim().length > 0 ? input.callRef.trim() : fallbackRef
+    const ref = rawRef.length <= 200 ? rawRef : rawRef.slice(0, 200)
+    const transferred = transferLivePlanAttemptInState(state, {
+      missionId: input.missionId,
+      role: input.role,
+      actor: input.actor,
+      ref,
+      ...(typeof input.reason === 'string' && input.reason.trim().length > 0 ? { reason: input.reason.trim() } : {}),
+      at: now,
+      config: input.config ?? tower.config,
+    })
+    if (!transferred) return { kind: 'unstarted' }
+    state.revision = (Number.isInteger(state.revision) ? state.revision : 0) + 1
+    state.updatedAt = now
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+    const { attempt, action } = transferred
+    await tower.appendActivity({
+      at: now,
+      type: 'plan.ownership',
+      missionId: attempt.missionId,
+      text: `plan attempt ${attempt.attemptId} transferred in place from scheduler to manual owner ${action.actor} (${action.role})${action.reason ? `: ${action.reason}` : ''}`,
+    }).catch(() => {})
+    return { kind: 'transferred', attempt, action }
+  })
 }
 
 /**

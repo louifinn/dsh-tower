@@ -40,7 +40,7 @@ export const PLAN_ATTEMPT_DISPATCH_OUTCOMES = Object.freeze(['unknown', 'accepte
 export const PLAN_ATTEMPT_RUNTIME_REF_KEYS = Object.freeze([
   'operationalAttemptId', 'rosterName', 'agentId', 'sessionId', 'turnId', 'requestToken',
 ])
-export const PLAN_ATTEMPT_OWNERSHIP_ACTIONS = Object.freeze(['acquire'])
+export const PLAN_ATTEMPT_OWNERSHIP_ACTIONS = Object.freeze(['acquire', 'transfer'])
 export const PLAN_ATTEMPT_SNAPSHOT_KEYS = Object.freeze(['planRevision', 'role', 'review', ...PLAN_SNAPSHOT_NODE_KEYS].sort())
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const RUNTIME_REF_UNKNOWN = 'unknown'
@@ -50,7 +50,7 @@ const ATTEMPT_KEYS = new Set([
   'startedAt', 'terminalOutcome', 'terminalAt', 'terminalDetail', 'terminalCode',
   'runtimeRefs', 'dispatchOutcome',
 ])
-const OWNERSHIP_ACTION_KEYS = new Set(['action', 'owner', 'actor', 'role', 'at', 'ref', 'reason'])
+const OWNERSHIP_ACTION_KEYS = new Set(['action', 'owner', 'previousOwner', 'actor', 'role', 'at', 'ref', 'reason'])
 const RUNTIME_REF_KEY_SET = new Set(PLAN_ATTEMPT_RUNTIME_REF_KEYS)
 const REVIEW_KEYS = new Set(['policy', 'exemptionReason', 'subject'])
 const REVIEW_SUBJECT_KEYS = new Set(['attemptId', 'planRevision', 'inputDigest'])
@@ -519,16 +519,29 @@ function attemptRecordError(attempt, label) {
   if (boundedString(attempt.missionId, 128) === null) return `${label}.missionId is invalid`
   if (!PLAN_ATTEMPT_ROLES.includes(attempt.role)) return `${label}.role is invalid`
   if (boundedString(attempt.missionKind, 80) === null) return `${label}.missionKind is invalid`
-  if (!PLAN_ATTEMPT_OWNERS.includes(attempt.owner) || attempt.source !== attempt.owner) return `${label}.owner/source must match scheduler or manual`
+  if (!PLAN_ATTEMPT_OWNERS.includes(attempt.owner)) return `${label}.owner must be scheduler or manual`
+  if (!PLAN_ATTEMPT_OWNERS.includes(attempt.source)) return `${label}.source must be scheduler or manual`
   if (!Array.isArray(attempt.ownershipHistory) || attempt.ownershipHistory.length === 0) return `${label}.ownershipHistory is not a non-empty array`
+  /** @type {string | null} */
+  let previousOwner = null
   for (let index = 0; index < attempt.ownershipHistory.length; index += 1) {
     const action = attempt.ownershipHistory[index]
     const where = `${label}.ownershipHistory[${index}]`
     if (!isPlainObject(action)) return `${where} is not an object`
     const extraAction = unexpectedKey(action, OWNERSHIP_ACTION_KEYS)
     if (extraAction !== null) return `${where} has unexpected field ${extraAction}`
-    if (!PLAN_ATTEMPT_OWNERSHIP_ACTIONS.includes(action.action) || action.action !== 'acquire' || index !== 0) return `${where}.action is invalid`
-    if (!PLAN_ATTEMPT_OWNERS.includes(action.owner) || action.owner !== attempt.owner) return `${where}.owner does not match the attempt owner`
+    if (!PLAN_ATTEMPT_OWNERSHIP_ACTIONS.includes(action.action)) return `${where}.action is invalid`
+    if (!PLAN_ATTEMPT_OWNERS.includes(action.owner)) return `${where}.owner is invalid`
+    if (index === 0) {
+      if (action.action !== 'acquire') return `${where}.action is invalid`
+      if (action.owner !== attempt.source) return `${where}.owner does not match the attempt source`
+      if (action.previousOwner !== undefined) return `${where}.previousOwner is only valid on a transfer`
+    } else {
+      if (action.action !== 'transfer') return `${where}.action is invalid`
+      if (action.previousOwner !== previousOwner) return `${where}.previousOwner does not match the previous owner`
+      if (action.owner === previousOwner) return `${where}.owner must change on transfer`
+      if (boundedString(action.ref, PLAN_ATTEMPT_ID_MAX) === null) return `${where}.ref is required for a transfer`
+    }
     if (action.owner === 'scheduler') {
       if (action.actor !== 'scheduler' || action.role !== 'scheduler') return `${where} must record scheduler acquire`
     } else {
@@ -538,7 +551,9 @@ function attemptRecordError(attempt, label) {
     if (typeof action.at !== 'number' || !Number.isFinite(action.at) || action.at < 0) return `${where}.at is invalid`
     if (action.ref !== undefined && boundedString(action.ref, PLAN_ATTEMPT_ID_MAX) === null) return `${where}.ref is invalid`
     if (action.reason !== undefined && (typeof action.reason !== 'string' || action.reason.length === 0 || action.reason.length > PLAN_ATTEMPT_VALUE_MAX)) return `${where}.reason is invalid`
+    previousOwner = action.owner
   }
+  if (previousOwner !== attempt.owner) return `${label}.owner does not match the last ownership action`
   if (!PLAN_ATTEMPT_STATES.includes(attempt.state)) return `${label}.state is invalid`
   if (!Number.isInteger(attempt.planRevision) || attempt.planRevision < 1) return `${label}.planRevision is invalid`
   if (typeof attempt.inputDigest !== 'string' || !SHA256_HEX.test(attempt.inputDigest)) return `${label}.inputDigest is not a SHA-256 hex digest`

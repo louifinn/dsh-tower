@@ -9,7 +9,7 @@ import { ROLES, SPAWN_ENVIRONMENTS, SPAWN_OPS } from '../../vocabulary.js'
 import { Type, enumOf } from './shared.js'
 
 export const SpawnInput = Type.Object({
-  op: Type.Optional(enumOf(SPAWN_OPS, { description: 'spawn starts a new child (default); takeover replaces a live worker entry that is no longer running and increments ownerGeneration.' })),
+  op: Type.Optional(enumOf(SPAWN_OPS, { description: 'spawn starts a new child (default). takeover explicitly takes ownership: on a plan node it transfers that node\'s live scheduler-owned attempt in place to manual ownership (same attempt id, worker keeps running, scheduler stops advancing only that node), or registers a fresh manual-owned attempt for an unstarted planned node and atomically supersedes its unclaimed scheduler intents; on non-plan legacy missions it replaces a live worker entry that is no longer running and increments ownerGeneration.' })),
   missionId: Type.Optional(Type.String({ description: 'Mission id, e.g. M1 (canonical; alias: id).' })),
   role: Type.Optional(enumOf(ROLES, { description: 'worker executes; reviewer audits the mission branch.' })),
   name: Type.Optional(Type.String({ description: 'Unique roster name; defaults to <role>-<missionId>.' })),
@@ -39,7 +39,11 @@ export const SpawnInput = Type.Object({
   })),
   reason: Type.Optional(Type.String({
     maxLength: 400,
-    description: 'Optional bounded audit reason recorded on the manual-owned plan attempt this spawn or warm resume registers; ignored on non-plan legacy missions.',
+    description: 'Optional bounded audit reason recorded in the plan ownership audit action this spawn, wake, warm resume or takeover registers or transfers; ignored on non-plan legacy missions.',
+  })),
+  callRef: Type.Optional(Type.String({
+    maxLength: 200,
+    description: 'Optional bounded call/session reference recorded in the plan ownership audit action this spawn registers or this takeover transfers. Omit on live takeover to record the calling operator session reference; ignored on non-plan legacy missions.',
   })),
 }, { additionalProperties: false })
 

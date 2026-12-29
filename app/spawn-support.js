@@ -423,7 +423,7 @@ function describeUnrecordedChild(refusal, attempt, agentId) {
  *   recordSpawnSuccess: (root: string, maxLiveWorkers: any) => void,
  *   recordSpawnThrottle: (root: string, maxLiveWorkers: any) => void,
  *   attemptFields?: { requestId?: string | null, context?: string | null, environment?: string | null, checkpointId?: string | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null, summarySource?: string | null, summaryChars?: number | null },
- *   actor?: any, ownershipReason?: string | null, worktreeOverride?: any,
+ *   actor?: any, ownershipReason?: string | null, ownershipRef?: string | null, schedulerPlanDispatch?: boolean, worktreeOverride?: any,
  *   onAbort?: (facts: { agentId: string | null, entry: any, attempt: any }) => Promise<any> | any,
  * }} input
  */
@@ -433,9 +433,12 @@ export async function activateAndRecordSpawn(input) {
     mission, role, config, agentOptions = {}, routingPlan = null, readModelPolicy = null, takeover, worktree, sandbox,
     provisioning, created, reach, assertLive, signal, placement,
     markStarted, recordSpawnSuccess, recordSpawnThrottle, actor = null, ownershipReason = null,
-    attemptFields = null, worktreeOverride = null, onAbort = null,
+    attemptFields = null, worktreeOverride = null, onAbort = null, schedulerPlanDispatch = false, ownershipRef = null,
   } = input
-  const planActor = actor ?? { name: 'tower', role: 'tower' }
+  // #447: an internal scheduler dispatch launches the scheduler-owned (or since
+  // transferred, manual-owned) durable attempt its claim already committed; it
+  // must never register a second manual attempt.
+  const planActor = schedulerPlanDispatch === true ? null : (actor ?? { name: 'tower', role: 'tower' })
   let completed = false
   const maxLiveWorkers = config.spawn.maxLiveWorkers
   const maxDepth = config.spawn.maxDepth ?? 1
@@ -448,6 +451,8 @@ export async function activateAndRecordSpawn(input) {
   let reserved = null
   /** @type {any} */
   let attempt = null
+  /** @type {Record<string, any> | null} */
+  let planOwnership = null
   try {
     // #237 R2 P1: the reservation and the activation are writes, so they start
     // by re-checking that the pre-flight is still live. A deadline that expires
@@ -462,9 +467,10 @@ export async function activateAndRecordSpawn(input) {
       rosterName: name,
       lastEvent: 'activation requested',
       planRole: role,
-      planActor,
+      ...(planActor ? { planActor } : {}),
       planSource: attemptFields?.context && attemptFields.context !== 'fresh' ? 'warm-resume' : 'manual-spawn',
       ...(typeof ownershipReason === 'string' && ownershipReason.trim().length > 0 ? { planReason: ownershipReason } : {}),
+      ...(typeof ownershipRef === 'string' && ownershipRef.trim().length > 0 ? { planRef: ownershipRef.trim() } : {}),
       ...(attemptFields ?? {}),
     })
     reserved = await tower.reserveRoster({
@@ -527,6 +533,15 @@ export async function activateAndRecordSpawn(input) {
     })
     recordSpawnSuccess(tower.root, maxLiveWorkers)
     completed = true
+    if (attempt?.planAttemptId) {
+      try {
+        const snapshot = await tower.load({ persist: false })
+        const log = Array.isArray(snapshot?.plan?.attemptLog) ? snapshot.plan.attemptLog : []
+        const planAttempt = log.find((entry) => entry && entry.attemptId === attempt.planAttemptId)
+        const lastAction = planAttempt?.ownershipHistory?.at(-1) ?? null
+        if (planAttempt && lastAction) planOwnership = { planOwner: planAttempt.owner, planRevision: planAttempt.planRevision, inputDigest: planAttempt.inputDigest, planOwnershipAction: lastAction.action, ownershipAction: structuredClone(lastAction), ...(lastAction.previousOwner ? { previousOwner: lastAction.previousOwner } : {}) }
+      } catch { /* additive read projection only; spawn already committed */ }
+    }
   } catch (error) {
     const failedAssignment = assignmentFromRoutingError(error) ?? modelAssignment
     if (classifyError(error).retryable === true) {
@@ -691,6 +706,7 @@ export async function activateAndRecordSpawn(input) {
     takeover,
     rosterEntry: entry,
     planAttemptId: attempt?.planAttemptId ?? null,
+    ...(planOwnership ?? {}),
     attemptId: attempt?.attemptId ?? null,
     environment: attempt?.environment ?? attemptFields?.environment ?? null,
     context: attempt?.context ?? attemptFields?.context ?? null,

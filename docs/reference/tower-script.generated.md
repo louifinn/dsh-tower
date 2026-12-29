@@ -77,8 +77,8 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `mission.resumeScheduler` | admin | tower | no | no | core | tower only | Resume automatic scheduler advancement (paused nodes still need a hot-edit resume). |
 | `mission.requestPlanReview` | action | tower | no | no | core | tower only; never overrides a human decision | Explicitly arm or re-request plan auto-review for the current revision when enabled. |
 | `mission.revisePlan` | action | tower | no | yes | core | tower only; explicit human decision through userQuestions | Put a needs-human plan to the human: pass, revise with proposed hot edits and re-review, or reject (audited). |
-| `agent.spawn` | admin | tower | no | no | core | tower only | Spawn a worker, reviewer or survey child; completion arrives through automatic events. |
-| `agent.takeover` | admin | tower | no | no | core | tower only | Replace a live worker entry that is no longer running. |
+| `agent.spawn` | admin | tower | no | no | core | tower only | Spawn a worker, reviewer or survey child; on a plan node this registers a distinct manual-owned durable attempt before Host launch. Completion arrives through automatic events. |
+| `agent.takeover` | admin | tower | no | no | core | tower only | Take over ownership. On a plan node: transfer a live scheduler-owned attempt in place to manual ownership (same attempt id, worker keeps running, full audit, scheduler stops advancing only that node) or register a fresh manual-owned attempt on an unstarted planned node while atomically superseding its unclaimed scheduler intents. On non-plan legacy missions: replace a stale live entry that is no longer running. |
 | `agent.roster` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the roster with live activity and liveness facts. |
 | `agent.get` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read one roster agent with a bounded activity tail. |
 | `agent.transcript` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; bounded Tower activity only, never model conversation logs | Read one agent bounded recent Tower activity transcript. |
@@ -473,7 +473,7 @@ Put a needs-human plan to the human: pass, revise with proposed hot edits and re
 
 ### `agent.spawn`
 
-Spawn a worker, reviewer or survey child; completion arrives through automatic events. Access: `admin`; roles: tower; ownership: tower only.
+Spawn a worker, reviewer or survey child; on a plan node this registers a distinct manual-owned durable attempt before Host launch. Completion arrives through automatic events. Access: `admin`; roles: tower; ownership: tower only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
@@ -487,23 +487,25 @@ Spawn a worker, reviewer or survey child; completion arrives through automatic e
 | `environment` | no | string (enum: auto, reuse, recreate) | With context worker:<name>: auto (default), reuse or recreate. |
 | `attemptId` | no | string | Optional caller-supplied idempotency token. |
 | `spawnModel` | no | string | Per-spawn model selection: a profile-defined spawn.models alias, or "inherit" to follow the tower/parent current model. Omit for the role default. Only agent.spawn and agent.takeover accept it. |
-| `reason` | no | string (maxLength 400) | Optional bounded audit reason recorded on the manual-owned plan attempt this spawn or warm resume registers. |
+| `reason` | no | string (maxLength 400) | Optional bounded audit reason recorded on the manual-owned plan attempt this spawn, warm resume or takeover registers. |
+| `callRef` | no | string (maxLength 200) | Optional bounded call/session reference recorded in the plan ownership audit action this spawn registers or this takeover transfers (max 200). Omit on live takeover to record the operator session and on non-plan legacy missions it is ignored. |
 | `full` | no | boolean | Return full objects. |
 
 ### `agent.takeover`
 
-Replace a live worker entry that is no longer running. Access: `admin`; roles: tower; ownership: tower only.
+Take over ownership. On a plan node: transfer a live scheduler-owned attempt in place to manual ownership (same attempt id, worker keeps running, full audit, scheduler stops advancing only that node) or register a fresh manual-owned attempt on an unstarted planned node while atomically superseding its unclaimed scheduler intents. On non-plan legacy missions: replace a stale live entry that is no longer running. Access: `admin`; roles: tower; ownership: tower only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
-| `missionId` | yes | string | Mission id whose stale live roster entry to replace. |
-| `role` | no | string (enum: worker, reviewer) | worker or reviewer. |
-| `name` | no | string | Roster name of the stale entry to replace. |
-| `instructions` | no | string | Extra tower instructions for the replacement. |
+| `missionId` | yes | string | Mission id to take over. On a plan node a live scheduler-owned attempt is transferred in place to manual ownership (same attempt id, worker keeps running) and an unstarted planned node gets a fresh manual-owned attempt with its unclaimed scheduler intents atomically superseded. On non-plan legacy missions this replaces a stale live roster entry that is no longer running. |
+| `role` | no | string (enum: worker, reviewer) | worker or reviewer; on a live plan attempt it must match the attempt role (default worker). |
+| `name` | no | string | Roster name of the stale entry to replace on non-plan legacy missions; ignored for a live plan transfer. |
+| `instructions` | no | string | Extra tower instructions for the replacement on non-plan legacy missions or a fresh manual attempt on an unstarted planned node. |
 | `worktreeRoot` | no | string | Optional absolute parent directory for the worktree. |
 | `includeDirtyBase` | no | boolean | Use the recorded snapshotCommit baseline when true. |
-| `spawnModel` | no | string | Per-spawn model selection for the replacement: a profile-defined spawn.models alias, or "inherit". Omit for the role default. Only agent.spawn and agent.takeover accept it. |
-| `reason` | no | string (maxLength 400) | Optional bounded audit reason recorded on the manual-owned plan attempt this replacement registers. |
+| `spawnModel` | no | string | Per-spawn model selection for the replacement or fresh manual attempt: a profile-defined spawn.models alias, or "inherit". Omit for the role default. Only agent.spawn and agent.takeover accept it. |
+| `reason` | no | string (maxLength 400) | Optional bounded audit reason recorded in the ownership transfer or acquire action this takeover performs on a plan node. |
+| `callRef` | no | string (maxLength 200) | Optional bounded call/session reference recorded in the ownership transfer or acquire audit action; omit to record the operator session reference for a live transfer or the operational attempt reference for a fresh manual attempt. |
 | `full` | no | boolean | Return full objects. |
 
 ### `agent.roster`

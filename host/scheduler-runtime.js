@@ -149,7 +149,9 @@ export function createSchedulerRuntime(ctx, options) {
     // Internal handler calls use the same runtime-resolved cwd repository slot
     // the facade dispatcher binds; the scheduler never passes a selector.
     args[RESOLVED_REPO_ROOT] = tower.root
-    const exec = { agent, signal: undefined, turnSignal: undefined }
+    // #447: private Host-side marker identifying this as the dispatch for the
+    // scheduler's already-claimed durable attempt (never a public input).
+    const exec = { agent, signal: undefined, turnSignal: undefined, schedulerActionId: action.actionId }
     try {
       const result = await definition.execute(args, exec)
       return { ok: true, result }
