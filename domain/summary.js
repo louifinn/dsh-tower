@@ -258,6 +258,9 @@ export function spawnSummary(report, activation) {
     if (report.attemptId !== undefined && report.attemptId !== null) summary.attemptId = report.attemptId
   }
   if (report.planAttemptId !== undefined && report.planAttemptId !== null) summary.planAttemptId = report.planAttemptId
+  for (const key of ['planOwner', 'planRevision', 'inputDigest', 'planOwnershipAction', 'transferred', 'previousOwner', 'ownershipAction']) {
+    if (report[key] !== undefined && report[key] !== null) summary[key] = report[key]
+  }
   summary.rosterEntry = report.rosterEntry
   summary.activation = { childId: activation?.childId ?? report.agentId }
   if (activation?.messageId !== undefined) summary.activation.messageId = activation.messageId

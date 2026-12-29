@@ -1866,10 +1866,16 @@ export type PlanRevisionReplay =
     }
   | { available: false; revision: number; reason: 'not-retained' }
 
-/** #445/#446: execution role of a durable plan attempt. Survey nodes run as `worker` with `missionKind: "survey"`. */
+/** #445/#446/#447: execution role of a durable plan attempt. Survey nodes run as `worker` with `missionKind: "survey"`. */
 export type PlanAttemptRole = 'worker' | 'reviewer'
 
-/** #446: durable attempt owner class. Scheduler claims and authorised manual operators both register here. */
+/**
+ * #446/#447: durable attempt owner class. Scheduler claims begin scheduler-owned
+ * and manual operators register or take over manual ownership. Authorised
+ * `agent.takeover` on a live scheduler-owned plan attempt transfers the same
+ * attempt in place to `manual`; non-plan legacy takeover still performs worker
+ * replacement instead.
+ */
 export type PlanAttemptOwner = 'scheduler' | 'manual'
 
 /** #445: lifecycle authority state of an attempt; evidence/history is separately immutable. */
@@ -1892,12 +1898,12 @@ export interface PlanAttemptRuntimeRefs {
 }
 
 /**
- * #445/#446: one ordered ownership action. Scheduler acquisitions record the
- * scheduler actor/role; manual acquisitions record the authorised Tower/human
- * operator actor/role, call reference and optional bounded reason. Later
- * ownership tickets extend the action vocabulary without rewriting history.
+ * #445/#446: initial acquisition of an attempt. The scheduler records its
+ * system actor/role; a manual spawn, eligible wake, warm resume or unstarted
+ * takeover records the authorised operator actor/role, call reference and
+ * optional bounded reason. Append-only: never rewritten by later actions.
  */
-export interface PlanAttemptOwnershipAction {
+export interface PlanAttemptAcquireAction {
   action: 'acquire'
   owner: PlanAttemptOwner
   actor: string
@@ -1906,6 +1912,33 @@ export interface PlanAttemptOwnershipAction {
   ref?: string
   reason?: string
 }
+
+/**
+ * #447: explicit ownership transfer of the SAME live attempt in place (no
+ * stop, fence, cancel, restart, new attempt id or new worker). Records the
+ * authorised operator actor/role, time, required call/session reference, the
+ * optional bounded reason and previousOwner -> owner (scheduler -> manual).
+ * Appended to `ownershipHistory`; earlier actions and frozen input stay
+ * byte-identical. Gates (review, acceptance, scope, merge) are unchanged.
+ */
+export interface PlanAttemptTransferAction {
+  action: 'transfer'
+  owner: PlanAttemptOwner
+  previousOwner: PlanAttemptOwner
+  actor: string
+  role: string
+  at: number
+  ref: string
+  reason?: string
+}
+
+/**
+ * #445/#446/#447: one ordered ownership action. The durable history is
+ * append-only; the first action is always `acquire`, later ownership changes
+ * (currently `transfer`; later tickets add fence/stop/release) preserve all
+ * earlier entries.
+ */
+export type PlanAttemptOwnershipAction = PlanAttemptAcquireAction | PlanAttemptTransferAction
 
 /** #445: subject worker-attempt tuple frozen into a reviewer attempt's input snapshot. */
 export interface PlanAttemptReviewSubject {
@@ -1961,12 +1994,18 @@ export interface PlanAttemptInputSnapshot {
 }
 
 /**
- * #445/#446: one immutable authoritative attempt in `PlanStateRecord.attemptLog[]`.
- * Scheduler claims record `scheduler`; manual spawn, eligible wake and warm
- * resume record `manual`. The attempt id is non-reused (monotonic
+ * #445/#446/#447: one immutable authoritative attempt in `PlanStateRecord.attemptLog[]`.
+ * `source` is the origin owner recorded by the acquire action (`scheduler` for a
+ * claimed launch, `manual` for manual spawn/wake/warm-resume/unstarted takeover).
+ * `owner` is the current owner after the last ownership action: an authorised
+ * `agent.takeover` on a live scheduler-owned attempt appends a `transfer` action
+ * and changes `owner` to `manual` in place while `source` stays `scheduler`, the
+ * attempt id/seq, frozen snapshot/digest/revision and runtime refs stay unchanged
+ * and the worker keeps running. The attempt id is non-reused (monotonic
  * `seq`/`attemptSeq` never decrements); the frozen revision/digest/snapshot are
- * fixed before any Host side effect. Later ownership/fence tickets extend
- * terminal fields, while the first terminal write wins.
+ * fixed before any Host side effect. Completion may settle a transferred attempt;
+ * later ownership/fence tickets extend terminal fields, while the first terminal
+ * write wins.
  */
 export interface PlanAttemptRecord {
   attemptId: string

@@ -30,7 +30,7 @@ export function registerSpawnTool(ctx, deps) {
   define(ctx, {
     name: 'tower_spawn',
     description:
-      'Spawn a worker, survey, or reviewer (op: spawn, default) or replace a stale live entry (op: takeover). Returns after recording the activation; later completion arrives through automatic events and the inbox.', parameters: withFull(SpawnInput),
+      'Spawn a worker, survey, or reviewer (op: spawn, default), or explicitly take over ownership (op: takeover: on a plan node transfer a live scheduler-owned attempt in place to manual ownership or acquire an unstarted planned node with its unclaimed scheduler intents superseded; on non-plan legacy missions replace a stale live entry that is no longer running). Returns after recording the activation or ownership transfer; later completion arrives through automatic events and the inbox.', parameters: withFull(SpawnInput),
     aliases: { missionId: ['id'] },
     requiresMissionId: true,
     board: true,

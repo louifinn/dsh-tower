@@ -187,7 +187,7 @@ function roleUsesBudget(mission, role) {
   }
 }
 /** @param {any} mission @returns {boolean} */
-function terminalMission(mission) {
+export function terminalMission(mission) {
   try { return shapeFor(mission?.kind).isTerminal(mission?.status) === true } catch { return false }
 }
 /** @param {any} row @returns {boolean} */
@@ -500,25 +500,58 @@ export function checkManualPlanAttemptEligibility(state, input) {
   return { mission, role: /** @type {'worker'|'reviewer'} */ (role) }
 }
 
-/** @param {Record<string, any>} state @param {string} missionId @param {number} now */
-function supersedeUnclaimedSchedulerIntents(state, missionId, now) {
+/**
+ * Remove one node's scheduler intents and derived projections without touching
+ * any other node. Unstarted manual acquisition removes unclaimed intents only;
+ * a live ownership transfer also detaches the claimed running intent/projection
+ * so the scheduler stops advancing that node at once (the durable manual-owned
+ * attempt remains authoritative and the worker keeps running).
+ * @param {Record<string, any>} state
+ * @param {string} missionId
+ * @param {number} now
+ * @param {{ includeClaimed?: boolean, cause?: string, detail?: string }} [options]
+ */
+function detachSchedulerNode(state, missionId, now, options = {}) {
   const scheduler = state?.scheduler
-  if (!isPlainObject(scheduler) || !Array.isArray(scheduler.pending)) return
-  const removed = scheduler.pending.filter((entry) => entry && entry.missionId === missionId && entry.claimedAt === undefined)
-  if (removed.length === 0) return
+  if (!isPlainObject(scheduler)) return
+  const includeClaimed = options.includeClaimed === true
+  const pending = Array.isArray(scheduler.pending) ? scheduler.pending : []
+  const removed = pending.filter((entry) => entry && entry.missionId === missionId && (includeClaimed || entry.claimedAt === undefined))
   const ids = new Set(removed.map((entry) => entry.actionId).filter((id) => typeof id === 'string'))
-  scheduler.pending = scheduler.pending.filter((entry) => !entry || entry.missionId !== missionId || entry.claimedAt !== undefined)
-  for (const row of Array.isArray(scheduler.attempts) ? scheduler.attempts : []) {
-    if (!row || !(ids.has(row.attemptId) || ids.has(row.actionId))) continue
-    if (row.state === 'pending' || row.state === 'started') {
-      row.state = 'cancelled'
-      row.endedAt = now
-      row.cause = 'superseded'
-      row.detail = `superseded by manual ownership registration on ${missionId}`
+  if (removed.length > 0) {
+    scheduler.pending = pending.filter((entry) => !removed.includes(entry))
+    for (const row of Array.isArray(scheduler.attempts) ? scheduler.attempts : []) {
+      if (!row || !(ids.has(row.attemptId) || ids.has(row.actionId))) continue
+      if (row.state === 'pending' || row.state === 'started') {
+        row.state = 'cancelled'
+        row.endedAt = now
+        row.cause = options.cause ?? 'superseded'
+        row.detail = options.detail ?? `superseded by manual ownership registration on ${missionId}`
+      }
+    }
+    if (Array.isArray(scheduler.running)) {
+      scheduler.running = scheduler.running.filter((run) => !run || (!ids.has(run.actionId) && !ids.has(run.attemptId)))
     }
   }
-  if (Array.isArray(scheduler.running)) {
-    scheduler.running = scheduler.running.filter((run) => !run || (!ids.has(run.actionId) && !ids.has(run.attemptId)))
+  if (includeClaimed) {
+    if (Array.isArray(scheduler.running)) {
+      scheduler.running = scheduler.running.filter((run) => !run || run.missionId !== missionId)
+    }
+    for (const row of Array.isArray(scheduler.attempts) ? scheduler.attempts : []) {
+      if (!row || row.missionId !== missionId) continue
+      if (row.state === 'pending' || row.state === 'started') {
+        row.state = 'cancelled'
+        row.endedAt = now
+        row.cause = options.cause ?? 'ownership-transferred'
+        row.detail = options.detail ?? `scheduler stopped advancing ${missionId}: ownership transferred to a manual operator`
+      }
+    }
+  }
+  if (Array.isArray(scheduler.queue)) {
+    scheduler.queue = scheduler.queue.filter((entry) => !entry || entry.missionId !== missionId)
+  }
+  if (Array.isArray(scheduler.blocked)) {
+    scheduler.blocked = scheduler.blocked.filter((entry) => !entry || entry.missionId !== missionId)
   }
 }
 
@@ -556,7 +589,7 @@ export function appendManualPlanAttempt(state, input) {
   const reason = typeof input.reason === 'string' && input.reason.trim().length > 0
     ? clip(input.reason.trim(), PLAN_ATTEMPT_VALUE_MAX)
     : undefined
-  supersedeUnclaimedSchedulerIntents(state, mission.id, now)
+  detachSchedulerNode(state, mission.id, now)
   ensurePlanAttemptLedger(plan)
   const seq = plan.attemptSeq + 1
   plan.attemptSeq = seq
@@ -621,5 +654,96 @@ export function appendManualPlanAttempt(state, input) {
   // Filled by check, retained to make the authorization side effect explicit.
   void input.source
   return attempt
+}
+
+/**
+ * Explicit live ownership transfer for one plan node (#447, ADR 0032 §4).
+ * Caller holds the state lock and persists the same draft before any Host
+ * side effect. The SAME active scheduler-owned attempt id, frozen input
+ * snapshot/digest, runtime refs and running worker are preserved; only the
+ * durable owner changes to `manual` and an immutable `transfer` action records
+ * actor/role/time/call reference/reason/previousOwner->owner. The node's
+ * scheduler intents/projections are detached in the same transaction so only
+ * that node stops automatic advancement. No stop/fence/cancel/new worker and no
+ * capacity release happen here. Returns null when the node has no active
+ * attempt (an unstarted planned node is acquired through the new-attempt
+ * registration path instead). Terminal nodes, manual-owned live attempts,
+ * role mismatches, plan-review gates and non-operator actors fail closed
+ * without mutating the draft.
+ * @param {Record<string, any>} state
+ * @param {{ missionId: string, role?: string, actor: any, ref: string, at?: number, reason?: string, config?: any }} input
+ * @returns {{ attempt: Record<string, any>, action: Record<string, any> } | null}
+ */
+export function transferLivePlanAttemptInState(state, input) {
+  const missionId = String(input?.missionId ?? '')
+  if (!isPlanBearingMission(state, missionId)) return null
+  const plan = state.plan
+  const missions = Array.isArray(state.missions) ? state.missions : []
+  const mission = missions.find((entry) => entry && entry.id === missionId)
+  if (!mission) throw new TowerToolError('mission-not-found', `unknown mission "${missionId}"`)
+  const operator = requireOperator(input?.actor, missionId)
+  const gate = planReviewGate(state, input?.config ?? {})
+  if (!gate.ok) {
+    throw new TowerToolError(
+      'plan-review-blocked',
+      `plan revision ${gate.revision} auto-review is ${gate.status}; takeover of ${missionId} is blocked until the revision review passes`,
+      { details: { status: gate.status, revision: gate.revision, missionId, reason: 'plan-review-blocked' } },
+    )
+  }
+  if (terminalMission(mission)) {
+    throw new TowerToolError(
+      'invalid-transition',
+      `mission ${missionId} is ${mission.status} (terminal); terminal plan nodes can never be taken over. Use mission.hotEdit to add future work as a new node, or the existing review/merge operations; no ownership or attempt changed`,
+      { details: { reason: 'plan-node-terminal', missionId, status: mission.status } },
+    )
+  }
+  const attempt = activePlanAttemptForNode(plan, missionId)
+  if (!attempt) return null
+  if (input?.role !== undefined && String(input.role) !== attempt.role) {
+    throw new TowerToolError(
+      'invalid-transition',
+      `plan node ${missionId} has a live ${attempt.role} attempt ${attempt.attemptId}; takeover with role "${String(input.role)}" is refused. Retry with role: "${attempt.role}" to transfer that attempt in place; no ownership or attempt changed`,
+      { details: { reason: 'plan-attempt-role-mismatch', missionId, attemptId: attempt.attemptId, attemptRole: attempt.role, requestedRole: String(input.role) } },
+    )
+  }
+  if (attempt.owner === 'manual') {
+    throw new TowerToolError(
+      'invalid-transition',
+      `plan node ${missionId} already has active manual-owned attempt ${attempt.attemptId}; a duplicate or concurrent takeover is refused and plain agent.send steers the running worker. Stopping or replacing it requires the explicit interrupt/fenced replacement path; no ownership, attempt or worker changed`,
+      { details: { reason: 'plan-attempt-already-manual', missionId, attemptId: attempt.attemptId, owner: attempt.owner } },
+    )
+  }
+  if (attempt.owner !== 'scheduler') {
+    throw new TowerToolError(
+      'invalid-transition',
+      `plan node ${missionId} active attempt ${attempt.attemptId} is owned by ${String(attempt.owner)} and is not eligible for a scheduler-to-manual transfer; no state changed`,
+      { details: { reason: 'plan-attempt-not-transferable', missionId, attemptId: attempt.attemptId, owner: attempt.owner } },
+    )
+  }
+  const now = Number.isFinite(input?.at) ? Number(input.at) : Date.now()
+  const ref = bounded(input?.ref, PLAN_ATTEMPT_TOKEN_MAX)
+  if (!ref) throw new TypeError('live plan attempt transfer requires a bounded call reference')
+  const reason = typeof input?.reason === 'string' && input.reason.trim().length > 0
+    ? clip(input.reason.trim(), PLAN_ATTEMPT_VALUE_MAX)
+    : undefined
+  /** @type {Record<string, any>} */
+  const action = {
+    action: 'transfer',
+    owner: 'manual',
+    previousOwner: attempt.owner,
+    actor: operator.actor,
+    role: operator.role,
+    at: now,
+    ref,
+    ...(reason !== undefined ? { reason } : {}),
+  }
+  attempt.ownershipHistory.push(action)
+  attempt.owner = 'manual'
+  detachSchedulerNode(state, missionId, now, {
+    includeClaimed: true,
+    cause: 'ownership-transferred',
+    detail: `scheduler stopped advancing ${missionId}: attempt ${attempt.attemptId} transferred to manual owner ${operator.actor}`,
+  })
+  return { attempt, action }
 }
 

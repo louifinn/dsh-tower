@@ -12,7 +12,7 @@ import {
   planAttemptSnapshotDigest,
   settlePlanAttemptInState,
 } from '../../domain/plan/attempts.js'
-import { appendScheduledPlanAttempt } from '../../domain/plan/ownership.js'
+import { appendScheduledPlanAttempt, transferLivePlanAttemptInState } from '../../domain/plan/ownership.js'
 import { canonicalPlanDigest } from '../../domain/plan/revisions.js'
 
 function baseState() {
@@ -84,6 +84,70 @@ test('property: canonical attempt snapshots are deterministic for equivalent inp
     changed.missions[0].title = `${title.trim()} changed`
     assert.notEqual(planAttemptSnapshotDigest(canonicalPlanAttemptSnapshot(changed, mission.id, { role: 'worker' })), planAttemptSnapshotDigest(workerA))
   }), { numRuns: 80 })
+})
+
+test('property: live transfer keeps attempt identity/frozen input and the owner chain is validated append-only', () => {
+  const state = plannedState({ title: 'Transfer identity' })
+  const launched = appendScheduledPlanAttempt(state, { actionId: 'act-prop-transfer', missionId: 'M1', role: 'worker', requestedAt: 1000 }, 2000)
+  const beforeSnapshot = JSON.stringify(launched.attempt.inputSnapshot)
+  const beforeDigest = launched.attempt.inputDigest
+  const beforeRevision = launched.attempt.planRevision
+  const transferred = transferLivePlanAttemptInState(state, {
+    missionId: 'M1',
+    role: 'worker',
+    actor: { name: 'tower', role: 'tower', agentId: 'agent-tower' },
+    ref: 'call-prop-transfer',
+    reason: 'operator takes the live attempt',
+    at: 2500,
+    config: { plan: { autoReview: { enabled: false } } },
+  })
+  assert.equal(transferred.attempt.attemptId, launched.attempt.attemptId)
+  assert.equal(transferred.attempt.seq, launched.attempt.seq)
+  assert.equal(transferred.attempt.owner, 'manual')
+  assert.equal(transferred.attempt.source, 'scheduler')
+  assert.equal(transferred.attempt.state, 'active')
+  assert.equal(transferred.attempt.planRevision, beforeRevision)
+  assert.equal(transferred.attempt.inputDigest, beforeDigest)
+  assert.equal(JSON.stringify(transferred.attempt.inputSnapshot), beforeSnapshot)
+  assert.equal(transferred.attempt.ownershipHistory.length, 2)
+  assert.equal(transferred.action.action, 'transfer')
+  assert.equal(transferred.action.previousOwner, 'scheduler')
+  assert.equal(transferred.action.owner, 'manual')
+  assert.deepEqual(transferred.action, {
+    action: 'transfer',
+    owner: 'manual',
+    previousOwner: 'scheduler',
+    actor: 'tower',
+    role: 'tower',
+    at: 2500,
+    ref: 'call-prop-transfer',
+    reason: 'operator takes the live attempt',
+  })
+  assert.doesNotThrow(() => validateState(structuredClone(state)))
+  // The authority refuses another transfer of the same already-manual live attempt.
+  const before = JSON.stringify(state.plan.attemptLog)
+  assert.throws(
+    () => transferLivePlanAttemptInState(state, { missionId: 'M1', role: 'worker', actor: { name: 'tower', role: 'tower' }, ref: 'second', at: 2600, config: {} }),
+    (error) => error.code === 'invalid-transition' && error.details?.reason === 'plan-attempt-already-manual',
+  )
+  assert.equal(JSON.stringify(state.plan.attemptLog), before)
+  // Owner/history mismatches fail closed as state-corrupt on load/write.
+  const missingTransfer = structuredClone(state)
+  missingTransfer.plan.attemptLog[0].owner = 'manual'
+  missingTransfer.plan.attemptLog[0].ownershipHistory.pop()
+  assert.throws(() => validateState(missingTransfer), (error) => error.code === 'state-corrupt')
+  const wrongPrevious = structuredClone(state)
+  wrongPrevious.plan.attemptLog[0].ownershipHistory[1].previousOwner = 'manual'
+  assert.throws(() => validateState(wrongPrevious), (error) => error.code === 'state-corrupt')
+  const sameOwner = structuredClone(state)
+  sameOwner.plan.attemptLog[0].ownershipHistory[1].owner = 'scheduler'
+  assert.throws(() => validateState(sameOwner), (error) => error.code === 'state-corrupt')
+  const missingRef = structuredClone(state)
+  delete missingRef.plan.attemptLog[0].ownershipHistory[1].ref
+  assert.throws(() => validateState(missingRef), (error) => error.code === 'state-corrupt')
+  const unknownOwner = structuredClone(state)
+  unknownOwner.plan.attemptLog[0].owner = 'other'
+  assert.throws(() => validateState(unknownOwner), (error) => error.code === 'state-corrupt')
 })
 
 test('property: reviewer launches without a durable worker attempt are never minted, never mutate plan state and never consume ids', () => {

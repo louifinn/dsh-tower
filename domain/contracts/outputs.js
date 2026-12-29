@@ -266,11 +266,15 @@ const SCHEMAS = {
       rosterEntry: S.obj(),
       // #264 Phase 1: context/environment provenance on spawn outcomes.
       attemptId: S.any,
-      // #446: durable manual-owned plan attempt registered before Host launch.
+      // #446/#447: durable plan attempt registered or transferred by this call.
       planAttemptId: S.any,
       planOwner: S.str,
       planRevision: S.int,
       inputDigest: S.str,
+      planOwnershipAction: S.str,
+      transferred: S.bool,
+      previousOwner: S.str,
+      ownershipAction: S.any,
       environment: S.str,
       context: S.str,
       // #264 Phase 2: bounded Tower-authored summary source and character length.
