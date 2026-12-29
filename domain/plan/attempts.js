@@ -27,7 +27,8 @@ import {
   PLAN_ATTEMPT_DISPATCH_OUTCOMES,
   PLAN_ATTEMPT_ID_MAX,
   PLAN_ATTEMPT_OWNERS,
-  PLAN_ATTEMPT_OWNERSHIP_ACTIONS,
+  PLAN_ATTEMPT_OWNERSHIP_ACTION_KINDS,
+  PLAN_ATTEMPT_OWNERSHIP_CHOICES,
   PLAN_ATTEMPT_OUTCOMES,
   PLAN_ATTEMPT_ROLES,
   PLAN_ATTEMPT_RUNTIME_REF_KEYS,
@@ -38,6 +39,8 @@ import {
   PLAN_ATTEMPT_VALUE_MAX,
 } from './attempt-constants.js'
 import { arbitratePlanAttemptTerminalInState, planAttemptAuthorityError } from './terminals.js'
+import { planAttemptHasConfirmedStop } from './confirmed-stop.js'
+import { isPlanOwnershipChoiceAction } from './attempt-choices.js'
 import {
   planAttemptPage,
   planAttemptVisibleToActor,
@@ -58,7 +61,11 @@ const ATTEMPT_KEYS = new Set([
   'startedAt', 'terminalOutcome', 'terminalAt', 'terminalDetail', 'terminalCode',
   'runtimeRefs', 'dispatchOutcome', 'fence', 'cancellation', 'confirmedStop', 'terminalReceipt', 'quarantine',
 ])
-const OWNERSHIP_ACTION_KEYS = new Set(['action', 'owner', 'previousOwner', 'actor', 'role', 'at', 'ref', 'reason'])
+const OWNERSHIP_ACTION_KEYS = new Set([
+  'action', 'owner', 'previousOwner', 'actor', 'role', 'at', 'ref', 'reason',
+  'previousState', 'state', 'previousMissionStatus', 'missionStatus',
+])
+const MISSION_STATUS_VALUES = new Set(['planned', 'active', 'completed', 'blocked', 'paused', 'merged', 'abandoned'])
 const RUNTIME_REF_KEY_SET = new Set(PLAN_ATTEMPT_RUNTIME_REF_KEYS)
 const REVIEW_KEYS = new Set(['policy', 'exemptionReason', 'subject'])
 const REVIEW_SUBJECT_KEYS = new Set(['attemptId', 'planRevision', 'inputDigest'])
@@ -521,14 +528,17 @@ function attemptRecordError(attempt, label) {
   /** @type {string | null} */
   let previousOwner = null
   let released = false
+  let choiceAction = null
   for (let index = 0; index < attempt.ownershipHistory.length; index += 1) {
     const action = attempt.ownershipHistory[index]
     const where = `${label}.ownershipHistory[${index}]`
     if (!isPlainObject(action)) return `${where} is not an object`
     const extraAction = unexpectedKey(action, OWNERSHIP_ACTION_KEYS)
     if (extraAction !== null) return `${where} has unexpected field ${extraAction}`
-    if (!PLAN_ATTEMPT_OWNERSHIP_ACTIONS.includes(action.action)) return `${where}.action is invalid`
+    const choice = isPlanOwnershipChoiceAction(action.action)
+    if (!PLAN_ATTEMPT_OWNERSHIP_ACTION_KINDS.includes(action.action)) return `${where}.action is invalid`
     if (!PLAN_ATTEMPT_OWNERS.includes(action.owner)) return `${where}.owner is invalid`
+    if (!choice && (action.previousState !== undefined || action.state !== undefined || action.previousMissionStatus !== undefined || action.missionStatus !== undefined)) return `${where} has choice-only fields`
     if (index === 0) {
       if (action.action !== 'acquire') return `${where}.action is invalid`
       if (action.owner !== attempt.source) return `${where}.owner does not match the attempt source`
@@ -544,8 +554,24 @@ function attemptRecordError(attempt, label) {
       if (action.previousOwner !== previousOwner) return `${where}.previousOwner does not match the previous owner`
       if (boundedString(action.ref, PLAN_ATTEMPT_ID_MAX) === null) return `${where}.ref is required for a release`
       released = true
+    } else if (choice) {
+      if (released) return `${where} cannot choose after ownership was released`
+      if (previousOwner !== 'manual' || action.owner !== 'scheduler') return `${where}.${action.action} must release manual ownership to the scheduler`
+      if (action.previousOwner !== previousOwner) return `${where}.previousOwner does not match the previous owner`
+      if (boundedString(action.ref, PLAN_ATTEMPT_ID_MAX) === null) return `${where}.ref is required for a ${action.action} choice`
+      if (typeof action.reason !== 'string' || action.reason.length === 0 || action.reason.length > PLAN_ATTEMPT_VALUE_MAX) return `${where}.reason is required for a ${action.action} choice`
+      if (action.previousState !== attempt.state || action.state !== attempt.state) return `${where}.state must record the unchanged attempt state`
+      if (attempt.state === 'fenced' && !planAttemptHasConfirmedStop(attempt)) return `${where}.${action.action} requires confirmed stop on a fenced attempt`
+      if (attempt.state === 'terminal' && !['failed', 'interrupted', 'cancelled'].includes(attempt.terminalOutcome)) return `${where}.${action.action} is only valid on failed/interrupted/cancelled terminal history`
+      if (attempt.state !== 'fenced' && attempt.state !== 'terminal') return `${where}.${action.action} is only valid on held history`
+      if (!MISSION_STATUS_VALUES.has(action.previousMissionStatus) || !MISSION_STATUS_VALUES.has(action.missionStatus)) return `${where} has an invalid mission lifecycle status`
+      choiceAction = action.action
+      released = true
     } else return `${where}.action is invalid after acquire`
-    if (action.owner === 'scheduler') {
+    if (choice) {
+      if (boundedString(action.actor, PLAN_ATTEMPT_ID_MAX) === null || action.actor === 'scheduler') return `${where}.actor is invalid`
+      if (typeof action.role !== 'string' || !isTowerRole(action.role)) return `${where}.role must be an authorised tower operator role`
+    } else if (action.owner === 'scheduler') {
       if (action.actor !== 'scheduler' || action.role !== 'scheduler') return `${where} must record the system scheduler actor`
     } else {
       if (boundedString(action.actor, PLAN_ATTEMPT_ID_MAX) === null || action.actor === 'scheduler') return `${where}.actor is invalid`
@@ -558,7 +584,7 @@ function attemptRecordError(attempt, label) {
   }
   if (previousOwner !== attempt.owner) return `${label}.owner does not match the last ownership action`
   if (!PLAN_ATTEMPT_STATES.includes(attempt.state)) return `${label}.state is invalid`
-  if (released && attempt.state !== 'terminal') return `${label}.ownership cannot be released before an accepted terminal record`
+  if (released && attempt.state !== 'terminal' && !(attempt.state === 'fenced' && choiceAction !== null && planAttemptHasConfirmedStop(attempt))) return `${label}.ownership cannot be released before an accepted terminal record or confirmed stop`
   if (!Number.isInteger(attempt.planRevision) || attempt.planRevision < 1) return `${label}.planRevision is invalid`
   if (typeof attempt.inputDigest !== 'string' || !SHA256_HEX.test(attempt.inputDigest)) return `${label}.inputDigest is not a SHA-256 hex digest`
   const snapshotProblem = frozenSnapshotError(attempt)

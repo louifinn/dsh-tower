@@ -17,6 +17,9 @@
 | `mission.resumeScheduler({ note? })` | admin；仅控制塔 | 恢复自动推进；已暂停节点仍需显式 hot-edit resume。 |
 | `mission.requestPlanReview({ expectedRevision? })` | action；仅控制塔 | 启用时为当前修订显式待审/重新请求审查；绝不覆盖人类决定。 |
 | `mission.revisePlan({ expectedRevision?, edits?, opinion? })` | action；仅控制塔，**人类门禁** | 通过 Host `userQuestions` 收集人类 pass / revise / reject 决定，详见下文。 |
+| `agent.returnForRetry({ attemptId, reason, callRef? })` | admin；仅控制塔 | #450：对被扣留的手动 plan attempt（已开始执行后 failed/interrupted/cancelled 的终态，或已 confirmed-stop 的 fenced）显式记录退回重试审计并释放手动所有权，交回普通调度器依赖/门禁/暂停/容量策略决定后续；本身不启动、不绕过任何门禁、不复用旧 attempt id 或证据。 |
+| `agent.releaseWithoutRetry({ attemptId, reason, callRef? })` | admin；仅控制塔 | #450：显式“不重试”释放：记录审计并释放手动所有权，把 active/planned 节点停泊为 paused 供后续规划或 abandon；绝不触发重试、调度、完成或门禁变更，且跨 tick/resume/reopen 保持不可自动重试。 |
+| `agent.releaseOwnership({ attemptId, reason, callRef? })` | admin；仅控制塔 | #450：仅释放所有权标签的通用控制；记录审计后只改 attempt 所有权，节点生命周期、任务、计划修订/内容、暂停/blocker 门禁、证据与 worktree 保持不变；永不自动重试/调度，跨 resume/tick/reopen 有效。 |
 
 现有门禁与手动动作（`agent.spawn`、`mission.merge`、`mission.complete`、`review.submit`、
 `mission.accept`、`repo.teardown`）契约不变，与调度器共享同一 `state.json`、计划修订和门禁；
@@ -352,6 +355,95 @@ job 接受或副作用之前，以 `plan-review-blocked` 拒绝经由 `tower_scr
 `mission.schedulerStatus.planReview` 暴露持久记录与计算出的 `enabled/status/round/stale/waitingForHuman`。
 启用时 `repo.doctor` 追加只读 `plan-review` 行，对已启用但未审查、通过结果 stale 或 needs-human/exhausted/
 rejected 审查发出警告（关闭时不出现，默认 doctor 输出不变）。模型可见观测入口是 `mission.planDag`。
+
+## 显式失败选择与释放控制（#450）
+
+#450 让手动 plan 所有权的失败/中断不再静默转为自动重试：仅控制塔可用的三个
+`agent.returnForRetry` / `agent.releaseWithoutRetry` / `agent.releaseOwnership`
+（沿用既有 `tower_script` `agent.*` 命名空间，无新模型工具、配置键、开关或
+持久化 schema 版本；仅作用于 plan 节点）接受严格 camelCase
+`{ attemptId, reason, callRef? }`（`attemptId` 必填且 ≤260；`reason` 必填非空
+且 ≤400；`callRef` 可选 ≤200）。
+
+- **被扣留的手动 claim**：该 plan 节点最新的 attempt 为 `owner:"manual"`，且
+  ① 已开始执行（有接受的 dispatch 或真实 turn 绑定）后终态为 `failed` /
+  `interrupted` / `cancelled`；或 ② `fenced` 且已有全新的 `confirmedStop`。
+  尚未开始执行就失败的 wake/spawn 预留不属于扣留状态，仍由既有显式操作路径
+  处理。未确认停止的 fence 不能选择：三种方法都以 `invalid-transition`
+  （`plan-attempt-fenced`、`terminating-unconfirmed`、`action:
+  agent.confirmStop`、`replacement.allowed:false`）拒绝并给出指引，不写入任何
+  状态/历史/活动，也绝不绕过 confirmed-stop 启动旧执行的替代者。
+- **`returnForRetry`**：追加 `return-for-retry` 审计动作并把手动所有权释放给
+  `scheduler`，将 active/planned 节点恢复 `planned`（仅清除失败导致的
+  `worker-died` blocker）。绝不从调用内启动/接管/完成/审查/合并，也不清除
+  节点暂停、campaign 暂停、依赖、计划审查、blocker 或共享
+  `spawn.maxLiveWorkers` 容量门禁；暂停时只记录持久决定与所有权归还，待显式
+  resume 后由普通调度策略决定何时/是否启动新 attempt。后续 attempt 总是获得
+  全新 id、当前 `planRevision`、新冻结快照/digest，绝不沿用失败 attempt 或其
+  部分证据。
+- **`releaseWithoutRetry`**：显式“不重试”失败处置；追加
+  `release-without-retry` 审计动作、释放手动所有权，并把 active/planned 节点
+  停泊为 `paused`（`pauseCause:"user"`；已 paused/blocked 保持原状）供后续
+  hot-edit 规划或 abandon。绝不触发重试、调度 claim、启动、完成、审查、合并或
+  门禁变更。持久调度壁垒使该 claim 在暂停、campaign/node resume、重启与 reopen
+  后仍不可自动重试/替换/完成。调度器展示 `released-without-retry` blocker 与
+  `manual-claim-released` attention。
+- **`releaseOwnership`**：生命周期中性的通用 claim 标签释放，与
+  `releaseWithoutRetry` 的区别是：只在同一安全非活动资格下追加
+  `release-ownership` 审计动作并释放手动所有权，节点生命周期状态、pauseCause、
+  blockers、任务、scope、worktree、计划修订/内容/digest 与所有门禁保持逐字节
+  不变；不 park、不 unpause、不调度/重试/完成。调度器以 `ownership-released`
+  blocker 与 `manual-claim-released` attention 持续拒绝自动重试/替换，即使之后
+  node/campaign 门禁被 resume 或仓库 reopen。
+- **单次状态锁事务与审计**：首次成功选择在同一 `state.json` 事务中（revision
+  +1，并追加一条 `plan.ownership` 活动行）向 attempt 的只追加
+  `ownershipHistory[]` 追加
+  `{ action, owner:"scheduler", previousOwner:"manual", actor, role, at, ref,
+  reason, previousState, state, previousMissionStatus, missionStatus }` 并设置
+  `attempt.owner:"scheduler"`；不创建新 attempt，不调用 Host。`actor`/`role`
+  是经解析的授权控制塔操作者，`at` 取注入的 `deps.clock`（或墙钟），`ref` 为
+  有界 `callRef` 或确定性回退 `operator:<agentId>` /
+  `plan-choice:<action>:<attemptId>`，`reason` 必填非空有界。终态 attempt 的
+  outcome、`terminalAt`、`terminalReceipt`（`ownerAtTerminal:"manual"`）及冻结
+  快照/digest 保持不可变；fenced attempt 永远保持 `fenced`（`terminalOutcome:
+  "unknown"`、无 terminalReceipt），`fence` 与 `confirmedStop` 不变，仅追加
+  所有权历史并释放 owner。校验器拒绝重复选择、非扣留状态、缺少 reason、非
+  控制塔角色或状态/所有权不匹配。
+- **回执、幂等与冲突**：成功返回 `PlanAttemptOwnershipChoiceReceipt`
+  （`receiptId:"plan-choice-<action>-<seq>"`、`kind:"plan-ownership-choice"`、
+  `action`、`attemptId`、`missionId`、`attemptRole`、`state`、`previousOwner`、
+  `owner`、`previousState`、`previousMissionStatus`、`missionStatus`、`actor`、
+  `actorRole`、`at`、`ref`、`reason`、`schedulerEligible`（仅
+  `return-for-retry` 为 true）、`duplicate`、`changed`、`summary`）。同一
+  attempt 上同一动作重复提交幂等返回既有回执（`duplicate:true`,
+  `changed:false`），不增加历史、活动、revision 或启动，即使已有更新的后续
+  attempt 或已 reopen；不同动作冲突稳定拒绝
+  `invalid-transition`（`plan-ownership-choice-conflict`、`existingAction`、
+  `requestedAction`）且不写入。持久提交后崩溃/丢响应重试只重放回执，绝不重放
+  启动。
+- **无写入拒绝**：worker/reviewer/survey/匿名或未授权调用者（ACL
+  `not-authorized` 及纯领域纵深防御）；缺失/空/纯空白/超长 reason
+  （`invalid-argument` / `operator-reason-required`）；未知 attempt
+  （`plan-attempt-missing`）；陈旧/被取代的 attempt（`plan-attempt-stale`）；
+  非手动/调度器所有（`plan-attempt-not-manual`）；活动/存活
+  （`plan-attempt-active`）；未确认 fence（`plan-attempt-fenced`）；非扣留或已完成
+  （`plan-attempt-not-held`）；merged/abandoned 终态节点
+  （`plan-node-terminal`）；completed 节点（`plan-node-completed`）；非 plan
+  遗留状态（`plan-node-not-plan`）。plan 节点上的通用
+  `mission.update`/`updateMany` 生命周期、blocker、scope 补丁仍被拒绝
+  （`plan-lifecycle-owned`），不能绕过扣留或选择。
+- **非 plan 兼容与读投影**：#450 不改变无 plan 节点的既有
+  `mission.update`、完成、interrupt、reopen 行为，新控制对非 plan 仅只读拒绝且
+  不伪造 attempt/历史。`mission.planDag.planAttempts.entries[]` 增量暴露
+  `ownershipChoice`/`ownershipChoiceAt`；操作者用
+  `mission.planDag({ attemptId })` 回放可见完整审计动作，worker/reviewer 回放
+  自己的 attempt 时只保留 action/owner/time 并隐藏操作者 actor/role/ref/reason；
+  显式选择解决 fence 后 `stopGates` 移除该围栏门禁。
+- **表面预算决定（2026-12-29）**：#450 不新增注册的模型工具、配置键、section
+  或组件，`scripts/surface-baseline.json` 测量值不变；仅在既有 `agent.*`
+  增加三个仅控制塔 facade 方法、增量 attempt 元数据字段、类型声明、重新生成
+  facade 参考与更新范围内的操作者文档。#451/#452 及后续恢复/遗留解析不在本
+  票实现。
 
 ## 限制、迁移与已知边界
 

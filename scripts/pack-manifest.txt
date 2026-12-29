@@ -74,6 +74,7 @@ app/missionContext.js
 app/ownership.js
 app/plan-action-gate.js
 app/plan-attempt-links.js
+app/plan-choices.js
 app/plan-control.js
 app/plan-ownership.js
 app/plan-review.js
@@ -287,9 +288,12 @@ domain/missions/review.js
 domain/missions/tasks.js
 domain/missions/widen.js
 domain/perf.js
+domain/plan/attempt-choices.js
 domain/plan/attempt-constants.js
 domain/plan/attempt-views.js
 domain/plan/attempts.js
+domain/plan/choices.js
+domain/plan/confirmed-stop.js
 domain/plan/edit.js
 domain/plan/evidence-validation.js
 domain/plan/evidence.js
@@ -373,6 +377,7 @@ host/modeStore.js
 host/model-health.js
 host/model-routing.js
 host/ownership.js
+host/plan-confirm-stop.js
 host/plan-review-human.js
 host/preset-reviewer.js
 host/preset-survey-sandbox.js

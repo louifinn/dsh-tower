@@ -1341,12 +1341,12 @@ No new tool, facade method, config key or persisted schema version is added.
   `worker-died` remedy). The scheduler never automatically retries it: the node
   is visibly parked with blocker `manual-attempt-held` and a durable
   `manual-attempt-held` attention notice, and no worker/reviewer/merge action is
-  admitted. Explicit return-for-retry / release-without-retry choices belong to
-  #450; pre-delivery failed wake/spawn reservations that never started
-  execution remain retryable by the existing explicit operator paths.
+  admitted. Explicit `agent.returnForRetry`, `agent.releaseWithoutRetry` and
+  `agent.releaseOwnership` choices are implemented by #450 below; pre-delivery
+  failed wake/spawn reservations that never started execution remain retryable
+  by the existing explicit operator paths.
 - Confirmed-stop evidence and replacement are implemented by #449 below.
-  Explicit failure-choice verbs (`returnForRetry`, `releaseWithoutRetry`) remain
-  intentionally absent and belong to #450.
+  Explicit failure-choice/release verbs are implemented by #450 below.
 
 ## Confirmed stop and safe attempt replacement (#449)
 
@@ -1546,8 +1546,142 @@ additive read projections/records over the same `plan.attemptLog[]` authority.
   `agent.*` namespace (`agent.confirmStop`), additive read-projection fields
   (`stopGates`, `stopState`, `confirmedStopped*`, replay `confirmedStop`),
   updated type declarations, and regenerated facade/blocker references.
-  #450 explicit failure choices and #451/#452 recovery/legacy resolution are
-  not implemented here.
+  #450 explicit failure choices are documented below; #451/#452
+  recovery/legacy resolution and later tickets are not implemented here.
+
+## Explicit failure choices and release controls (#450)
+
+#450 makes failure/interruption of manual plan ownership an explicit operator
+decision. It adds three tower-only, synchronous facade methods on the existing
+`agent.*` namespace — no new registered model tool, config key, flag or
+persisted schema version; plan-node semantics only. Each accepts strict
+camelCase `{ attemptId, reason, callRef? }` (`attemptId` required max 260,
+`reason` required non-empty max 400, `callRef` optional max 200).
+
+| Method | Durable action | Exact semantic |
+|---|---|---|
+| `agent.returnForRetry({ attemptId, reason, callRef? })` | `return-for-retry` | Explicitly returns a held manual claim to **normal scheduler eligibility**. It appends the operator's audited decision, releases manual ownership (`owner: "manual"` -> `"scheduler"`) and returns an active/planned failed node to `planned` (or clears only a failure's `worker-died` blockers). It never launches, spawns, takes over, completes, reviews, merges or clears a pause/gate from the call. A paused mission, paused node or paused campaign records the durable return but schedules nothing until an explicit resume; dependencies, plan auto-review, blockers and shared `spawn.maxLiveWorkers` capacity still decide whether/when a later ordinary scheduler tick admits fresh work. |
+| `agent.releaseWithoutRetry({ attemptId, reason, callRef? })` | `release-without-retry` | Explicit **no-retry failure disposition**: appends the audit, releases manual ownership to the scheduler, and parks an active or planned node as `paused` with `pauseCause: "user"` for later hot-edit planning or abandon; an already paused/blocked node keeps that state. It never triggers a retry, scheduler claim, launch, completion, review, merge or gate change. A durable scheduler barrier keeps this claim non-retryable across ticks, campaign/node resume and reopen. |
+| `agent.releaseOwnership({ attemptId, reason, callRef? })` | `release-ownership` | Generic **claim-label-only** release under the same safe non-live eligibility. It appends the audit and releases just the manual ownership claim; mission lifecycle status, pause cause, blockers, tasks, scope, worktree, plan revision/content/digest and gates remain byte-identical. It does not park or unpause a node and never schedules, retries, completes, reviews or merges. Like `releaseWithoutRetry`, a durable scheduler barrier prevents automatic retry/replacement of that attempt even if node/campaign gates are later resumed. Distinct from `releaseWithoutRetry`: that is the explicit failure-and-park decision that changes an unpaused node to paused, while `releaseOwnership` is a lifecycle-neutral claim release that leaves an already-parked/blocked node's gates exactly as they were. |
+
+### Held manual claims
+
+A **held** manual claim is the latest attempt for its plan node with
+`owner: "manual"` and one of:
+
+- `state: "terminal"` with `terminalOutcome` `failed`, `interrupted` or
+  `cancelled` after execution started (an accepted dispatch or real turn
+  binding); pre-delivery failed wake/spawn reservations that never started are
+  not holds and stay retryable through existing operator paths; or
+- `state: "fenced"` with fresh `confirmedStop` evidence. An unconfirmed fence is
+  not choosable: all three methods refuse `invalid-transition`
+  (`details.reason: "plan-attempt-fenced"`, `stopStatus:
+  "terminating-unconfirmed"`, `awaited`, `action: { method:
+  "agent.confirmStop", args: { attemptId } }`, `replacement: { allowed: false,
+  blockedBy: "confirmed-stop-required" }`) with visibility/guidance and no
+  state, history, activity or Host change. The old execution can never be
+  bypassed or replaced by a choice before a fresh authoritative Host observation
+  confirms it stopped.
+
+Scheduler behavior is fail-closed: a terminal held manual attempt is blocked
+`manual-attempt-held` with durable `manual-attempt-held` attention and no worker,
+reviewer or merge action is admitted; a confirmed-stopped manual attempt remains
+blocked `awaiting-replacement` until an explicit choice (or an explicit fresh
+`agent.spawn`/`agent.takeover` replacement) is recorded. Scheduler ticks never
+auto-start failed, interrupted, cancelled, confirmed-stopped or released manual
+work. After `returnForRetry`, only normal scheduler policy decides admission.
+After `releaseWithoutRetry` the scheduler blocks `released-without-retry`; after
+`releaseOwnership` it blocks `ownership-released`. Both release choices surface
+durable `manual-claim-released` attention and continue to block even if the
+node is hot-edit resumed to `planned` or the campaign is resumed.
+
+### One audited state-lock transaction
+
+Each successful first choice is one `state.json` transaction under the state
+lock (one revision bump and one advisory `plan.ownership` activity row):
+appends one action to the attempt's append-only `ownershipHistory[]` and sets
+`attempt.owner: "scheduler"`; no new attempt is minted and no Host side effect
+is performed by the method. The action record is:
+
+```
+{ action: "return-for-retry" | "release-without-retry" | "release-ownership",
+  owner: "scheduler", previousOwner: "manual",
+  actor, role, at, ref, reason,
+  previousState, state,
+  previousMissionStatus, missionStatus }
+```
+
+- `actor`/`role` are the resolved authorised tower operator (`role` must be a
+  tower role in the pure authority too); `at` comes from Tower's injected
+  `deps.clock` (or wall clock); `ref` is the bounded supplied `callRef`, or a
+  deterministic `operator:<agentId>` / `plan-choice:<action>:<attemptId>`
+  fallback, so every successful choice carries a call/session reference; and
+  `reason` is the trimmed required non-empty bounded operator rationale.
+- `previousState`/`state` are the unchanged attempt authority state (`fenced`
+  or `terminal`); `previousOwner` -> `owner` records the ownership release;
+  `previousMissionStatus` -> `missionStatus` records node lifecycle before/after
+  (`returnForRetry`: active -> planned, blocked only-worker-died -> planned,
+  paused -> paused; `releaseWithoutRetry`: active/planned -> paused, paused/
+  blocked unchanged; `releaseOwnership`: unchanged).
+- Terminal failure history stays immutable: outcome, `terminalAt`,
+  `terminalReceipt` (including `ownerAtTerminal: "manual"`) and frozen
+  `planRevision`/`inputDigest`/`inputSnapshot` are not rewritten. A fenced
+  attempt stays `fenced` forever (`terminalOutcome: "unknown"`, no receipt) and
+  its `fence` and `confirmedStop` stay immutable; only its ownership history is
+  appended and `owner` becomes `scheduler`. Validation enforces at most one
+  choice, only after a held terminal failure or a confirmed fence, with a
+  non-empty reason, tower role and matching state/owner transitions.
+- `mission.planDag.planAttempts.entries[]` adds additive `ownershipChoice` and
+  `ownershipChoiceAt`; `mission.planDag({ attemptId })` operator replay exposes
+  the full audit action. An own-attempt worker/reviewer replay keeps only the
+  action/owner/time and redacts operator actor/role/ref/reason; `stopGates`
+  drops a fenced node once an explicit choice resolved it.
+
+### Receipt, idempotency and refusals
+
+Success returns `{ ok: true, fields: PlanAttemptOwnershipChoiceReceipt }` with
+`receiptId: "plan-choice-<action>-<seq>"`, `kind: "plan-ownership-choice"`,
+`action`, `attemptId`, `missionId`, `attemptRole`, `state`, `previousOwner`,
+`owner`, `previousState`, `previousMissionStatus`, `missionStatus`, `actor`,
+`actorRole`, `at`, `ref`, `reason`, `schedulerEligible` (true only for
+`return-for-retry`), `duplicate`, `changed` and a short `summary`.
+
+- **Same-action repeats are idempotent**: an identical choice for the same
+  attempt returns the existing receipt with `duplicate: true`, `changed: false`
+  and makes no write, history append, activity row, state revision bump or
+  launch — even after a later scheduler attempt exists or after reopen. The
+  first accepted actor/time/ref/reason are retained.
+- **Conflicting choices are stable refusals**: a different choice on the same
+  attempt is refused `invalid-transition`
+  (`details.reason: "plan-ownership-choice-conflict"`, `existingAction`,
+  `requestedAction`) without writes. A crash/lost response after the durable
+  commit is safe: the retry observes the recorded choice and replays only the
+  receipt, never a launch.
+- **Refused without state/history/activity mutation**: workers, reviewers,
+  survey roles and anonymous/unauthorised callers (ACL `not-authorized` and
+  pure-authority defense in depth); missing/empty/whitespace-only/overlong
+  reasons (`invalid-argument` / `operator-reason-required`); unknown attempt id
+  (`plan-attempt-missing`); stale/superseded attempt id not latest for the node
+  (`plan-attempt-stale`); non-manual/scheduler-owned attempt
+  (`plan-attempt-not-manual`); active/live attempt (`plan-attempt-active`);
+  unconfirmed fenced attempt (`plan-attempt-fenced` with guidance); unheld or
+  completed/pre-delivery claim (`plan-attempt-not-held`); terminal
+  merged/abandoned node (`plan-node-terminal`); completed node
+  (`plan-node-completed`); or non-plan legacy state
+  (`plan-node-not-plan`). Generic `mission.update`/`updateMany` lifecycle,
+  blocker and scope patches on plan-bearing nodes remain refused
+  (`plan-lifecycle-owned`); they cannot create, clear or retry a choice.
+- **Non-plan compatibility**: missions without plan-node ownership keep their
+  existing `mission.update`, completion, interrupt and reopen behavior; the
+  new controls are plan-only refusals and never fabricate an attempt or history.
+- **Surface-budget decision (2026-12-29).** #450 adds no registered model-facing
+  tool, config key, section or component and does not change the measured
+  surface baseline. It adds three tower-only facade methods over the existing
+  `agent.*` namespace (`agent.returnForRetry`, `agent.releaseWithoutRetry`,
+  `agent.releaseOwnership`), additive attempt metadata fields
+  (`ownershipChoice`, `ownershipChoiceAt`), typed action/receipt declarations,
+  regenerated facade reference and in-scope operator docs. Recovery/legacy
+  resolution (#451/#452) remains for later tickets.
 
 ## Limits, migration and known boundaries
 

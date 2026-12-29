@@ -15,7 +15,7 @@ import { runVmProgram } from '../adapters/ptc-vm.js'
 
 test('ACL metadata: every ADR method exists once with closed access/roles/ownership and every declared input is validated', () => {
   assert.deepEqual(Object.keys(FACADE_ACL), FACADE_METHOD_NAMES)
-  assert.equal(new Set(FACADE_METHOD_NAMES).size, 66)
+  assert.equal(new Set(FACADE_METHOD_NAMES).size, 69)
   assert.deepEqual(FACADE_ACCESS_CLASSES, ['read', 'write', 'action', 'admin'])
   const namespaceSet = new Set(FACADE_NAMESPACES)
   for (const method of FACADE_METHOD_NAMES) {
@@ -51,7 +51,7 @@ test('ACL metadata: every ADR method exists once with closed access/roles/owners
 
 test('ACL enforcement: role visibility, component gating and stable pre-handler errors', () => {
   const allOn = () => true
-  assert.equal(methodsForRole('tower', allOn).length, 66)
+  assert.equal(methodsForRole('tower', allOn).length, 69)
   assert.equal(methodsForRole('unknown', allOn).length, 0)
   assert.equal(methodsForRole(null, allOn).length, 0)
   assert.deepEqual(methodsForRole('survey', allOn), methodsForRole('survey-sandbox', allOn))
@@ -91,11 +91,29 @@ test('ACL enforcement: role visibility, component gating and stable pre-handler 
   const noTests = (id) => id !== 'tower-tests'
   assert.equal(methodsForRole('tower', noTests).includes('test.run'), false)
   assert.equal(methodsForRole('worker', noTests).includes('test.run'), false)
-  assert.equal(methodsForRole('tower', noTests).length, 65)
+  assert.equal(methodsForRole('tower', noTests).length, 68)
   // #449: confirmed stop is a tower-only operator action on the existing agent.* namespace.
   assert.equal(checkFacadeAccess('agent.confirmStop', 'tower').ok, true)
   for (const role of ['worker', 'reviewer', 'survey', 'survey-sandbox']) {
     assert.equal(checkFacadeAccess('agent.confirmStop', role).code, 'not-authorized')
+  }
+  // #450: explicit failure choices / release controls are tower-only agent.* actions (no new tool/config key).
+  for (const method of ['agent.returnForRetry', 'agent.releaseWithoutRetry', 'agent.releaseOwnership']) {
+    assert.equal(checkFacadeAccess(method, 'tower').ok, true, method)
+    assert.equal(FACADE_ACL[method].access, 'admin', method)
+    assert.equal(FACADE_ACL[method].asyncDefault, false, method)
+    assert.equal(FACADE_ACL[method].humanGate, false, method)
+    for (const role of ['worker', 'reviewer', 'survey', 'survey-sandbox', null]) {
+      assert.equal(checkFacadeAccess(method, role).code, 'not-authorized', `${method}/${String(role)}`)
+    }
+    assert.equal(Object.hasOwn(FACADE_INPUTS[method], 'attemptId'), true, `${method} requires bound attempt identity`)
+    assert.equal(FACADE_INPUTS[method].attemptId.required, true, method)
+    assert.equal(Object.hasOwn(FACADE_INPUTS[method], 'reason'), true, `${method} requires operator reason`)
+    assert.equal(FACADE_INPUTS[method].reason.required, true, method)
+    assert.throws(() => validateFacadeInput(method, { attemptId: 'plan-attempt-1-M1-worker' }), (e) => e.code === 'invalid-argument' && /requires reason/.test(e.message), `${method} refuses missing reason`)
+    assert.throws(() => validateFacadeInput(method, { attemptId: 'plan-attempt-1-M1-worker', reason: '' }), (e) => e.code === 'invalid-argument', `${method} refuses empty reason`)
+    assert.throws(() => validateFacadeInput(method, { attemptId: 'plan-attempt-1-M1-worker', reason: 'x'.repeat(401) }), (e) => e.code === 'invalid-argument', `${method} refuses overlong reason`)
+    assert.equal(validateFacadeInput(method, { attemptId: 'plan-attempt-1-M1-worker', reason: 'operator reason', callRef: 'call-1' }).reason, 'operator reason')
   }
   // #406: repo.cleanup is a pure read for every role through the single ACL matrix.
   const cleanupRow = FACADE_ACL['repo.cleanup']

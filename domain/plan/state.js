@@ -523,6 +523,27 @@ export function planStateError(state, where = '') {
 // Bounded read projections (mission.planDag / mission.schedulerStatus).
 // ---------------------------------------------------------------------------
 
+const NON_OPERATOR_RELEASE_BLOCK_DETAIL = 'a Tower operator recorded an explicit no-retry release for this manual plan attempt; this durable choice bars automatic retry, replacement, claim, review, merge or completion, and the node stays parked for later planning or abandon'
+const NON_OPERATOR_RELEASE_ATTENTION_REASON = 'a Tower operator recorded an explicit no-retry release for this manual plan attempt; no automatic retry or scheduling is admitted'
+
+/**
+ * Defense in depth for role-projected scheduler rows (#450 R489/F369-1): the
+ * release gate/attention narrative is operator-actor-, callRef- and
+ * reason-neutral for every non-operator reader, including rows persisted by an
+ * older build or restored from before the neutral wording existed.
+ * @param {Record<string, any>} entry
+ */
+function operatorSafeBlocked(entry) {
+  if (!isPlainObject(entry) || (entry.reason !== 'released-without-retry' && entry.reason !== 'ownership-released')) return entry
+  return { ...entry, detail: NON_OPERATOR_RELEASE_BLOCK_DETAIL }
+}
+
+/** @param {Record<string, any>} entry */
+function operatorSafeAttention(entry) {
+  if (!isPlainObject(entry) || entry.kind !== 'manual-claim-released') return entry
+  return { ...entry, reason: NON_OPERATOR_RELEASE_ATTENTION_REASON }
+}
+
 /**
  * Plan/scheduler read view from persisted state. Bounded: at most `limit`
  * graph nodes and their incident edges, with totals and `truncated` reported.
@@ -609,10 +630,10 @@ export function planReadView(state, options = {}) {
       truncated: allNodes.length > 0 && (options.includeGraph === false || offset + page.length < allNodes.length),
     },
     ready: (scheduler.ready ?? []).slice(0, limit * 2),
-    blocked: (scheduler.blocked ?? []).slice(0, limit * 2),
+    blocked: (scheduler.blocked ?? []).slice(0, limit * 2).map((entry) => operator ? entry : operatorSafeBlocked(entry)),
     running: (scheduler.running ?? []).slice(0, limit * 2),
     queue: (scheduler.queue ?? []).slice(0, SCHEDULER_QUEUE_LIMIT),
-    needsHuman: (scheduler.needsHuman ?? []).slice(0, SCHEDULER_NEEDS_HUMAN_LIMIT),
+    needsHuman: (scheduler.needsHuman ?? []).slice(0, SCHEDULER_NEEDS_HUMAN_LIMIT).map((entry) => operator ? entry : operatorSafeAttention(entry)),
     attempts: byMission,
     planReview: plan.review ?? null,
     reviews: plan.reviews.slice(-10),
