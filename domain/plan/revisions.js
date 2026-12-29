@@ -33,6 +33,8 @@ const NODE_KEYS = new Set([
   'reviewExemptionReason', 'artifacts', 'landing', 'readCommit', 'readDirty', 'deps',
   'deferred', 'priority',
 ])
+/** #445: exported canonical node key vocabulary for attempt snapshot validation/replay. */
+export const PLAN_SNAPSHOT_NODE_KEYS = Object.freeze([...NODE_KEYS].sort())
 const TASK_KEYS = new Set(['text', 'status'])
 const EDGE_KEYS = new Set(['from', 'to'])
 const RECORD_KEYS = new Set(['revision', 'previousRevision', 'operations', 'actor', 'role', 'at', 'reason', 'digest', 'snapshot'])
@@ -478,6 +480,16 @@ function snapshotNodeError(node, label) {
     if (problem) return problem
   }
   return null
+}
+
+/**
+ * #445: exported canonical plan-node validator reused by attempt snapshot
+ * validation. Mirrors the exact plan-bearing node contract and never adds a
+ * hidden length cap.
+ * @param {unknown} node @param {string} label @returns {string | null}
+ */
+export function planSnapshotNodeError(node, label) {
+  return snapshotNodeError(node, label)
 }
 
 /** @param {any} snapshot @param {string} label @param {{ maxNodes?: number, maxEdges?: number }} limits @returns {string | null} */

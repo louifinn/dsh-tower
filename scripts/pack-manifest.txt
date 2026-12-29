@@ -73,6 +73,7 @@ app/mission.js
 app/missionContext.js
 app/ownership.js
 app/plan-action-gate.js
+app/plan-attempt-links.js
 app/plan-control.js
 app/plan-review.js
 app/plan.js
@@ -284,7 +285,9 @@ domain/missions/review.js
 domain/missions/tasks.js
 domain/missions/widen.js
 domain/perf.js
+domain/plan/attempts.js
 domain/plan/edit.js
+domain/plan/evidence.js
 domain/plan/reconcile.js
 domain/plan/review.js
 domain/plan/revisions.js

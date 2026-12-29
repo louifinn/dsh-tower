@@ -14,6 +14,7 @@ import { landingEditRefusal } from '../forge/state.js'
 import { isReviewerRole, isTowerRole, isWorkerRole } from '../vocabulary.js'
 import { isAdditiveScope, normalizeAdditiveScope, pendingWidenRequestId } from './widen.js'
 import { TASK_STATUSES, applyTaskEdits, inProgressTask, missionExecution, normalizeTaskAdd } from './tasks.js'
+import { acceptanceBindingForState, appendAcceptanceEvidence } from '../plan/evidence.js'
 
 export { TASK_STATUSES, inProgressTask, missionExecution }
 
@@ -208,16 +209,16 @@ export function assertAcceptableMission(mission, shape) {
  * non-terminal mission with a branch has a tip to accept, and the caller (the
  * tower tool layer) is responsible for having asked the human through the
  * approval channel before the input reaches here.
- * @param {{ mission: Mission, shape: ReturnType<typeof shapeFor>, accept: unknown, now: number }} params
- * @returns {{ at: number, by: 'human', tip: string, artifacts: string[], note?: string }}
+ * @param {{ mission: Mission, shape: ReturnType<typeof shapeFor>, accept: unknown, now: number, binding?: { planRevision: number, inputDigest: string, attemptId: string } | null }} params
+ * @returns {{ at: number, by: 'human', tip: string, artifacts: string[], note?: string, planRevision?: number, inputDigest?: string, attemptId?: string }}
  */
-export function recordAcceptance({ mission, shape, accept, now }) {
+export function recordAcceptance({ mission, shape, accept, now, binding = null }) {
   assertAcceptableMission(mission, shape)
   if (accept === null || typeof accept !== 'object' || Array.isArray(accept)) {
     fail('accept must be the decision resolved from the human approval channel: {tip, note?}')
   }
   const decision = /** @type {{ tip?: string, note?: string }} */ (accept)
-  return acceptanceRecord({ mission, tip: decision.tip, note: decision.note, now })
+  return acceptanceRecord({ mission, tip: decision.tip, note: decision.note, now, binding })
 }
 
 /**
@@ -606,8 +607,13 @@ export function applyMissionUpdate({ mission, state, input, config }) {
   }
 
   if (input.accept !== undefined) {
-    const record = recordAcceptance({ mission, shape, accept: input.accept, now: Date.now() })
+    // #445: on a plan node with a durable scheduler worker attempt, bind the
+    // human acceptance to that exact attempt/revision/digest and retain the
+    // immutable acceptance evidence in the same transaction.
+    const binding = acceptanceBindingForState(state, mission)
+    const record = recordAcceptance({ mission, shape, accept: input.accept, now: Date.now(), binding })
     mission.acceptance = record
+    if (binding) appendAcceptanceEvidence(state, mission, record)
     changes.push(
       `human acceptance recorded at ${record.tip.slice(0, 7)} (${record.artifacts.length} declared artifact(s))`,
     )

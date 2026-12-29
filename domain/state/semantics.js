@@ -21,6 +21,7 @@ import {
   REVIEW_FINDING_STATUSES,
 } from '../vocabulary.js'
 import { checkpointListProblem } from '../missions/checkpoints.js'
+import { reviewBindingFieldsError } from '../plan/evidence.js'
 import { attemptProvenanceProblem, attemptTokenIndexProblem, rosterContextProblem } from './attempt-provenance.js'
 import {
   TURN_OUTCOMES,
@@ -720,6 +721,9 @@ export function assertStateSemantics(state, where) {
       if (review.seq !== undefined && (!Number.isInteger(review.seq) || review.seq < 0)) {
         fail(`review ${review.id} has invalid sequence ${review.seq}${where}`)
       }
+      // #445: malformed/partial plan-attempt evidence binding fails closed.
+      const bindingProblem = reviewBindingFieldsError(review)
+      if (bindingProblem) fail(`review ${review.id} ${bindingProblem}${where}`)
       // #282: `findings` is either the structured array or, for a row written
       // before structured findings, the legacy prose string. Legacy prose is
       // read as `findingsLegacy`, never backfilled with ids, and never blocks.

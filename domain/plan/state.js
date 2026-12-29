@@ -16,6 +16,19 @@ import {
   planRevisionPage,
   replayPlanRevision,
 } from './revisions.js'
+import {
+  latestWorkerPlanAttempt,
+  planAttemptLog,
+  planAttemptLogError,
+  planAttemptPage,
+  planAttemptVisibleToActor,
+  replayPlanAttempt,
+} from './attempts.js'
+import {
+  boundGateState,
+  planEvidenceLogError,
+  planEvidencePage,
+} from './evidence.js'
 
 export const PLAN_SCHEMA_VERSION = 1
 export const PLAN_MAX_NODES = 200
@@ -373,6 +386,13 @@ export function planStateError(state, where = '') {
     // state; when present its immutable chain and snapshots must verify.
     const revisionError = planRevisionLogError(plan, where, { maxNodes: PLAN_MAX_NODES, maxEdges: PLAN_MAX_EDGES })
     if (revisionError) return revisionError
+    // #445: optional authoritative scheduler attempt/evidence ledgers. Absence
+    // is valid legacy state; retained records must verify their frozen input
+    // digest, monotonic counters and attempt references on every load/write.
+    const attemptError = planAttemptLogError(plan, where)
+    if (attemptError) return attemptError
+    const evidenceError = planEvidenceLogError(plan, where)
+    if (evidenceError) return evidenceError
   }
   const scheduler = state?.scheduler
   if (scheduler !== undefined) {
@@ -509,8 +529,13 @@ export function planStateError(state, where = '') {
  * ledger) and, when `revision` is supplied, `planReplay` with the retained
  * canonical snapshot. `operator: false` projects revision metadata without
  * operator reasons, annotations or actor identities.
+ * #445 adds bounded `planAttempts`/`planEvidence` metadata pages, optional
+ * `planAttempt` replay by attemptId, and `gateBindings` per node showing which
+ * frozen attempt tuple and bound gate evidence apply. Non-operators see only
+ * their own attempt identity/frozen input/digest and evidence, never another
+ * actor's attempts or narratives.
  * @param {Record<string, any>} state
- * @param {{ config?: any, offset?: number, limit?: number, includeGraph?: boolean, revision?: number, revisionOffset?: number, revisionLimit?: number, operator?: boolean }} [options]
+ * @param {{ config?: any, offset?: number, limit?: number, includeGraph?: boolean, revision?: number, revisionOffset?: number, revisionLimit?: number, attemptOffset?: number, attemptLimit?: number, attemptId?: string, evidenceOffset?: number, evidenceLimit?: number, operator?: boolean, actor?: any }} [options]
  */
 export function planReadView(state, options = {}) {
   const plan = viewPlanState(state)
@@ -538,7 +563,27 @@ export function planReadView(state, options = {}) {
   }
   const config = options.config ?? {}
   const requestedRevision = options.revision
+  const requestedAttemptId = options.attemptId
   const operator = options.operator !== false
+  const actor = options.actor ?? null
+  const missions = Array.isArray(state?.missions) ? state.missions : []
+  /** @type {Record<string, any>} */
+  const gateBindings = {}
+  for (const mission of missions) {
+    if (!mission || typeof mission.id !== 'string') continue
+    if (!operator) {
+      // #445 privacy: non-operators see a node's bound gate tuple only while
+      // their OWN worker attempt is the current one. Historical attempts stay
+      // privately replayable to their owner, but must never leak a successor
+      // attempt's identity/digest/binding through another node's projection.
+      const current = latestWorkerPlanAttempt(state?.plan, mission.id)
+      if (!current || !planAttemptVisibleToActor(current, actor)) continue
+    }
+    gateBindings[mission.id] = boundGateState(state, mission, mission.worktree?.branch ?? null, null, {
+      reviewRequired: config.review?.mode === 'required',
+      testsRequired: config.gates?.requireTests === true,
+    })
+  }
   return {
     plan: {
       revision: plan.revision,
@@ -578,5 +623,24 @@ export function planReadView(state, options = {}) {
     ...(typeof requestedRevision === 'number' && Number.isInteger(requestedRevision) && requestedRevision >= 1
       ? { planReplay: replayPlanRevision(state?.plan, requestedRevision, { operator }) }
       : {}),
+    planAttempts: planAttemptPage(state?.plan, {
+      offset: options.attemptOffset,
+      limit: options.attemptLimit,
+      operator,
+      actor,
+    }),
+    ...(typeof requestedAttemptId === 'string' && requestedAttemptId.length > 0
+      ? { planAttempt: replayPlanAttempt(state?.plan, requestedAttemptId, { operator, actor }) }
+      : {}),
+    planEvidence: planEvidencePage(state?.plan, {
+      offset: options.evidenceOffset,
+      limit: options.evidenceLimit,
+      operator,
+      actor,
+      // Evidence entries are opt-in to keep planDag's combined default output
+      // inside the Host budget; total/evidenceSeq still expose retained history.
+      includeEntries: options.evidenceOffset !== undefined || options.evidenceLimit !== undefined,
+    }),
+    gateBindings,
   }
 }

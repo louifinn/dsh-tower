@@ -56,7 +56,7 @@ export async function createPlanTower(overrides = {}, options = {}) {
   }
   const tower = new Tower({ root: PLAN_REPO_ROOT, commonDir: PLAN_COMMON_DIR, branch: 'main' }, CONFIG, deps)
   if (options.init !== false) await tower.init({ base: 'main', towerAgentId: options.towerAgentId ?? 'agent-tower' })
-  return { tower, store, vcs, config: CONFIG, emitted }
+  return { tower, store, vcs, config: CONFIG, emitted, deps }
 }
 
 /**

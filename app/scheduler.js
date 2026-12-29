@@ -29,6 +29,15 @@ import {
 import { evaluateScheduler, scheduledActionBlocker } from '../domain/plan/scheduler.js'
 import { reconcileSchedulerDraft, normalizeLivenessObservation, addSchedulerHold, LIVE_ROSTER } from '../domain/plan/reconcile.js'
 import { schedulerAttentionDraft } from '../domain/plan/review.js'
+import {
+  appendScheduledPlanAttempt,
+  settlePlanAttemptInState,
+} from '../domain/plan/attempts.js'
+import {
+  appendMergeAuthorizationEvidence,
+  evaluateAcceptanceEvidence,
+  evaluateReviewEvidence,
+} from '../domain/plan/evidence.js'
 import { runPlanReviewRound } from './plan-review.js'
 import { withPlanActionGate } from './plan-action-gate.js'
 import { isWorkerRole, isReviewerRole } from '../domain/roles.js'
@@ -228,7 +237,13 @@ export async function executeScheduledActions(tower, actions, options = {}) {
             executed.push({ actionId: action.actionId, ok: false, deferred: true, reason: 'no scheduler spawn runtime attached; the durable intent stays pending for a later tick' })
             return
           }
-          const outcome = await runtime.spawnScheduledAgent(tower, action)
+          const outcome = await runtime.spawnScheduledAgent(tower, {
+            ...action,
+            attemptId: claim.attemptId,
+            planRevision: claim.planRevision,
+            ...(claim.inputDigest ? { inputDigest: claim.inputDigest } : {}),
+            ...(claim.inputSnapshot ? { inputSnapshot: claim.inputSnapshot } : {}),
+          })
           if (outcome?.deferred === true) {
             // No live owner session yet: release the claim and keep the durable
             // intent pending for the next live tick (never a failure/crash).
@@ -319,6 +334,17 @@ export async function claimScheduledAction(tower, action, options = {}) {
           attempt.detail = boundPlanText(blocker, 300)
         }
         state.scheduler.running = (Array.isArray(state.scheduler.running) ? state.scheduler.running : []).filter((run) => run && run.actionId !== actionId && run.attemptId !== actionId)
+        // #445: a deferred/claimed durable attempt that is superseded before
+        // any side effect becomes terminal cancelled exactly once; no Host call
+        // occurs for it and its frozen input remains historical.
+        settlePlanAttemptInState(state, {
+          actionId,
+          missionId: pending.missionId,
+          ...(pending.role ? { role: pending.role } : {}),
+          outcome: 'cancelled',
+          at: now,
+          detail: `superseded before side effect: ${blocker}`,
+        })
         state.revision = (Number.isInteger(state.revision) ? state.revision : 0) + 1
         state.updatedAt = now
         validateState(state, tower.paths.state)
@@ -334,16 +360,69 @@ export async function claimScheduledAction(tower, action, options = {}) {
       result = { ok: false, stale: true, reason: 'pending-intent-missing', actionId, changed: false }
       return
     }
+    // #445: write-ahead durable attempt for every scheduler-launched worker,
+    // reviewer or survey execution in the SAME state transaction as the claim,
+    // strictly before any runtime/Host side effect. Re-claiming the same launch
+    // reuses the existing attempt id instead of minting a second one.
+    let planAttempt = null
+    if (pending.kind === 'spawn-worker' || pending.kind === 'spawn-reviewer') {
+      planAttempt = appendScheduledPlanAttempt(state, {
+        actionId,
+        missionId: pending.missionId,
+        role: pending.role,
+        requestedAt: pending.createdAt,
+      }, now).attempt
+    } else if (pending.kind === 'merge') {
+      // #445: authorization evidence recorded before the merge side effect,
+      // bound to the reviewed/merged commit and current worker attempt tuple.
+      const mission = (Array.isArray(state.missions) ? state.missions : []).find((entry) => entry && entry.id === pending.missionId)
+      if (mission) {
+        const evidence = evaluateReviewEvidence(state, mission, mission.worktree?.branch ?? null)
+        let reviewedCommit = evidence.applicable && evidence.coversCurrentInput && evidence.review ? evidence.review.reviewedCommit : null
+        let reviewId = reviewedCommit && evidence.review ? evidence.review.id : undefined
+        if (!reviewedCommit && shapeFor(mission.kind).fields.acceptance) {
+          const acceptance = evaluateAcceptanceEvidence(state, mission)
+          if (acceptance.mode === 'bound' && acceptance.applicable && acceptance.acceptance) {
+            reviewedCommit = acceptance.acceptance.tip
+            reviewId = undefined
+          }
+        }
+        if (reviewedCommit && typeof reviewedCommit === 'string' && reviewedCommit.length > 0) {
+          appendMergeAuthorizationEvidence(state, mission, {
+            at: now,
+            reviewedCommit,
+            source: 'scheduler',
+            actionId,
+            ...(reviewId ? { reviewId } : {}),
+          })
+        }
+      }
+    }
     pending.claimedAt = now
     const attempt = Array.isArray(state.scheduler.attempts) ? state.scheduler.attempts.find((entry) => entry && entry.attemptId === actionId) : null
-    if (attempt) attempt.claimedAt = now
+    if (attempt) {
+      attempt.claimedAt = now
+      if (planAttempt) attempt.planAttemptId = planAttempt.attemptId
+    }
     const run = Array.isArray(state.scheduler.running) ? state.scheduler.running.find((entry) => entry && (entry.actionId === actionId || entry.attemptId === actionId)) : null
-    if (run) run.claimedAt = now
+    if (run) {
+      run.claimedAt = now
+      if (planAttempt) run.planAttemptId = planAttempt.attemptId
+    }
     state.revision = (Number.isInteger(state.revision) ? state.revision : 0) + 1
     state.updatedAt = now
     validateState(state, tower.paths.state)
     await tower.writeState(state, held)
-    result = { ok: true, actionId, missionId: pending.missionId, kind: pending.kind, claimedAt: now, revision: state.revision }
+    result = {
+      ok: true,
+      actionId,
+      missionId: pending.missionId,
+      kind: pending.kind,
+      claimedAt: now,
+      revision: state.revision,
+      planRevision: planAttempt ? planAttempt.planRevision : pending.planRevision,
+      ...(planAttempt ? { attemptId: planAttempt.attemptId, inputDigest: planAttempt.inputDigest, inputSnapshot: planAttempt.inputSnapshot } : {}),
+    }
   })
   if (staleText) {
     try {
@@ -387,6 +466,18 @@ export async function recordSchedulerActionFailure(tower, input) {
       attempt.cause = code
       attempt.detail = message
     }
+    // #445: retain the attempt id and frozen revision on failure; the first
+    // terminal write wins and a later reconcile sees an already-terminal record.
+    settlePlanAttemptInState(draft, {
+      actionId,
+      missionId: pending.missionId,
+      ...(pending.role ? { role: pending.role } : {}),
+      outcome: 'failed',
+      at: now,
+      detail: message,
+      code,
+      dispatchOutcome: 'failed',
+    })
     const mission = draft.missions.find((entry) => entry.id === pending.missionId)
     let kind = 'action-failed'
     let summary = `${pending.kind} for ${pending.missionId} failed (${code}): ${message}`

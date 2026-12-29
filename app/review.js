@@ -6,6 +6,8 @@ import { reviewUnavailable } from '../domain/integration/review.js'
 import { cleanupReviewCheckout } from './reviewCheckout.js'
 import { prepareWidenRequest } from './mission.js'
 import { appendStateMessage } from '../domain/collab/messages.js'
+import { appendReviewVerdictEvidence, reviewSubmissionBinding } from '../domain/plan/evidence.js'
+import { settlePlanAttemptInState } from '../domain/plan/attempts.js'
 import { describeRequestedScope, recordWidenRequest, widenRequestTowerMessage } from '../domain/missions/widen.js'
 import {
   assertReviewableMission,
@@ -104,9 +106,11 @@ async function prepareReview(tower, input) {
     round: admission.round,
   })
 
+  const binding = reviewSubmissionBinding(state, mission, caller)
   return {
     stateRevision: state.revision,
     missionId: mission.id,
+    binding,
     branch,
     tip,
     status: verdict.status,
@@ -171,9 +175,23 @@ export async function submitReview(tower, input) {
           round: prepared.round,
           now,
           breakGlassReason: prepared.breakGlassReason,
+          binding: prepared.binding,
         })
         if (!Array.isArray(state.reviews)) state.reviews = []
         state.reviews.push(review)
+        if (prepared.binding) {
+          // #445: retain the immutable bound verdict evidence and settle the
+          // producing scheduler reviewer attempt in the same durable write.
+          appendReviewVerdictEvidence(state, review)
+          if (typeof prepared.binding.reviewerAttemptId === 'string' && prepared.binding.reviewerAttemptId.length > 0) {
+            settlePlanAttemptInState(state, {
+              attemptId: prepared.binding.reviewerAttemptId,
+              outcome: 'completed',
+              at: now,
+              detail: `reviewer verdict ${prepared.status}/${prepared.merge} recorded for worker attempt ${prepared.binding.attemptId}`,
+            })
+          }
+        }
 
         const outcome = reviewOutcome({
           status: prepared.status,

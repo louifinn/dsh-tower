@@ -148,20 +148,28 @@ export function planFields(context) {
  * else, and the recording path in the tool layer goes through the human
  * approval channel (#159 D3). The tip is validated at runtime because it
  * arrives from the tool layer's resolved decision, not from a typed caller.
- * @param {{ mission: Mission, tip: unknown, note?: string | null, now: number }} params
- * @returns {{ at: number, by: 'human', tip: string, artifacts: string[], note?: string }}
+ * @param {{ mission: Mission, tip: unknown, note?: string | null, now: number, binding?: { planRevision: number, inputDigest: string, attemptId: string } | null }} params
+ * @returns {{ at: number, by: 'human', tip: string, artifacts: string[], note?: string, planRevision?: number, inputDigest?: string, attemptId?: string }}
  */
-export function acceptanceRecord({ mission, tip, note, now }) {
+export function acceptanceRecord({ mission, tip, note, now, binding = null }) {
   if (typeof tip !== 'string' || tip.trim().length === 0) {
     throw new TowerToolError('invalid-argument', 'an acceptance binds a branch tip; tip must be the commit sha being accepted')
   }
   const artifacts = Array.isArray(/** @type {any} */ (mission).artifacts)
     ? /** @type {any} */ (mission).artifacts.filter((/** @type {unknown} */ entry) => typeof entry === 'string')
     : []
-  /** @type {{ at: number, by: 'human', tip: string, artifacts: string[], note?: string }} */
+  /** @type {{ at: number, by: 'human', tip: string, artifacts: string[], note?: string, planRevision?: number, inputDigest?: string, attemptId?: string }} */
   const record = { at: now, by: 'human', tip: tip.trim(), artifacts: [...artifacts] }
   const text = typeof note === 'string' ? note.trim() : ''
   if (text.length > 0) record.note = text.slice(0, 4000)
+  // #445: a plan-node acceptance is bound to the worker attempt/revision/digest
+  // whose delivered tip the human actually accepted; legacy/manual records stay
+  // shape-identical without invented binding fields.
+  if (binding && Number.isInteger(binding.planRevision) && binding.planRevision >= 1 && typeof binding.inputDigest === 'string' && binding.inputDigest.length > 0 && typeof binding.attemptId === 'string' && binding.attemptId.length > 0) {
+    record.planRevision = binding.planRevision
+    record.inputDigest = binding.inputDigest
+    record.attemptId = binding.attemptId
+  }
   return record
 }
 
@@ -174,6 +182,13 @@ export function acceptanceRecord({ mission, tip, note, now }) {
 export function isAcceptanceRecord(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
   const record = /** @type {Record<string, any>} */ (value)
+  const bindingKeys = ['planRevision', 'inputDigest', 'attemptId']
+  const hasBinding = bindingKeys.some((key) => record[key] !== undefined)
+  if (hasBinding) {
+    if (!Number.isInteger(record.planRevision) || record.planRevision < 1) return false
+    if (typeof record.inputDigest !== 'string' || !/^[0-9a-f]{64}$/.test(record.inputDigest)) return false
+    if (typeof record.attemptId !== 'string' || record.attemptId.length === 0 || record.attemptId.length > 260) return false
+  }
   return (
     Number.isFinite(record.at) &&
     record.by === 'human' &&

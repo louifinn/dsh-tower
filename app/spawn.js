@@ -608,7 +608,6 @@ export async function recordSpawn(tower, input) {
     const reservationId = reservationTokenFor(tower, input)
     const entry = recordSpawnEntry({
       roster: state.roster,
-      // The live-worker count resolves each roster row's kind, so the whole
       // mission list is required: a survey row is not a build worker (#148).
       missions: state.missions,
       mission,
@@ -617,6 +616,16 @@ export async function recordSpawn(tower, input) {
       maxLiveWorkers: tower.config.spawn.maxLiveWorkers,
       now,
     })
+    // #445: link the roster row to the durable scheduler attempt through the
+    // operational attempt created for this launch (when one exists).
+    const operational = Array.isArray(state.attempts)
+      ? (typeof input.attemptId === 'string' && input.attemptId.length > 0
+          ? state.attempts.find((row) => row && row.attemptId === input.attemptId)
+          : state.attempts.find((row) => row && row.missionId === input.missionId && row.rosterName === input.name && row.state === ATTEMPT_STATE.started))
+      : null
+    if (operational && typeof operational.planAttemptId === 'string' && operational.planAttemptId.length > 0) {
+      entry.planAttemptId = operational.planAttemptId
+    }
     // #265: the same lock attaches the child id to the attempt started before
     // activation, so the ledger and the row name the same agent.
     attachAttemptChild(state, {

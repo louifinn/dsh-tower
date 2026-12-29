@@ -24,6 +24,7 @@ import { normalizeResolves } from '../domain/missions/findings.js'
 import { redProofCitationProblem } from '../domain/evidence-red.js'
 import { unverifiedCheckWarnings } from '../domain/gate.js'
 import { onlyRecordedDependencyLinkUntracked } from './dependency-links.js'
+import { settlePlanAttemptForCompletionInState } from '../domain/plan/attempts.js'
 
 export { normalizeChecks }
 
@@ -418,6 +419,13 @@ async function commitCompletion(tower, input, prepared, options = {}) {
       resolves: resolves.declared,
     })
     const applied = applyCompletion({ mission, report: storedReport, now, result: input.result })
+    // #445: accepted completion settles the linked durable scheduler worker
+    // attempt in the same state transaction, retaining its id/frozen revision.
+    settlePlanAttemptForCompletionInState(state, mission, {
+      agentId: worker?.agentId ?? input.agentId ?? '',
+      at: now,
+      detail: `worker attempt completed mission ${mission.id} (${String(mission.kind ?? 'build')})`,
+    })
     // #295: the completion closes the turn it was produced in, inside this same
     // state write, so the commit, the report and the turn that produced them
     // cannot disagree. A worker without a live roster row (an operator hand-set

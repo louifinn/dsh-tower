@@ -386,7 +386,7 @@ export function mergeGateBlockers({
   parentStatus = null,
   inactiveStates = [],
   rebaseWaived = false,
-  testsComponent = null,
+  testsComponent = null, reviewEvidenceProblem = null, acceptanceBindingProblem = null, evidenceBindingProblem = null, evidenceAccepts = null,
 }) {
   /** @type {Blocker[]} */
   const blockers = []
@@ -418,13 +418,15 @@ export function mergeGateBlockers({
         'acceptance-stale',
         `accepted ${String(acceptance.tip ?? '').slice(0, 7)} but tip is ${branchTip.slice(0, 7)}; the acceptance binds one tip — new commits or a rebase need a fresh human acceptance`,
       )
+    } else if (acceptanceBindingProblem) {
+      push('acceptance-stale', acceptanceBindingProblem)
     }
   } else {
     if (reviewExemptionInvalid(mission, config)) {
       push('review-exemption-invalid', `mission ${mission.id} requests no review but gates.allowReviewExemption is disabled`)
     }
     if (requireReview && !exempt && !review) {
-      push('no-review', `branch ${branch ?? '(none)'} has no review; assign a reviewer first (or set review.mode:optional)`)
+      push('no-review', reviewEvidenceProblem ?? `branch ${branch ?? '(none)'} has no review; assign a reviewer first (or set review.mode:optional)`)
     } else if (requireReview && !exempt) {
       const latest = /** @type {Review} */ (review)
       if (latest.missionId !== mission.id) push('review-mission-mismatch', `latest review belongs to mission ${latest.missionId}`)
@@ -467,7 +469,7 @@ export function mergeGateBlockers({
     // #149 W4: the receipt question is answered by the one evidence reader, not
     // by a second filter here. The shape decides whether a receipt appertains;
     // a receipt is evidence only for the tip it ran on.
-    const receipt = passingDiscovery(shapeFor(mission.kind).evidence, mission, branchTip)
+    const receipt = passingDiscovery(shapeFor(mission.kind).evidence, mission, branchTip, typeof evidenceAccepts === 'function' ? { acceptEntry: evidenceAccepts } : undefined)
     if (!receipt) {
       // #140: name the component cause when the row is off. Without this the
       // blocker reads as a repository mistake ("no passing discovery") when the
@@ -479,7 +481,7 @@ export function mergeGateBlockers({
           ? `; ${testsComponent.reason ?? 'disabled by component tower-tests'} so no receipt can exist: ` +
             're-enable the tower-tests component (or set gates.requireTests:false) and re-record discovery'
           : ''
-      push('tests-missing', `mission ${mission.id} has no passing test discovery for tip ${tip}${cause}`)
+      push('tests-missing', evidenceBindingProblem ?? `mission ${mission.id} has no passing test discovery for tip ${tip}${cause}`)
     }
   }
   return blockers

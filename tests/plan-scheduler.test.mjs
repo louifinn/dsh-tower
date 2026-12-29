@@ -13,6 +13,35 @@ import { validateState } from '../domain/state.js'
 import { createPlanTower, createFakeSchedulerRuntime, settleFakeWorker } from './helpers/plan-harness.mjs'
 import { tickScheduler, recordSchedulerActionFailure } from '../app/scheduler.js'
 import { readPlanDag, readSchedulerStatus, hotEditPlan, pauseScheduler, resumeScheduler } from '../app/plan-control.js'
+import { appendReviewVerdictEvidence } from '../domain/plan/evidence.js'
+
+/** #445: record a reviewer verdict through the authoritative bound evidence path. */
+function pushBoundReview(state, missionId, overrides) {
+  const mission = state.missions.find((entry) => entry.id === missionId)
+  const attempts = state.plan.attemptLog
+  const worker = [...attempts].reverse().find((entry) => entry.missionId === missionId && entry.role === 'worker')
+  const reviewer = [...attempts].reverse().find((entry) => entry.missionId === missionId && entry.role === 'reviewer')
+  const row = {
+    id: `r-${state.reviews.length + 1}`,
+    missionId,
+    branch: mission.worktree.branch,
+    round: 1,
+    reviewer: reviewer?.runtimeRefs?.rosterName ?? 'reviewer',
+    reviewerAgentId: reviewer?.runtimeRefs?.agentId ?? null,
+    status: 'clean',
+    mergeVerdict: 'merge',
+    reviewedCommit: 'c'.repeat(40),
+    at: Date.now(),
+    planRevision: worker.planRevision,
+    inputDigest: worker.inputDigest,
+    attemptId: worker.attemptId,
+    ...(reviewer ? { reviewerAttemptId: reviewer.attemptId, reviewerInputDigest: reviewer.inputDigest } : {}),
+    ...overrides,
+  }
+  state.reviews.push(row)
+  appendReviewVerdictEvidence(state, row)
+  return row
+}
 
 const CONFIG = resolveTowerConfig({})
 
@@ -458,7 +487,7 @@ test('gates and review modes stay hard gates: review required spawns one reviewe
   await tower.withStateLock(async (_paths, held) => {
     const s = await tower.load()
     s.reviews = s.reviews ?? []
-    s.reviews.push({ id: 'r-1', missionId: 'M1', branch: s.missions[0].worktree.branch, round: 1, reviewer: 'reviewer-M1-2', reviewerAgentId: 'agent-reviewer-M1-2', status: 'clean', mergeVerdict: 'merge', reviewedCommit: 'c'.repeat(40), at: Date.now() })
+    pushBoundReview(s, 'M1', { id: 'r-1', status: 'clean', mergeVerdict: 'merge', reviewedCommit: 'c'.repeat(40) })
     s.revision += 1
     validateState(s, tower.paths.state)
     await tower.writeState(s, held)
@@ -484,7 +513,7 @@ test('gates and review modes stay hard gates: review required spawns one reviewe
   await second.tower.withStateLock(async (_paths, held) => {
     const s = await second.tower.load()
     s.reviews = s.reviews ?? []
-    s.reviews.push({ id: 'r-bad', missionId: 'M1', branch: s.missions[0].worktree.branch, round: 1, reviewer: 'reviewer-M1-2', status: 'p1-1items', mergeVerdict: 'fix-then-merge', reviewedCommit: 'c'.repeat(40), at: Date.now() })
+    pushBoundReview(s, 'M1', { id: 'r-bad', round: 1, status: 'p1-1items', mergeVerdict: 'fix-then-merge', reviewedCommit: 'c'.repeat(40), at: Date.now() })
     s.revision += 1
     validateState(s, second.tower.paths.state)
     await second.tower.writeState(s, held)

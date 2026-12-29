@@ -59,6 +59,7 @@ import { overwrittenPaths, staleBaseBlocker } from '../domain/integration/gate.j
 import { changedPaths, dirtyPaths } from './gate.js'
 import { missionLandingMode } from '../domain/forge/model.js'
 import { mergePullRequest } from './forge-merge.js'
+import { appendMergeAuthorizationEvidence } from '../domain/plan/evidence.js'
 
 // A revision CAS that loses a race is retried this many times before the merge
 // reports the same retryable stale-base the previous revision policy produced.
@@ -416,6 +417,8 @@ async function recordMergeIntent(tower, plan, signal) {
       return { result: pendingMergeIntentResult(plan.missionId, state.mergeIntent) }
     }
     const now = Date.now()
+    // #445: authorize this merge against the exact bound tuple/reviewed commit.
+    appendMergeAuthorizationEvidence(state, mission, { at: now, reviewedCommit: plan.branchTip, source: 'manual' })
     state.mergeIntent = buildMergeIntent({
       missionId: mission.id,
       baseTip: plan.baseTip,
