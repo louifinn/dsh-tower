@@ -107,6 +107,13 @@ owning-path mission 必须由依赖路径排序，否则点名双方拒绝）、
 | `completed` | 保留历史：仅允许 annotate 与追加任务（已有任务文本必须是未变前缀）；禁止 rewire、retitle、scope/context 变更、pause、remove。唯一例外：该 mission 存在持久调度 hold（例如审查者失败/死亡或 merge 被拒）时，显式 `resume` 可释放 hold，不改变 completed 状态、历史或验收；没有 hold 的 completed mission 拒绝 resume。 |
 | `merged`、`abandoned` | 终态不可变（连 annotate 也拒绝）。 |
 
+未解决的 legacy active-unowned plan 节点（原始 `active`、无持久 attempt）仍属于进行中不可改：
+内容编辑（`rewire`、`retitle`、`retask`、`defer`、`remove`）在变更前即被拒绝，返回
+`plan-edit-refused`、`details.reason:"in-progress-immutable"`、
+`details.legacyActiveUnowned:true`，消息引导使用仅限塔的显式 `agent.resolveLegacy` 操作；
+`annotate` 与调度 pause/resume 维持既有规则。经 `stopped` 解析后节点成为普通 `paused`
+节点并适用上表可编辑行；经 `abandoned` 解析后为终态不可变。详见下文 #452。
+
 `pause` 对 planned 节点设置 `paused`（默认 `pauseCause: user`）；`resume` 将其恢复为 planned。
 `blocked` 节点只有在 blocker 全部为 `worker-died` 时才允许 resume：清除 blocker 并回到 planned 以记录新尝试；
 其他 blocker 须由各自流程解决。对某个 mission 的显式编辑（resume、annotate、retask、retitle、rewire、
@@ -442,8 +449,8 @@ rejected 审查发出警告（关闭时不出现，默认 doctor 输出不变）
 - **表面预算决定（2026-12-29）**：#450 不新增注册的模型工具、配置键、section
   或组件，`scripts/surface-baseline.json` 测量值不变；仅在既有 `agent.*`
   增加三个仅控制塔 facade 方法、增量 attempt 元数据字段、类型声明、重新生成
-  facade 参考与更新范围内的操作者文档。#451/#452 及后续恢复/遗留解析不在本
-  票实现。
+  facade 参考与更新范围内的操作者文档。#451 恢复与 #452 遗留来源标注/显式解析
+  见后续章节。
 
 ## 重启恢复与未知存活状态（#451）
 
@@ -495,7 +502,53 @@ rejected 审查发出警告（关闭时不出现，默认 doctor 输出不变）
 
 - 每个持久化边界——claim、attempt 启动/runtime 绑定、活所有权转移、fence、终态提交、confirmed-stop 确认与显式释放选择——都是单个原子持久事务：崩溃后结果要么已持久完整提交一次（一份回执/历史动作），要么不存在；重复 reopen/tick 绝不产生第二次启动、所有权转移或审计行。转移后同一 active attempt 归 `manual` 所有，新观测绝不把它转回或创建第二 owner。pending merge/非 plan 遗留恢复保持既有行为。
 - `mission.planDag.recovery`/`mission.schedulerStatus.recovery` 条目为紧凑有界对象：`{ status, label, attemptId, role, owner, liveConfirmed, unknown, autoRetry:false, ownership?, ownerPreserved?, blocked?, attention?, terminalOutcome?, terminalReceiptId?, confirmed?, stopStatus?, condition?, ownershipChoice?, schedulerEligible?, resolution?, operatorAction?, neverLaunchedProof?, observation:{ outcome, reason, observedAt? }, pendingIntent?, nextAction }`。完整观测覆盖记录 `{ outcome, reason, source, observedAt, recordedAt }` 保存在持久 attempt 与操作者回放 `planAttempt.recovery`；`planAttempts.entries[]` 增量暴露有界 `recoveryOutcome`/`recoveryReason`/`recoveryObservedAt`；不泄漏原始 Host 内容或操作者叙事。
-- **表面预算决定（2026-12-30）**：#451 不新增注册的模型工具、配置键、开关、section 或组件，`scripts/surface-baseline.json` 测量值不变；仅增加有界 `attempt.recovery` 覆盖、既有 `mission.planDag`/`mission.schedulerStatus` 的增量 `recovery` 读投影、attempt 元数据/回放增量字段、一个仅限塔的 `tower_script` facade admin 方法 `agent.cancelUnlaunchedAttempt`（用于已证明从未启动的 scheduler claim，不是注册模型工具）、持久审计动作 `cancel-unlaunched`，以及关联从未启动运行 attempt 行的原子结算与持久化在 action/回执上的增量 `operationalSettlement` 字段、运行 attempt 行上的增量持久 `activationRequestedAt` 激活请求意图标记、类型声明、重新生成的 facade 参考与 EN+ZH 操作者文档。#452 遗留解析与 #454 更广的角色分离审计/doctor 工作留待后续任务。
+- **表面预算决定（2026-12-30）**：#451 不新增注册的模型工具、配置键、开关、section 或组件，`scripts/surface-baseline.json` 测量值不变；仅增加有界 `attempt.recovery` 覆盖、既有 `mission.planDag`/`mission.schedulerStatus` 的增量 `recovery` 读投影、attempt 元数据/回放增量字段、一个仅限塔的 `tower_script` facade admin 方法 `agent.cancelUnlaunchedAttempt`（用于已证明从未启动的 scheduler claim，不是注册模型工具）、持久审计动作 `cancel-unlaunched`，以及关联从未启动运行 attempt 行的原子结算与持久化在 action/回执上的增量 `operationalSettlement` 字段、运行 attempt 行上的增量持久 `activationRequestedAt` 激活请求意图标记、类型声明、重新生成的 facade 参考与 EN+ZH 操作者文档。#452 遗留来源标注与显式遗留解析见下一节。
+
+## 遗留来源标注与显式遗留解析（#452）
+
+rc.4 时代的计划、审查与执行记录保持原样可读，并被显式标注为 `legacy / unknown-provenance`；读取绝不改写其字段或历史，也绝不编造事实。获得授权的塔操作者可通过仅限塔的 `agent.resolveLegacy` 动词显式解析含义不清的 legacy active-unowned 计划节点：只记录一条操作者证明，并仅套用既有的 paused 或 abandoned 生命周期。
+
+### 读取时来源投影
+
+`mission.planDag` 与 `mission.schedulerStatus` 都带有增量的、不依赖墙钟的 `legacyProvenance` 投影：`{ nodes: { [missionId]: PlanLegacyProvenanceEntry }, reviews: { plan: PlanLegacyReviewLabel[], mission: PlanLegacyReviewLabel[] } }`。
+
+这是**纯读取**：`Tower.open`/`load`、`mission.planDag`、`mission.schedulerStatus`、升级与重启绝不写状态，也绝不重写已持久化的 rc.4 mission、review、plan 或 scheduler 字段/历史。不会编造 attempt、owner、计划修订、快照、时间戳、confirmed stop 或授权。`legacyProvenance.nodes` 只列出当前来源确实为 legacy/不清晰（或带有持久解析证明）的节点；在 `plan.attemptLog` 中拥有持久 attempt 的节点是权威记录，不会被标为 legacy。由权威 `revisionLog` 的 `plan`/`add` 操作引入的节点同样不是 legacy（即使尚无首个 attempt）；仅被后续编辑触及的旧节点仍是 legacy，其执行历史不变。
+
+| `classification` | 条件 | 含义与下一步 |
+|---|---|---|
+| `legacy-active-unowned` | 原始状态 `active`、该节点无持久 attempt、无已记录解析。 | `unresolved:true`、`resolved:false`、`historicalOnly:false`、`operatorAction:{ method:"agent.resolveLegacy", args:{ missionId } }`、`nextAction:"blocked: legacy active-unowned; explicit agent.resolveLegacy required"`。拒绝隐式收编（spawn/wake/takeover）、重试与内容编辑；只有显式操作者动词可以解析。 |
+| `legacy-unstarted` | 旧 rc.4 planned/paused/blocked 节点，暂无持久 attempt。 | `unresolved:false`、`resolved:false`、`historicalOnly:false`；既有可编辑性/调度/手动策略之后可按正常规则创建全新权威 attempt；不编造 owner 或时间戳。 |
+| `legacy-completed` | 无持久 attempt 的旧 completed 节点。 | `historicalOnly:true`；完成记录与旧审查/证据仅作为历史事实可读，绝不授权新 attempt 或新工作；既有审查/验收/合并门禁与新接受修订检查继续生效。 |
+| `legacy-terminal` | 旧 merged/abandoned 节点。 | `historicalOnly:true`；不可变历史记录，不得接纳新 attempt 或工作。 |
+| `legacy-resolved` | 节点存在持久 `plan.legacyResolutions[]` 证明。 | `resolved:true`、`unresolved:false`、无 `operatorAction`、`resolution` 投影该证明（`outcome:"stopped"` 使节点保持 `paused` 供后续规划且 `historicalOnly:false`，`nextAction:"paused for future planning; existing resume/edit policy only"`；`outcome:"abandoned"` 为终态历史且 `historicalOnly:true`，`nextAction:"terminal history; no attempt/owner/stop invented"`）。若节点之后已有权威 attempt，该条目仅作为遗留证明历史保留（`nextAction:"authoritative attempt exists; legacy attestation retained as history"`）。 |
+
+每个节点条目刻意紧凑（map 键即 mission id；当前状态仍可从既有 `planDag` graph 节点与已解析条目的 `resolution.missionStatus` 获得，`schedulerStatus` 保留其既有调度列表）：包含 `provenance:"legacy"`、`label:"legacy / unknown-provenance"`、`classification`、`unresolved`、`resolved`、`historicalOnly`、可选 `resolution`（仅已解析时）、可选 `operatorAction`（仅未解决 legacy active-unowned）与简短有界 `nextAction`（`legacy-unstarted`：`ordinary policy may create a fresh authoritative attempt`；`legacy-completed`：`historical only; never authorises new attempts or work`；`legacy-terminal`：`immutable terminal history`）。owner/attempt/confirmed-stop 字段刻意缺省而非编造；不输出冗余别名字段，使增量投影保持在既有 `tower_script` 有界输出预算内。
+
+`legacyProvenance.reviews` 只标注缺少权威 evidence 账本绑定的旧审查行。计划审查行按 reviewId/revision/round 与 `plan.evidenceLog` 的 `plan-review` 记录匹配；mission 审查行按精确的 `(reviewId, missionId, attemptId, planRevision, inputDigest)` 元组与 `review-verdict` 记录匹配。未匹配的旧行以 `provenance:"legacy"`、`historicalOnly:true`、`authorisesNewAttempt:false`、`authorisesNewWork:false` 列出；新的已绑定审查行不会列出。旧的 completed/merged/abandoned 节点审查仍带 `missionId` 列在 `reviews.mission` 中。旧审查/证据仅作为其真实记录过的历史事实可读，不能冒充其从未记录的修订/attempt/digest 证据，也绝不授权新 attempt 或新工作。
+
+普通读取、reopen/升级与调度 tick 绝不自动暂停、冻结、放弃、重试或删除遗留状态，也绝不自动创建 attempt、解析记录、confirmed stop 或证据。legacy active-unowned 节点继续像以前一样阻塞；调度器不会为其提议启动/重试动作。
+
+### 拒绝未解决 legacy active-unowned 节点的内容编辑
+
+`mission.hotEdit` 针对未解决 legacy active-unowned 计划节点的内容操作（`rewire`、`retitle`、`retask`、`defer`、`remove`）在任何变更/修订/活动写入前被拒绝：`plan-edit-refused`、`details.reason:"in-progress-immutable"`、`details.legacyActiveUnowned:true`、`details.missionId`，消息点名 `agent.resolveLegacy`。保留既有进行中原因：未解决的原始 active 节点不可编辑；`annotate`、`pause`、`resume` 维持既有调度/元数据规则。`agent.spawn`、`agent.takeover` 与 wake 继续以 `invalid-transition`/`details.reason:"legacy-active-unowned"` 拒绝；隐式收编绝不编造所有权。
+
+### 操作者动词 `agent.resolveLegacy`
+
+`agent.resolveLegacy` 是既有 `agent` 命名空间中的同步 `tower_script` `admin` 方法，在唯一 ACL 矩阵中**仅限 tower**（worker、reviewer、survey、survey-sandbox 在任何处理器运行前即得 `not-authorized`）。不新增注册的模型工具、配置键、功能开关、人工审批门、schema 版本或迁移。
+
+严格输入：`{ missionId: string, outcome: "stopped" | "abandoned", reason: 非空有界字符串（最多 400 字符）, callRef?: 有界字符串（最多 200 字符） }`；额外/未知键与类型错误由严格 schema 拒绝。校验先于任何变更：缺失/未知 mission（`mission-not-found`）、非 plan mission 或缺少 plan（`invalid-transition`/`plan-node-not-plan`）、并非未解决 legacy active-unowned 记录的 mission（`invalid-transition`/`legacy-resolution-not-applicable`：paused/planned/completed/terminal 节点，或已有持久 attempt 来源的原始 active 节点）、无效 outcome、空白或超长 reason（`invalid-argument`/`operator-reason-required`/`operator-reason-too-long`）、非操作者 actor（`not-authorized`）以及无效 callRef/时间全部无状态、revision、计划或活动变更地拒绝。`callRef` 缺省时记录有界的操作者会话引用。
+
+**单一持久证明，不编造事实。** 被接受的调用在单个状态锁事务中向 schema v5 上增量的可选 `state.plan.legacyResolutions[]`（遗留状态中不存在；无需迁移或升 schema）追加恰好一条记录：`{ action:"resolve-legacy", receiptId:"legacy-resolution-<missionId>", missionId, outcome, actor, role, at, ref, reason, previousMissionStatus:"active", missionStatus:"paused" | "abandoned" }`。`actor`/`role`/`at`/`ref`/去空白后的 `reason` 来自获授权操作者与注入时钟；账本在加载/写入时失败关闭校验（闭合字段集、每 mission 一条、tower 角色、有界值、outcome/状态一致）且永不裁剪。解析绝不向 `state.attempts` 或 `plan.attemptLog` 创建条目，绝不设置 `confirmedStop`、绝不允许写 `confirmed-stopped`，绝不铸造 owner、计划修订、快照、证据或授权，也绝不调用 Host 或请求启动。因此它永远不会被计作任何真实 attempt 的 confirmed stop，也不会出现在由 attempt 推导的 `recovery`/`stopGates` 中。同一事务追加一条有界的 `plan.ownership` 活动行（因所有角色可读活动，故不含 actor/reason/callRef）；完整操作者证明保存在持久账本与操作者读取投影中。
+
+**结果 `stopped`。** 套用既有 `active -> paused` 生命周期（`pauseCause:"user"`，沿用既有 pauseCause 词表与 shape 转换守卫；进行中的 task 归还为 open），并将 `mission.updatedAt` 设为决定时间。节点处于 paused 供后续规划；解析本身不授予重试、不启动任何工作。调度 tick 将其视为普通 paused 节点，不会仅因解析而发生计划推进。`stopped` 之后适用 paused 节点的既有 hot-edit 规则：对 paused 节点合法的操作（例如 retitle/retask/rewire/defer/annotate/resume）变为合法，而对 paused/无效节点仍被拒绝的操作继续拒绝。之后结束暂停只能通过既有显式 hotEdit/resume 与调度/手动策略，由其正常门禁铸造全新权威 attempt；旧证明保持不可变。
+
+**结果 `abandoned`。** 对节点套用既有 abandon 生命周期：状态变为终态 `abandoned`，必填的非空原因追加为 abandon 备注，进行中的 task 归还为 open，既有的 `tower.mission.abandoned` 事件只在持久写入后发出。既有 abandon 守卫、审查/合并门禁与终态不可变性不被绕过：`abandoned` 之后 `mission.hotEdit`（包括 annotate）以 `terminal-immutable` 拒绝，spawn/takeover 同样拒绝。记录同一份证明；不创建合成 attempt/owner/confirmed stop。
+
+**回执、幂等重复与冲突。** 成功调用返回有界 `PlanLegacyResolutionReceipt`：`receiptId`、`kind:"plan-legacy-resolution"`、`action:"resolve-legacy"`、`missionId`、`outcome`、`actor`、`role`、`at`、`ref`、`reason`、`previousMissionStatus`、`missionStatus`、`resolved:true`、`attemptCreated:false`、`confirmedStop:false`、`schedulerEligible:false`、`duplicate`、`changed` 与有界 `summary`。成功解析后以相同 mission 与 outcome 重复调用（任意合法 reason/callRef）返回既有持久首写证明：`duplicate:true`、`changed:false`、原始 actor/time/ref/reason，不追加第二条审计或活动行，不增加 revision，不产生状态 churn；不同的重复 reason/callRef 绝不重写首条记录。解析后以冲突的另一 outcome 调用稳定拒绝：`invalid-transition`、`details.reason:"legacy-resolution-conflict"`，零变更。无效重复（例如空白 reason）在幂等查找前先校验拒绝。证明与结果状态跨重启/reopen 保留，新打开的 Tower 实例投影完全一致。
+
+**角色投影与重启。** `legacyProvenance.nodes[id].resolution` 向操作者显示完整证明。非操作者读取保留显式 legacy/resolved 标签、outcome、时间与状态，但隐去操作者身份与叙事（无 `actor`/`role`/`ref`/`reason`，带 `redacted:true`）。`types/index.d.ts` 声明 `PlanLegacyOutcome`、`PlanLegacyClassification`、`PlanLegacyResolutionRecord`、`PlanLegacyResolutionView`、`PlanLegacyProvenanceEntry`、`PlanLegacyReviewLabel`、`PlanLegacyProvenanceView` 与 `PlanLegacyResolutionReceipt`；`PlanStateRecord.legacyResolutions` 承载可选账本。
+
+**表面预算决定（2026-12-30）。** #452 不新增注册的模型工具、配置键、功能开关、section 或组件，`scripts/surface-baseline.json` 测量值不变；仅增加既有 `agent.*` 命名空间中的一个仅限塔的 `tower_script` facade admin 方法 `agent.resolveLegacy`、增量可选 `plan.legacyResolutions[]` 账本、既有 `mission.planDag`/`mission.schedulerStatus` 上的增量 `legacyProvenance` 读取投影、类型声明、重新生成的 facade/events 参考与 EN+ZH 操作者文档。
 
 ## 限制、迁移与已知边界
 

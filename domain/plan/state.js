@@ -31,6 +31,7 @@ import {
   planEvidencePage,
 } from './evidence.js'
 import { derivePlanRecovery } from './recovery.js'
+import { derivePlanLegacyProvenance, planLegacyResolutionsError } from './legacy.js'
 
 export const PLAN_SCHEMA_VERSION = 1
 export const PLAN_MAX_NODES = 200
@@ -395,6 +396,9 @@ export function planStateError(state, where = '') {
     if (attemptError) return attemptError
     const evidenceError = planEvidenceLogError(plan, where)
     if (evidenceError) return evidenceError
+    // #452: optional additive explicit operator legacy-resolution attestations.
+    const legacyResolutionError = planLegacyResolutionsError(plan, where)
+    if (legacyResolutionError) return legacyResolutionError
   }
   const scheduler = state?.scheduler
   if (scheduler !== undefined) {
@@ -670,5 +674,9 @@ export function planReadView(state, options = {}) {
     // ownership/fence/confirmation/terminal/choice records plus the last fresh
     // observation overlay. Never mutates state or depends on Date.now.
     recovery: derivePlanRecovery(state, { operator, actor }),
+    // #452: read-time legacy/unknown-provenance labels plus durable explicit
+    // legacy-resolution attestations. Pure: persisted rc.4 records are never
+    // rewritten and no owner/attempt/timestamp/confirmed stop is fabricated.
+    legacyProvenance: derivePlanLegacyProvenance(state, { operator, actor }),
   }
 }

@@ -34,6 +34,7 @@ import {
   normalizePlanText,
   PLAN_REVISION_NOTE_MAX,
 } from './revisions.js'
+import { legacyActiveUnownedEditRefusal } from './legacy.js'
 
 export const HOT_EDIT_OPS = Object.freeze([
   'add', 'remove', 'rewire', 'retitle', 'retask', 'pause', 'resume', 'defer', 'annotate',
@@ -294,6 +295,11 @@ export function applyHotEdit(state, input, options = {}) {
     }
     const mission = byId(missionId)
     if (!mission) refuse(index, kind, 'unknown-mission', `hotEdit ${kind}: unknown mission "${missionId}"`, { missionId })
+    // #452: unresolved legacy active-unowned content edits are refused before
+    // any mutation with explicit legacy guidance (ordinary paused/active rules
+    // remain unchanged otherwise).
+    const legacyRefusal = legacyActiveUnownedEditRefusal(state, mission, kind, index)
+    if (legacyRefusal) throw legacyRefusal
     switch (kind) {
       case 'remove': {
         const cls = editClassOf(mission)

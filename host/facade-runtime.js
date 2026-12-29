@@ -25,6 +25,7 @@ import { assertFacadePlanLifecyclePatch } from '../app/plan-ownership.js'
 import { confirmPlanAttemptStopViaHost } from './plan-confirm-stop.js'
 import { applyManualOwnershipChoice } from '../app/plan-choices.js'
 import { cancelUnlaunchedPlanAttempt } from '../app/plan-unlaunched.js'
+import { resolvePlanLegacyNode } from '../app/plan-legacy.js'
 import { openPullRequest } from '../app/forge-open.js'
 import { prStatus, refreshPullRequest } from '../app/forge-sync.js'
 import { landPullRequest } from '../app/forge-merge.js'
@@ -334,6 +335,11 @@ async function runFacadeExecutor(ctx, call) {
   // scheduler claim. Never calls the Host and never mints a replacement.
   if (method === 'agent.cancelUnlaunchedAttempt') {
     return cancelUnlaunchedPlanAttempt(tower, { attemptId: input.attemptId, reason: input.reason, ...(input.callRef !== undefined ? { callRef: input.callRef } : {}), actor })
+  }
+  // #452: explicit tower-only resolution of an unresolved legacy active-unowned
+  // plan node. Never calls the Host and never mints an attempt, owner or stop.
+  if (method === 'agent.resolveLegacy') {
+    return resolvePlanLegacyNode(tower, { missionId: input.missionId, outcome: input.outcome, reason: input.reason, ...(input.callRef !== undefined ? { callRef: input.callRef } : {}), actor })
   }
   // M327 (#266, ADR 0020): Tower-owned forge PR landing is reachable only
   // through these tower_script resource methods (or mission.merge in PR mode).
