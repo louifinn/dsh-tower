@@ -454,7 +454,7 @@ export async function activateAndRecordSpawn(input) {
   let attempt = null
   /** @type {Record<string, any> | null} */
   let planOwnership = null
-  let activationIntent = null
+  let activationIntent = null, preservedUncertainChild = false
   try {
     // #237 R2 P1: the reservation and the activation are writes, so they start
     // by re-checking that the pre-flight is still live. A deadline that expires
@@ -577,6 +577,7 @@ export async function activateAndRecordSpawn(input) {
         reservation: `kept: the child ${agentId} was started before the refusal, and its roster row records the failure`,
         worktree: worktree?.path ? `kept: the worker was given ${worktree.path}` : 'none',
         sandbox: sandboxPath ? `kept: the worker was given the survey sandbox${typeof sandbox === 'string' ? ` at ${sandbox}` : ''}` : 'none',
+        ...(review?.path ? { reviewCheckout: `kept: the reviewer was given ${review.path}` } : {}),
       })
       await tower
         .recordSpawnOutcome({
@@ -616,12 +617,14 @@ export async function activateAndRecordSpawn(input) {
     // reservation, keep artifacts and park the marked attempt as unknown.
     const uncertainChild = activationIntent?.activationRequestedAt != null && !agentId
     if (refusal) {
+      if (uncertainChild) preservedUncertainChild = true
       const rollback = await rollbackSpawnWrites(tower, {
         missionId: mission.id,
         name,
         reservationId: reserved?.reservationId,
         attemptId: attempt?.attemptId,
         preserveArtifacts: uncertainChild,
+        reviewCheckout: review?.path ?? review?.checkout ?? null,
         placement: placement ?? { created, worktree, sandbox, provisioning, worktreeCreated: false, worktreeCreatedAt: null },
       })
       refundRollbackFacts(refusal, rollback)
@@ -665,7 +668,7 @@ export async function activateAndRecordSpawn(input) {
     await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
     throw error
   } finally {
-    if (!completed && typeof onAbort === 'function') {
+    if (!completed && !preservedUncertainChild && typeof onAbort === 'function') {
       await Promise.resolve(onAbort({ agentId, entry, attempt })).catch(() => {})
     }
   }

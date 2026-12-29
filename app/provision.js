@@ -579,6 +579,7 @@ export function refundRollbackFacts(refusal, rollback) {
  *   attemptId?: string,
  *   placement?: { created?: boolean, worktree?: any, sandbox?: any, provisioning?: string, worktreeCreated?: boolean, worktreeCreatedAt?: number | null } | null,
  *   preserveArtifacts?: boolean,
+ *   reviewCheckout?: string | null,
  * }} input
  * @returns {Promise<Record<string, string>>}
  */
@@ -658,6 +659,12 @@ export async function rollbackSpawnWrites(tower, input) {
         : cleanup === null
           ? 'none'
           : `kept at ${cleanupPath}: ${String(cleanup?.error ?? 'the sandbox cleanup did not complete').slice(0, 160)}`
+  }
+  // #451 F370-8 R495: a reviewer's detached checkout is its own artifact, not
+  // the borrowed mission worktree. Once activation was requested it may contain
+  // a live reviewer, so report its path beside the other preserved artifacts.
+  if (input.preserveArtifacts === true && typeof input.reviewCheckout === 'string' && input.reviewCheckout.length > 0) {
+    facts.reviewCheckout = `kept at ${input.reviewCheckout}: Host activation was requested and the child may exist`
   }
   return facts
 }

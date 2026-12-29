@@ -339,6 +339,16 @@ export async function cleanupUnrecordedRecreated(tower, { missionId, worktree })
     const mission = state.missions.find((entry) => entry.id === missionId)
     const recorded = mission?.worktree
     if (recorded && recorded.path === worktree.path && recorded.createdAt === worktree.createdAt) return
+    // #451 F370-10 R495: an open attempt whose Host activation was requested may
+    // already have a child in this unrecorded checkout. It is not safe cleanup.
+    const possiblyLive = (state.attempts ?? []).some(
+      (attempt) =>
+        attempt?.missionId === missionId &&
+        attempt.state === 'started' &&
+        attempt.activationRequestedAt !== undefined &&
+        attempt.activationRequestedAt !== null,
+    )
+    if (possiblyLive) return
     await tower.deps.store.withGitLock(tower.paths, async () => {
       await removeUnrecordedWorktree(tower, worktree)
     }, tower.gitMutexOptions({ phase: 'provision' }))

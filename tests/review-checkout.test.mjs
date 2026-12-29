@@ -17,6 +17,8 @@ import { removeTemp } from './helpers/cleanup.mjs'
 
 import { Tower } from '../host/tower.js'
 import { reapStalledReservations, STALLED_RESERVATION_GRACE_MS } from '../app/roster.js'
+import { beginAttempt } from '../app/attempts.js'
+import { recordActivationRequest } from '../app/activation-request.js'
 import { precheckWorkerOwnership } from '../app/spawn-prechecks.js'
 import { runAdoptView } from '../tools/views/adopt.js'
 import { RESOLVED_REPO_ROOT } from '../host/tool-repo.js'
@@ -235,6 +237,59 @@ test('P2-1: reaping a stalled reviewer reservation removes its detached checkout
       false,
       'the stalled reservation is still reaped',
     )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#451 F370-9 R495: a reviewer reservation with Host activation intent keeps its checkout and reports it', async () => {
+  const { root, tower, branch } = await completedMission('dsh-tower-review-checkout-reap-marked-')
+  const repo = path.join(root, 'repo')
+  try {
+    const review = await tower.provisionReviewCheckout({ missionId: 'M1', name: 'reviewer-a' })
+    await tower.reserveRoster({
+      missionId: 'M1',
+      name: 'reviewer-a',
+      role: 'reviewer',
+      parentSessionId: 'parent-review',
+      cwd: review.path,
+      branch,
+      reviewCommit: review.commit,
+      reviewCheckout: review.path,
+    })
+    const attempt = await beginAttempt(tower, {
+      missionId: 'M1',
+      rosterName: 'reviewer-a',
+      lastEvent: 'activation requested',
+    })
+    const intent = await recordActivationRequest(tower, {
+      attemptId: attempt.attemptId,
+      missionId: 'M1',
+      rosterName: 'reviewer-a',
+    })
+    assert.equal(intent.recorded, true)
+    await ageReservation(tower, 'reviewer-a')
+
+    const adopted = await adopt(tower, repo)
+    assert.deepEqual(adopted.reaped, ['reviewer-a'], 'the stale reservation name is released')
+    assert.deepEqual(adopted.preservedCheckouts, [review.path], 'the possibly-live checkout is reported, not removed')
+    assert.equal(fs.existsSync(review.path), true, 'the reviewer checkout survives reaping')
+    const registered = git(repo, ['worktree', 'list', '--porcelain'])
+      .split('\n')
+      .filter((line) => line.startsWith('worktree '))
+      .map((line) => path.resolve(line.slice('worktree '.length).trim()))
+    assert.ok(
+      registered.includes(path.resolve(review.path)),
+      `the reviewer checkout remains a registered worktree (wanted ${path.resolve(review.path)}; saw ${registered.join(', ')})`,
+    )
+    const state = await tower.load()
+    assert.equal(state.roster.some((entry) => entry.name === 'reviewer-a'), false, 'the stale row is removed')
+    const open = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(open.state, 'started', 'the marked attempt stays open')
+    assert.equal(open.activationRequestedAt, intent.activationRequestedAt)
+    assert.equal(state.messages?.some((message) => message.kind === 'agent-died'), false, 'no death is fabricated')
+    const activity = fs.readFileSync(tower.paths.activity, 'utf8')
+    assert.match(activity, /review checkouts kept \(activation request outcome unknown\): .*M1-review-reviewer-a/)
   } finally {
     removeTemp(root)
   }

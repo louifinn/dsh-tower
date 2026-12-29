@@ -1245,6 +1245,11 @@ test('#451 F370-8 R494: an activation refusal after Host intent keeps the review
       `git still registers the preserved review checkout (saw ${registered.join(', ')})`,
     )
     assert.match(String(error.details.rollback.worktree), /^kept at .*Host activation was requested and the child may exist$/)
+    assert.equal(
+      error.details.rollback.reviewCheckout,
+      `kept at ${path.join(reviewRoot, 'M1-review-reviewer-m1')}: Host activation was requested and the child may exist`,
+      'the rollback names the detached review checkout as preserved',
+    )
     assert.doesNotMatch(String(error.message), /tower_inspect \(view: roster\)/)
   } finally {
     removeTemp(root)
