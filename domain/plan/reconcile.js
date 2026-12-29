@@ -17,6 +17,12 @@ import {
   SCHEDULER_ATTENTION_HISTORY_LIMIT,
   SCHEDULER_HOLDS_LIMIT,
 } from './state.js'
+import {
+  linkPlanAttemptRuntimeInState,
+  planAttemptForAction,
+  settlePlanAttemptInState,
+} from './attempts.js'
+import { evaluateReviewEvidence } from './evidence.js'
 
 /** A pending spawn intent older than this without any attempt or roster row is a crash between intent and record. */
 export const SCHEDULER_PENDING_GRACE_MS = 60000
@@ -237,6 +243,30 @@ export function reconcileSchedulerDraft(draft, options) {
     entry.endedAt = now
     if (cause) entry.cause = cause
     if (detail) entry.detail = boundPlanText(detail, 300)
+    // #445: settle the durable plan attempt (when this launch minted one) with
+    // the same terminal outcome and retained frozen revision/digest. Already
+    // terminal records are immutable no-ops; pending intents with no durable
+    // attempt never fabricate one.
+    const mission = missions.find((candidate) => candidate && candidate.id === entry.missionId)
+    let outcome = 'failed'
+    if (state === 'settled') {
+      if (isWorkerRole(entry.role) && mission && ['completed', 'merged', 'abandoned'].includes(String(mission.status))) outcome = 'completed'
+      else if (isReviewerRole(entry.role)) outcome = 'completed'
+      else outcome = 'failed'
+    } else if (state === 'cancelled') {
+      outcome = cause === 'interrupted' ? 'interrupted' : 'cancelled'
+    } else if (cause === 'interrupted') {
+      outcome = 'interrupted'
+    }
+    settlePlanAttemptInState(draft, {
+      actionId: entry.attemptId,
+      missionId: entry.missionId,
+      ...(entry.role ? { role: entry.role } : {}),
+      outcome,
+      at: now,
+      ...(detail ? { detail } : {}),
+      ...(cause ? { code: String(cause).slice(0, 120) } : {}),
+    })
     changed = true
   }
   const attemptFor = (actionId, missionId) =>
@@ -275,8 +305,11 @@ export function reconcileSchedulerDraft(draft, options) {
     return found
   }
   const reviewerVerdictRecorded = (mission) => {
-    const rows = Array.isArray(draft.reviews) ? draft.reviews : []
-    return latestReview(reviewsForBranch(rows, mission?.worktree?.branch ?? null) ?? []) !== null
+    // #445: only a verdict applicable to the node's current worker attempt
+    // closes a reviewer run; an older attempt's historical verdict does not.
+    const evidence = evaluateReviewEvidence(draft, mission, mission?.worktree?.branch ?? null)
+    if (evidence.mode === 'legacy') return evidence.review !== null
+    return evidence.applicable && evidence.review !== null
   }
   /** @param {any} mission @param {string} kind @param {string} reason */
   const reviewerHold = (mission, kind, reason) => {
@@ -318,17 +351,35 @@ export function reconcileSchedulerDraft(draft, options) {
         continue
       }
       if (rowLive && !stateEnded) {
+        // #445: link the verified operational row/turn/agent refs to the
+        // durable attempt without altering its frozen input or creating a new id.
+        const priorAttempt = planAttemptForAction(draft.plan, { actionId: pending.actionId, missionId: pending.missionId, role })
+        const beforeRefs = JSON.stringify(priorAttempt?.runtimeRefs ?? null)
+        const linked = linkPlanAttemptRuntimeInState(draft, {
+          actionId: pending.actionId,
+          missionId: pending.missionId,
+          role,
+          rosterName: rowForAction.name,
+          ...(typeof rowForAction.agentId === 'string' && rowForAction.agentId.length > 0 ? { agentId: rowForAction.agentId } : {}),
+          ...(stateAttempt ? { operationalAttemptId: stateAttempt.attemptId } : {}),
+          dispatchOutcome: 'accepted',
+        })
+        if (linked && ((tracked && JSON.stringify(linked.runtimeRefs) !== beforeRefs) || tracked?.planAttemptId !== linked.attemptId)) {
+          if (tracked) tracked.planAttemptId = linked.attemptId
+          changed = true
+        }
         // The spawn was recorded: promote the pending intent to a tracked run
         // and retire the intent (it never blocks completion/review progress).
         const existingRun = scheduler.running.find((run) => run.actionId === pending.actionId || run.attemptId === pending.actionId)
         const nextPhase = rowForAction.state === 'reserved' ? 'pending' : 'running'
         if (existingRun) {
-          if (existingRun.rosterName !== rowForAction.name || existingRun.agentId !== (rowForAction.agentId ?? null) || existingRun.phase !== nextPhase || (stateAttempt && existingRun.stateAttemptId !== stateAttempt.attemptId)) {
+          if (existingRun.rosterName !== rowForAction.name || existingRun.agentId !== (rowForAction.agentId ?? null) || existingRun.phase !== nextPhase || (stateAttempt && existingRun.stateAttemptId !== stateAttempt.attemptId) || (linked && existingRun.planAttemptId !== linked.attemptId)) {
             existingRun.rosterName = rowForAction.name
             existingRun.agentId = rowForAction.agentId ?? null
             existingRun.phase = nextPhase
             existingRun.actionId = pending.actionId
             if (stateAttempt) existingRun.stateAttemptId = stateAttempt.attemptId
+            if (linked) existingRun.planAttemptId = linked.attemptId
             changed = true
           }
         } else {
@@ -337,6 +388,7 @@ export function reconcileSchedulerDraft(draft, options) {
             role,
             actionId: pending.actionId,
             attemptId: pending.actionId,
+            ...(linked ? { planAttemptId: linked.attemptId } : {}),
             ...(stateAttempt ? { stateAttemptId: stateAttempt.attemptId } : {}),
             rosterName: rowForAction.name,
             agentId: rowForAction.agentId ?? null,
@@ -350,6 +402,7 @@ export function reconcileSchedulerDraft(draft, options) {
           tracked.state = 'started'
           tracked.startedAt = now
           if (stateAttempt) tracked.stateAttemptId = stateAttempt.attemptId
+          if (linked) tracked.planAttemptId = linked.attemptId
           changed = true
         }
         continue

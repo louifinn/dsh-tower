@@ -30,7 +30,7 @@ import { blocker } from '../domain/shapes/blockers.js'
 import { validateState } from '../domain/state.js'
 import { closeTurnInState } from './turns.js'
 import { duplicateAttemptTokenError, findAttemptByRequestId, normalizeRequestId, rememberAttemptToken, updateAttemptToken } from './attempt-tokens.js'
-
+import { linkOperationalAttemptToPlan, linkPlanAttemptChild, settleOperationalPlanAttempt } from './plan-attempt-links.js'
 /** Keep the ledger bounded without ever discarding an attempt still in flight. */
 export const ATTEMPT_HISTORY_LIMIT = 500
 /**
@@ -42,15 +42,12 @@ export const ATTEMPT_HISTORY_LIMIT = 500
 export const ATTEMPT_ORPHAN_GRACE_MS = 60_000
 /** `kind` carried by the one tower message an abnormal ending writes. */
 export const ATTEMPT_KIND = 'agent-died'
-
 const FIELD_MAX = 200
 const OUTCOME_MAX = 1000
-
 /** @param {string} message @returns {never} */
 function fail(message) {
   throw new TowerToolError('invalid-argument', message)
 }
-
 /** @param {unknown} value @returns {string | null} */
 function text(value, max = OUTCOME_MAX) {
   if (value === null || value === undefined) return null
@@ -247,6 +244,9 @@ export function beginAttemptInState(state, input, now = Date.now()) {
   if (typeof input.priorResumable === 'boolean') record.priorResumable = input.priorResumable
   if (input.startTip !== undefined && input.startTip !== null) record.startTip = text(input.startTip, FIELD_MAX)
   if (input.lastTip !== undefined && input.lastTip !== null) record.lastTip = text(input.lastTip, FIELD_MAX)
+  // #445: link a scheduler launch's operational attempt to its durable plan attempt.
+  const linkedPlanAttempt = requestId !== null ? linkOperationalAttemptToPlan(state, record) : null
+  if (linkedPlanAttempt) record.planAttemptId = linkedPlanAttempt.attemptId
   attempts.push(record)
   if (requestId !== null) rememberAttemptToken(state, record)
   pruneAttempts(attempts, state)
@@ -302,6 +302,7 @@ export function attachAttemptChild(state, input) {
   })
   if (!attempt || !isOpenAttempt(attempt)) return null
   attempt.agentId = input.agentId
+  linkPlanAttemptChild(state, attempt, input)
   if (input.checkpointId !== undefined) attempt.checkpointId = text(input.checkpointId, FIELD_MAX)
   if (typeof input.startTip === 'string' && input.startTip.length > 0) {
     attempt.startTip = text(input.startTip, FIELD_MAX)
@@ -403,6 +404,7 @@ export function endAttemptInState(state, attempt, input, now = Date.now()) {
     closeTurnInState(state, { agentId: attempt.agentId, missionId: attempt.missionId, outcome, at: now })
   }
   updateAttemptToken(state, attempt)
+  settleOperationalPlanAttempt(state, attempt, input, now)
   return { attempt, message, roster: row }
 }
 

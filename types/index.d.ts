@@ -172,6 +172,12 @@ export interface MergeGateOptions {
   parentStatus?: Record<string, string | null> | null
   inactiveStates?: Iterable<string>
   rebaseWaived?: boolean
+  /** #445: plan-attempt-bound evidence problem text; when present, replaces generic review/tests/acceptance detail. */
+  reviewEvidenceProblem?: string | null
+  acceptanceBindingProblem?: string | null
+  evidenceBindingProblem?: string | null
+  /** #445: predicate requiring passing discovery receipts to bind the current worker attempt tuple. */
+  evidenceAccepts?: ((entry: TestRun | Record<string, unknown>) => boolean) | null
 }
 
 /** #268: the derived execution projection of a mission (never a mission status). */
@@ -323,6 +329,12 @@ export interface TestRun {
   recordedAt?: number
   treeTip?: string | null
   treeTipAfter?: string | null
+  /** #445: frozen plan revision of the attempt that actually ran/examined this receipt. */
+  planRevision?: number
+  /** #445: SHA-256 digest of that attempt's frozen input snapshot. */
+  inputDigest?: string
+  /** #445: durable worker attempt this evidence receipt is bound to. */
+  attemptId?: string
   [key: string]: unknown
 }
 
@@ -376,6 +388,12 @@ export interface MissionAcceptance {
   tip: string
   artifacts: string[]
   note?: string
+  /** #445: exact plan revision the accepted tip's worker attempt was admitted from (absent on legacy/manual records). */
+  planRevision?: number
+  /** #445: SHA-256 digest of that worker attempt's frozen plan-bearing input. */
+  inputDigest?: string
+  /** #445: durable scheduler worker attempt whose delivered tip was accepted. */
+  attemptId?: string
 }
 
 /**
@@ -802,6 +820,16 @@ export interface Review {
   reviewer?: string
   reviewerRole?: string
   breakGlassReason?: string
+  /** #445: frozen plan revision of the worker attempt this verdict examined. */
+  planRevision?: number
+  /** #445: SHA-256 digest of the examined worker attempt's frozen input snapshot. */
+  inputDigest?: string
+  /** #445: durable worker attempt this verdict is bound to (the output examined). */
+  attemptId?: string
+  /** #445: durable scheduler reviewer attempt that produced this verdict, when bound. */
+  reviewerAttemptId?: string
+  /** #445: that reviewer attempt's own frozen input snapshot digest. */
+  reviewerInputDigest?: string
 }
 
 /**
@@ -1239,6 +1267,8 @@ export interface AttemptRecord {
    * recreate rule treats `lastTip ?? startTip` as the recorded attempt tip.
    */
   lastTip?: string | null
+  /** #445: durable plan attempt id linked to this operational attempt, when it serves a scheduler launch. */
+  planAttemptId?: string | null
 }
 
 /** #264 Phase 1: which environment branch an attempt took. */
@@ -1299,6 +1329,8 @@ export interface TurnRecord {
   outcome?: TurnOutcome | null
   tip?: string | null
   promptedBy?: string | null
+  /** #445: durable plan attempt this turn belongs to, when linked by a scheduler launch. */
+  planAttemptId?: string
 }
 
 /**
@@ -1376,6 +1408,8 @@ export interface RosterEntry {
   stale?: boolean
   /** #287: present on roster/status view rows, never persisted on the state row. */
   liveness?: LivenessSummary
+  /** #445: durable plan attempt id linked to this scheduler-launched roster row. */
+  planAttemptId?: string
   /**
    * #309: progress facts recorded per activation from the mission worktree —
    * never from a session transcript. `lastEventAt` starts at `spawnedAt` and
@@ -1832,7 +1866,266 @@ export type PlanRevisionReplay =
     }
   | { available: false; revision: number; reason: 'not-retained' }
 
-/** Additive optional `state.plan` slice (schema v5): revision, graph, review records and the #444 authoritative revision ledger. */
+/** #445: execution role of a durable scheduler-owned plan attempt. Survey nodes run as `worker` with `missionKind: "survey"`. */
+export type PlanAttemptRole = 'worker' | 'reviewer'
+
+/** #445: lifecycle authority state of an attempt; evidence/history is separately immutable. */
+export type PlanAttemptState = 'active' | 'terminal'
+
+/** #445: terminal outcome vocabulary. Active attempts carry the explicit `unknown`. */
+export type PlanAttemptOutcome = 'unknown' | 'completed' | 'failed' | 'interrupted' | 'cancelled'
+
+/** #445: recorded dispatch/runtime request outcome; missing facts stay explicit `unknown`. */
+export type PlanAttemptDispatchOutcome = 'unknown' | 'accepted' | 'failed'
+
+/** #445: runtime references linked to a scheduler attempt (missing identifiers are explicit `"unknown"` strings). */
+export interface PlanAttemptRuntimeRefs {
+  operationalAttemptId: string
+  rosterName: string
+  agentId: string
+  sessionId: string
+  turnId: string
+  requestToken: string
+}
+
+/** #445: one ordered ownership action; later ownership tickets extend the action vocabulary without rewriting history. */
+export interface PlanAttemptOwnershipAction {
+  action: 'acquire'
+  owner: 'scheduler'
+  actor: 'scheduler'
+  role: 'scheduler'
+  at: number
+  ref?: string
+}
+
+/** #445: subject worker-attempt tuple frozen into a reviewer attempt's input snapshot. */
+export interface PlanAttemptReviewSubject {
+  attemptId: string
+  planRevision: number | 'unknown'
+  inputDigest: string
+}
+
+/** #445: plan-bearing review policy/object frozen with the execution input. */
+export interface PlanAttemptReviewObject {
+  policy: ReviewPolicy
+  exemptionReason: string
+  /** Present (or explicitly `unknown`) on reviewer-role attempts only. */
+  subject?: PlanAttemptReviewSubject
+}
+
+/**
+ * #445: one frozen plan-bearing task instruction. Mutable task progress
+ * (`PlanRevisionTask.status`) is execution state, not plan-bearing input, so
+ * attempts, attempt coverage and plan-level input digests use text only
+ * (matching planDigest) while #444 revision snapshots retain planned statuses.
+ */
+export interface PlanAttemptInputTask {
+  text: string
+}
+
+/**
+ * #445: immutable canonical plan-bearing execution input frozen at attempt
+ * start. Extends #444's canonical plan node with `planRevision`, `role` and the
+ * `review` policy/object. Contains plan content/metadata only, never raw prompts,
+ * transcripts, tool output, credentials, reasoning or mutable task progress.
+ */
+export interface PlanAttemptInputSnapshot {
+  id: string
+  title: string
+  kind: MissionKind
+  scope: string[]
+  tasks: PlanAttemptInputTask[]
+  context: string
+  references: string[]
+  reviewPolicy: ReviewPolicy
+  reviewExemptionReason: string
+  artifacts?: string[]
+  deps: string[]
+  landing?: LandingMode
+  readCommit?: string
+  readDirty?: string[]
+  deferred: boolean
+  priority: number
+  planRevision: number
+  role: PlanAttemptRole
+  review: PlanAttemptReviewObject
+}
+
+/**
+ * #445: one immutable authoritative scheduler-owned attempt in
+ * `PlanStateRecord.attemptLog[]`. The attempt id is non-reused (monotonic
+ * `seq`/`attemptSeq` never decrements); the frozen revision/digest/snapshot are
+ * fixed before any Host side effect. Later ownership/fence tickets extend
+ * terminal fields, while the first terminal write wins.
+ */
+export interface PlanAttemptRecord {
+  attemptId: string
+  seq: number
+  actionId: string
+  missionId: string
+  role: PlanAttemptRole
+  missionKind: MissionKind
+  owner: 'scheduler'
+  source: 'scheduler'
+  ownershipHistory: PlanAttemptOwnershipAction[]
+  state: PlanAttemptState
+  planRevision: number
+  inputDigest: string
+  inputSnapshot: PlanAttemptInputSnapshot
+  requestedAt: number
+  startedAt: number
+  terminalOutcome: PlanAttemptOutcome
+  terminalAt: number | 'unknown'
+  terminalDetail?: string
+  terminalCode?: string
+  runtimeRefs: PlanAttemptRuntimeRefs
+  dispatchOutcome: PlanAttemptDispatchOutcome
+}
+
+/** #445: compact attempt metadata list entry (`mission.planDag.planAttempts.entries[]`), never the snapshot body. */
+export type PlanAttemptMetadata = Pick<PlanAttemptRecord, 'attemptId' | 'missionId' | 'role' | 'missionKind' | 'owner' | 'state' | 'planRevision' | 'inputDigest' | 'terminalOutcome' | 'terminalAt' | 'terminalDetail'>
+
+/** #445: bounded role-filtered authoritative attempt metadata page; paging never trims the ledger. */
+export interface PlanAttemptPage {
+  total: number
+  offset: number
+  limit: number
+  entries: PlanAttemptMetadata[]
+  truncated: boolean
+  nextOffset: number | null
+  attemptSeq: number
+  scope: 'operator' | 'own-attempts'
+}
+
+/** #445: result of `mission.planDag({ attemptId })` — own/operator frozen attempt replay, or unavailable without leaking another attempt. */
+export type PlanAttemptReplay =
+  | PlanAttemptRecord & { available: true }
+  | { available: false; attemptId: string; reason: 'not-retained-or-not-visible' }
+
+/** #445: authoritative plan evidence kinds retained immutably for the cycle. */
+export type PlanEvidenceKind = 'plan-review' | 'review-verdict' | 'acceptance' | 'evidence-run' | 'merge-authorization'
+
+interface PlanEvidenceBase {
+  id: string
+  seq: number
+  at: number
+  planRevision: number
+  inputDigest: string
+  dedupeKey?: string
+}
+
+/** #445: plan-level auto-review verdict bound to one revision and canonical plan snapshot digest. */
+export interface PlanReviewEvidenceRecord extends PlanEvidenceBase {
+  kind: 'plan-review'
+  verdict: 'pass' | 'needs-human' | 'reject'
+  decidedBy: 'reviewer' | 'human'
+  reviewId?: string
+  round?: number
+  authorizationRef?: string
+}
+
+/** #445: reviewer verdict bound to the exact `(planRevision, inputDigest, attemptId, reviewedCommit)` it examined. */
+export interface ReviewVerdictEvidenceRecord extends PlanEvidenceBase {
+  kind: 'review-verdict'
+  missionId: string
+  attemptId: string
+  reviewedCommit: string
+  reviewId: string
+  status: string
+  mergeVerdict: MergeVerdict
+  round?: number
+  reviewerAttemptId?: string
+}
+
+/** #445: artifact human acceptance bound to the worker attempt/revision/digest and accepted tip. */
+export interface AcceptanceEvidenceRecord extends PlanEvidenceBase {
+  kind: 'acceptance'
+  missionId: string
+  attemptId: string
+  reviewedCommit: string
+  decision: 'accepted'
+  decidedBy: 'human'
+}
+
+/** #445: evidence/test/check/red-proof run receipt metadata bound to the attempt that actually ran it. */
+export interface EvidenceRunEvidenceRecord extends PlanEvidenceBase {
+  kind: 'evidence-run'
+  missionId: string
+  attemptId: string
+  reviewedCommit: string
+  runId: string
+  runKind: string
+  ok: boolean
+  name?: string
+  producerAttemptId?: string
+}
+
+/** #445: merge authorization bound to the worker attempt tuple and reviewed/merged commit. */
+export interface MergeAuthorizationEvidenceRecord extends PlanEvidenceBase {
+  kind: 'merge-authorization'
+  missionId: string
+  attemptId: string
+  reviewedCommit: string
+  source: 'scheduler' | 'manual'
+  actionId?: string
+  reviewId?: string
+}
+
+/** #445: one immutable authoritative evidence record in `PlanStateRecord.evidenceLog[]`. */
+export type PlanEvidenceRecord =
+  | PlanReviewEvidenceRecord
+  | ReviewVerdictEvidenceRecord
+  | AcceptanceEvidenceRecord
+  | EvidenceRunEvidenceRecord
+  | MergeAuthorizationEvidenceRecord
+
+/** #445: bounded role-filtered evidence metadata page; non-operators see only records for their own attempt. */
+export interface PlanEvidencePage {
+  total: number
+  offset: number
+  limit: number
+  entries: PlanEvidenceRecord[]
+  truncated: boolean
+  nextOffset: number | null
+  omitted: boolean
+  evidenceSeq: number
+  scope: 'operator' | 'own-attempts'
+}
+
+/** #445: per-node bound gate state projected by `mission.planDag.gateBindings`. */
+export type PlanGateBinding =
+  | { mode: 'legacy' }
+  | {
+      mode: 'bound'
+      attemptId: string
+      planRevision: number
+      inputDigest: string
+      attemptCurrent: boolean
+      review: {
+        applicable: boolean
+        reviewId?: string
+        status?: string
+        mergeVerdict?: MergeVerdict
+        reviewedCommit?: string
+        problem?: string
+        historicalReviewId?: string
+        required?: boolean
+      }
+      acceptance:
+        | { mode: 'not-applicable' }
+        | { mode: 'legacy'; applicable: true }
+        | { mode: 'bound'; applicable: boolean; missing?: boolean; tip?: string; problem?: string }
+      evidence: {
+        applicable: boolean
+        mode: 'missing' | 'bound' | 'stale' | 'failing'
+        runId?: string | null
+        problem?: string
+        required?: boolean
+      }
+      mergeAuthorization: null | { evidenceId: string; reviewedCommit: string; source: 'scheduler' | 'manual'; at: number }
+    }
+
+/** Additive optional `state.plan` slice (schema v5): revision, graph, review records and the #444/#445 authoritative ledgers. */
 export interface PlanStateRecord {
   revision: number
   graph: { nodes: PlanGraphNode[]; edges: PlanGraphEdge[] }
@@ -1844,6 +2137,14 @@ export interface PlanStateRecord {
   updatedAt?: number
   /** #444: authoritative append-only cycle history; absent on legacy rc.4/rc.5 states. */
   revisionLog?: PlanRevisionRecord[]
+  /** #445: monotonic scheduler attempt sequence; equals retained attemptLog length and never decrements. */
+  attemptSeq?: number
+  /** #445: authoritative scheduler-owned attempt history; absent on legacy states. */
+  attemptLog?: PlanAttemptRecord[]
+  /** #445: monotonic evidence sequence; equals retained evidenceLog length and never decrements. */
+  evidenceSeq?: number
+  /** #445: authoritative immutable plan/node evidence bindings; absent on legacy states. */
+  evidenceLog?: PlanEvidenceRecord[]
 }
 
 /** One bounded scheduler attempt summary for a mission (#263). */
@@ -1860,6 +2161,8 @@ export interface SchedulerAttemptRecord {
   planRevision?: number
   stateAttemptId?: string
   claimedAt?: number
+  /** #445: durable plan attempt id linked to this scheduler attempt projection. */
+  planAttemptId?: string
 }
 
 /** One durable reviewer/merge scheduling hold; cleared only by explicit human/tower resume or edit. */
@@ -1898,6 +2201,8 @@ export interface SchedulerRunningRecord {
   phase?: 'pending' | 'running' | 'unverified'
   source?: 'manual' | 'scheduler'
   planRevision?: number
+  /** #445: durable plan attempt id linked to this scheduler running projection. */
+  planAttemptId?: string | null
 }
 
 /** Additive optional `state.scheduler` projection and execution ledger (schema v5). */

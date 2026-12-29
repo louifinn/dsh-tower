@@ -11,6 +11,8 @@ import { withPlanActionGate } from './plan-action-gate.js'
 import { validateState } from '../domain/state.js'
 import { applyHotEdit } from '../domain/plan/edit.js'
 import { appendPlanRevision, canonicalPlanSnapshot } from '../domain/plan/revisions.js'
+import { ensurePlanAttemptLedger } from '../domain/plan/attempts.js'
+import { ensurePlanEvidenceLedger } from '../domain/plan/evidence.js'
 import { isTowerRole } from '../domain/roles.js'
 import {
   ensurePlanState,
@@ -99,6 +101,10 @@ export function registerCreatedPlan(state, input) {
     actor: input.actor,
     at: now,
   })
+  // #445: new plan cycles start empty authoritative attempt/evidence ledgers
+  // (legacy states omit them and remain readable without invented history).
+  ensurePlanAttemptLedger(plan)
+  ensurePlanEvidenceLedger(plan)
   const scheduler = ensureSchedulerState(state, now)
   const wf = scheduler.workflow
   if (wf.status === 'idle' || wf.status === 'completed') {
@@ -167,7 +173,13 @@ export async function readPlanDag(tower, input = {}, options = {}) {
     ...(Number.isInteger(input.revision) && input.revision >= 1 ? { revision: input.revision } : {}),
     ...(Number.isInteger(input.revisionOffset) ? { revisionOffset: input.revisionOffset } : {}),
     ...(Number.isInteger(input.revisionLimit) ? { revisionLimit: input.revisionLimit } : {}),
+    ...(Number.isInteger(input.attemptOffset) ? { attemptOffset: input.attemptOffset } : {}),
+    ...(Number.isInteger(input.attemptLimit) ? { attemptLimit: input.attemptLimit } : {}),
+    ...(typeof input.attemptId === 'string' && input.attemptId.length > 0 ? { attemptId: input.attemptId } : {}),
+    ...(Number.isInteger(input.evidenceOffset) ? { evidenceOffset: input.evidenceOffset } : {}),
+    ...(Number.isInteger(input.evidenceLimit) ? { evidenceLimit: input.evidenceLimit } : {}),
     operator,
+    actor: options.actor ?? null,
   })
   return {
     ...view,
@@ -180,9 +192,10 @@ export async function readPlanDag(tower, input = {}, options = {}) {
 }
 
 /** Pure read: compact scheduler status (no graph pages). */
-export async function readSchedulerStatus(tower, input = {}) {
+export async function readSchedulerStatus(tower, input = {}, options = {}) {
   const state = await tower.load({ persist: false })
-  const view = planReadView(state, { config: tower.config, offset: 0, limit: 1, includeGraph: false })
+  const operator = Object.hasOwn(options, 'actor') ? isTowerRole(options.actor?.role) : true
+  const view = planReadView(state, { config: tower.config, offset: 0, limit: 1, includeGraph: false, operator, actor: options.actor ?? null })
   return {
     stateRevision: Number.isInteger(state.revision) ? state.revision : 0,
     plan: view.plan,
@@ -196,6 +209,9 @@ export async function readSchedulerStatus(tower, input = {}) {
     pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending : [],
     holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds : [],
     planReview: planReviewView(state, tower.config),
+    planAttempts: view.planAttempts,
+    planEvidence: view.planEvidence,
+    gateBindings: view.gateBindings,
   }
 }
 

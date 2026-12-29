@@ -311,7 +311,7 @@ async function runFacadeExecutor(ctx, call) {
   // these call the shared internal app services, never tower_script.
   // #444: plan reads keep their role projection; hot edits record the actor/role.
   if (method === 'mission.planDag') return readPlanDag(tower, input, { actor })
-  if (method === 'mission.schedulerStatus') return readSchedulerStatus(tower)
+  if (method === 'mission.schedulerStatus') return readSchedulerStatus(tower, input, { actor })
   if (method === 'mission.hotEdit') return hotEditPlan(tower, input, { actor })
   if (method === 'mission.pauseScheduler') return pauseScheduler(tower, input)
   if (method === 'mission.resumeScheduler') return resumeScheduler(tower, input)

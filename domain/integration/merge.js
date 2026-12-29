@@ -400,17 +400,31 @@ export function mergeBlockedResult({ missionId, code, detail, warnings = [], tim
 
 /**
  * Already-landed reconciliation only considers completed/blocked missions with
- * a worktree whose review rules can be satisfied by the snapshot.
+ * a worktree whose review rules can be satisfied by the snapshot. When the
+ * caller supplies the #445 bound review evidence for the current worker
+ * attempt, only an applicable verdict for that exact attempt/revision/digest
+ * and an unchanged node input may authorize automatic reconciliation; an older
+ * clean verdict remains history and never covers a successor attempt. Without
+ * `reviewEvidence` the legacy raw-review behaviour is preserved.
  * @param {Mission} mission
  * @param {Review[] | null | undefined} reviews
  * @param {TowerConfig} [config]
+ * @param {Record<string, any> | null} [reviewEvidence]
  * @returns {{ exempt: boolean, latest: Review | null } | null}
  */
-export function landedMergeCandidate(mission, reviews, config = {}) {
+export function landedMergeCandidate(mission, reviews, config = {}, reviewEvidence = null) {
   if (!['completed', 'blocked'].includes(mission.status)) return null
   if (!mission.worktree) return null
-  const branchReviews = reviewsForBranch(reviews, mission.worktree.branch)
   const exempt = isReviewExempt(mission, config)
+  if (reviewEvidence && reviewEvidence.mode === 'bound') {
+    const applicable = reviewEvidence.applicable === true && reviewEvidence.coversCurrentInput === true && reviewEvidence.review
+      ? reviewEvidence.review
+      : null
+    if (applicable && !exempt && (applicable.status !== 'clean' || applicable.mergeVerdict !== 'merge')) return null
+    if (!applicable && !exempt) return null
+    return { exempt, latest: applicable }
+  }
+  const branchReviews = reviewsForBranch(reviews, mission.worktree.branch)
   if (branchReviews.length === 0 && !exempt) return null
   const latest = latestReview(branchReviews)
   if (latest && !exempt && (latest.status !== 'clean' || latest.mergeVerdict !== 'merge')) return null
@@ -520,13 +534,21 @@ export function landedUnrecordedResult({
  * @param {TowerConfig} [input.config]
  * @param {MergeRecord} input.record
  * @param {LandedRecordFacts} input.facts
+ * @param {Record<string, any> | null} [input.reviewEvidence] bound review
+ * evidence for the current worker attempt (from evaluateReviewEvidence). When
+ * bound, only an applicable verdict for that tuple may stand in as the review;
+ * an old clean verdict for a predecessor attempt is not an applicable review
+ * and cannot authorize the automatic path or be inherited as `clean` here.
  * @returns {{ applicable: false } | { blocker: object } | { measured: object }}
  */
-export function landedRecordDecision({ mission, reviews, config = {}, record, facts }) {
+export function landedRecordDecision({ mission, reviews, config = {}, record, facts, reviewEvidence = null }) {
   if (!['completed', 'blocked'].includes(mission.status)) return { applicable: false }
   if (!mission.worktree) return { applicable: false }
   const branchReviews = reviewsForBranch(reviews, mission.worktree.branch)
-  const latest = latestReview(branchReviews)
+  const bound = reviewEvidence && reviewEvidence.mode === 'bound'
+  const latest = bound
+    ? (reviewEvidence.applicable === true && reviewEvidence.coversCurrentInput === true && reviewEvidence.review ? reviewEvidence.review : null)
+    : latestReview(branchReviews)
   const reviewedTip = latest?.reviewedCommit ?? null
   const clean =
     latest !== null && (isReviewExempt(mission, config) || (latest.status === 'clean' && latest.mergeVerdict === 'merge'))

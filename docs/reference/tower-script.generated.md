@@ -70,7 +70,7 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `mission.foldNotes` | admin | tower | no | no | core | tower only | Fold open review notes into the task history. |
 | `mission.merge` | admin | tower | yes | no | core | tower only | Merge a reviewed mission branch; default async through the durable job layer. |
 | `mission.rebase` | admin | tower | no | no | core | tower only | Rebase or adopt a mission branch tip under the merge gate. |
-| `mission.planDag` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read (tower sees full revision metadata; other roles see redacted metadata) | Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human, plan-review state and bounded authoritative revision metadata; pass revision to replay one retained canonical plan snapshot. |
+| `mission.planDag` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read (operator sees full attempt/evidence metadata; other roles see only their own attempt identity/digest/evidence) | Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human, plan-review state, bounded authoritative revision metadata, scheduler-owned attempt snapshots/digests and bound gate evidence; pass revision or attemptId to replay one retained record. |
 | `mission.schedulerStatus` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read | Read compact scheduler status without a graph page. |
 | `mission.hotEdit` | admin | tower | no | no | core | tower only; expectedRevision CAS and editability matrix | Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged and every accepted edit appends one immutable authoritative revision record. |
 | `mission.pauseScheduler` | admin | tower | no | no | core | tower only | Pause automatic scheduler advancement without killing live workers. |
@@ -403,7 +403,7 @@ Rebase or adopt a mission branch tip under the merge gate. Access: `admin`; role
 
 ### `mission.planDag`
 
-Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human, plan-review state and bounded authoritative revision metadata; pass revision to replay one retained canonical plan snapshot. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles; pure bounded read (tower sees full revision metadata; other roles see redacted metadata).
+Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human, plan-review state, bounded authoritative revision metadata, scheduler-owned attempt snapshots/digests and bound gate evidence; pass revision or attemptId to replay one retained record. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles; pure bounded read (operator sees full attempt/evidence metadata; other roles see only their own attempt identity/digest/evidence).
 
 | Input | Required | Type | Description |
 |---|---|---|---|
@@ -413,6 +413,11 @@ Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, need
 | `revision` | no | integer (min 1) | Retrieve and replay one retained authoritative plan revision: returns planReplay with its canonical snapshot and (tower only) full metadata. Missing/legacy revisions report available:false; nothing is fabricated. |
 | `revisionOffset` | no | integer (min 0) | Authoritative revision metadata page offset (default 0); paging never trims the retained ledger. |
 | `revisionLimit` | no | integer (min 1; max 100) | Bounded authoritative revision metadata page size (default 20, max 100). planRevisions.total/truncated still report the complete retained count. |
+| `attemptId` | no | string (maxLength 260) | Retrieve one retained authoritative scheduler attempt: returns planAttempt with its frozen inputSnapshot and digest. Non-operators see only their own attempt; others report available:false. |
+| `attemptOffset` | no | integer (min 0) | Authoritative attempt metadata page offset (default 0); paging never trims the retained attempt ledger. |
+| `attemptLimit` | no | integer (min 1; max 100) | Bounded authoritative attempt metadata page size (default 20, max 100). planAttempts.total/truncated still report the complete visible count. |
+| `evidenceOffset` | no | integer (min 0) | Authoritative plan evidence metadata page offset (default 0); paging never trims the retained evidence ledger. |
+| `evidenceLimit` | no | integer (min 1; max 100) | Bounded authoritative plan evidence metadata page size (default 20, max 100). Non-operators see only records for their own attempt. |
 
 ### `mission.schedulerStatus`
 

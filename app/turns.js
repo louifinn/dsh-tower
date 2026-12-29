@@ -17,6 +17,7 @@
 import { TowerToolError } from '../domain/errors.js'
 import { validateState } from '../domain/state.js'
 import { TURN_OUTCOMES, TURN_REASONS } from '../domain/state/schema.js'
+import { linkPlanAttemptRuntimeInState } from '../domain/plan/attempts.js'
 
 /**
  * Keep the ledger bounded without ever discarding a turn that is still open:
@@ -169,6 +170,20 @@ export function openTurnInState(state, input, at = Date.now()) {
   }
   turns.push(turn)
   pruneTurns(turns)
+  // #445: link a plan attempt's runtime refs to the turn projection when the
+  // turn belongs to that durable scheduler attempt (no second ledger effect).
+  const planAttempts = Array.isArray(state?.plan?.attemptLog) ? state.plan.attemptLog : []
+  for (let index = planAttempts.length - 1; index >= 0; index -= 1) {
+    const attempt = planAttempts[index]
+    if (!attempt || attempt.state !== 'active' || attempt.missionId !== missionId) continue
+    const refs = attempt.runtimeRefs ?? {}
+    const byAgent = typeof refs.agentId === 'string' && refs.agentId !== 'unknown' && refs.agentId === agentId
+    const byName = typeof rosterName === 'string' && rosterName.length > 0 && refs.rosterName === rosterName
+    if (!byAgent && !byName) continue
+    /** @type {any} */ (turn).planAttemptId = attempt.attemptId
+    linkPlanAttemptRuntimeInState(state, { planAttemptId: attempt.attemptId, turnId: turn.id })
+    break
+  }
   return turn
 }
 

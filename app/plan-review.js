@@ -29,6 +29,7 @@ import {
   reviewerIndependenceError,
 } from '../domain/plan/review.js'
 import { applyHotEdit } from '../domain/plan/edit.js'
+import { appendPlanReviewEvidence } from '../domain/plan/evidence.js'
 import { armPlanReview, emitPlanRevised } from './plan-control.js'
 import { withPlanActionGate } from './plan-action-gate.js'
 
@@ -449,6 +450,17 @@ async function finishRound(tower, { state, held, now, claim, limits, outcome }) 
     const draftEvent = planReviewVerdictDraft(state, { reviewId, revision, round, verdict: passed ? 'pass' : 'needs-human', summary })
     if (draftEvent) eventRow = appendAutomaticEventInState(state, draftEvent, now).event
   } catch { /* notice projection is best effort; review row is durable */ }
+  // #445: append the immutable verdict evidence bound to this exact revision
+  // and canonical plan snapshot digest in the same durable transaction. The
+  // bounded plan.reviews row remains its display projection; old verdicts keep
+  // their own historical binding.
+  appendPlanReviewEvidence(state, {
+    at: now,
+    verdict: passed ? 'pass' : 'needs-human',
+    decidedBy: 'reviewer',
+    reviewId,
+    round,
+  })
   state.revision = (state.revision ?? 0) + 1
   state.updatedAt = now
   validateState(state, tower.paths.state)
@@ -590,6 +602,16 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
         const draftEvent = planReviewVerdictDraft(state, { reviewId, revision: plan.revision, round, verdict: 'pass', decision: 'human-pass', summary: `plan revision ${plan.revision} round ${round}: human pass override recorded (authorization ${human.authorizationRef})` })
         if (draftEvent) eventRow = appendAutomaticEventInState(state, draftEvent, now).event
       } catch { /* best effort */ }
+      // #445: audited human pass is authoritative evidence for this exact
+      // revision and canonical plan snapshot digest, separate from its display row.
+      appendPlanReviewEvidence(state, {
+        at: now,
+        verdict: 'pass',
+        decidedBy: 'human',
+        reviewId,
+        round,
+        authorizationRef: human.authorizationRef,
+      })
       state.revision = (state.revision ?? 0) + 1
       state.updatedAt = now
       validateState(state, tower.paths.state)
@@ -614,6 +636,14 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
         const draftEvent = planReviewVerdictDraft(state, { reviewId, revision: plan.revision, round, verdict: 'rejected', decision: 'human-reject', summary: `plan revision ${plan.revision} round ${round}: human rejected the plan; it stays unspawned` })
         if (draftEvent) eventRow = appendAutomaticEventInState(state, draftEvent, now).event
       } catch { /* best effort */ }
+      appendPlanReviewEvidence(state, {
+        at: now,
+        verdict: 'reject',
+        decidedBy: 'human',
+        reviewId,
+        round,
+        ...(typeof human.authorizationRef === 'string' ? { authorizationRef: human.authorizationRef } : {}),
+      })
       state.revision = (state.revision ?? 0) + 1
       state.updatedAt = now
       validateState(state, tower.paths.state)

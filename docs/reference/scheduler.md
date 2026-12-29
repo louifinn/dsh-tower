@@ -90,11 +90,14 @@ references and `scripts/pack-manifest.txt` are updated together.
 keys are validated by `domain/state/schema.js` and `domain/plan/state.js`:
 
 - `plan`: `{ revision, graph: { nodes, edges }, editSeq, reviewSeq, reviews[],
-  review, digest, updatedAt, revisionLog? }`. Nodes carry `{ id, title, kind, status, deps,
+  review, digest, updatedAt, revisionLog?, attemptSeq?, attemptLog?,
+  evidenceSeq?, evidenceLog? }`. Nodes carry `{ id, title, kind, status, deps,
   priority, deferred, paused, addedBy }`; edges are `{ from, to }` per
   dependency. Bounds: 200 nodes, 1000 edges, 50 retained review records.
   `revisionLog[]` (#444) is the authoritative plan-cycle history and is never
-  capped or trimmed; `reviews[]` remains a bounded display projection.
+  capped or trimmed; `attemptLog[]`/`evidenceLog[]` (#445) are the authoritative
+  scheduler-attempt and bound-evidence ledgers and are likewise never trimmed;
+  `reviews[]` remains a bounded display projection.
 - `scheduler`: `{ workflow: { status: idle|active|paused|completed, startedAt,
   pausedAt, pauseReason, campaignRevision }, ready[], blocked[],
   running[], queue[], attempts[], pending[], holds[], needsHuman[],
@@ -752,9 +755,178 @@ completed/terminal/in-progress matrix, unauthorized caller) throws or is denied
 before any write and appends nothing. A failed state commit leaves the previous
 bytes only. An interruption after the durable commit leaves the new revision
 with its complete record even if best-effort activity/events were not written.
-Archive copying and closed-cycle continuation are ticket #453, and attempt
-snapshots/ownership/fences are later tickets; this ticket stores no attempt or
-ownership records.
+Archive copying and closed-cycle continuation are ticket #453, and
+ownership transfers/fences/manual registration are later tickets; #445 adds
+only scheduler-owned attempts, frozen input snapshots and bound evidence (see
+"Scheduler-owned attempts, frozen input and bound evidence" below).
+
+## Scheduler-owned attempts, frozen input and bound evidence (#445)
+
+Every scheduler-launched worker or survey execution, and every
+scheduler-launched reviewer of a node that already has a durable scheduler
+worker attempt, is a durable scheduler-owned attempt recorded in the optional
+additive plan ledger `state.plan.attemptLog[]` with monotonic
+`state.plan.attemptSeq`. The claim transaction under the state lock revalidates
+the pending intent against the live revision/digest and then commits the
+attempt **before** any runtime/Host side effect. If that durable write (or
+validation of its frozen input) fails, no spawn is attempted.
+Re-claiming/replaying the same deferred launch action reuses the existing
+`attemptId`; counters never decrement and ids are never reused. Operational
+`state.attempts`/`state.turns`/roster/`scheduler.running` rows link to the
+authoritative attempt id (`planAttemptId`) but are not authoritative.
+
+A scheduler reviewer is only recorded as an attempt when there is a durable
+scheduler worker attempt to examine. A node completed by a manually spawned
+worker, or a pre-#445 legacy plan with an already-completed node awaiting its
+first review, has no durable worker attempt: its reviewer launch stays on the
+legacy/unbound review path, mints no reviewer attempt, consumes no attempt id or
+counter, and does not initialize or migrate the plan ledgers. The existing
+action id remains the launch's idempotency token; the reviewer's verdict and
+test/check receipts are recorded as legacy unbound rows (no fabricated
+`attemptId`/digest and no `evidenceLog` entries).
+
+Each attempt record has exactly `attemptId` (`plan-attempt-<seq>-<missionId>-
+<role>`), `seq`, `actionId`, `missionId`, `role` (`worker` or `reviewer`),
+`missionKind` (`build`, `artifact` or `survey`), `owner`/`source` (`scheduler`),
+`ownershipHistory[]` (initial scheduler `acquire` action with actor/role/time/
+reference), `state` (`active` or `terminal`), `planRevision`, `inputDigest`,
+`inputSnapshot`, `requestedAt`, `startedAt`, `terminalOutcome` (`unknown` while
+active, then `completed`/`failed`/`interrupted`/`cancelled`), `terminalAt`
+(`unknown` while active), optional bounded `terminalDetail`/`terminalCode`,
+`runtimeRefs` (every missing identifier is the explicit string `"unknown"`:
+`operationalAttemptId`, `rosterName`, `agentId`, `sessionId`, `turnId`,
+`requestToken`) and `dispatchOutcome` (`unknown`/`accepted`/`failed`). Unknown
+fields, a non-contiguous/decremented counter, a duplicate id, a mismatched
+snapshot/digest or a malformed runtime/timestamp field fails closed as
+`state-corrupt` on every load/write. First terminal settlement wins; subsequent
+completion/failure observations never rewrite the terminal record. Completion,
+interruption, death, spawn refusal and crash reconciliation all retain the
+attempt id and frozen revision.
+
+`inputSnapshot` is canonical plan-bearing execution input only: the #444
+canonical plan node (`id`, `title`, `kind`, `scope`, normalized `tasks` as
+text-only `{ text }` entries, `context`, `references`, `reviewPolicy`,
+`reviewExemptionReason`, optional `artifacts`, optional `landing`, survey
+`readCommit`/`readDirty`, `deps`, `deferred`, `priority`) plus frozen
+`planRevision`, `role` and a `review` object `{ policy, exemptionReason }`
+(reviewer attempts also freeze the concrete `review.subject = { attemptId,
+planRevision, inputDigest }` of the latest durable worker attempt they examine;
+a reviewer snapshot cannot be built without that worker attempt, so the
+scheduler never mints a reviewer attempt with an unknown subject). Mutable task
+progress (`tasks[].status`) is
+execution state, not plan-bearing input: it is excluded from frozen attempt
+snapshots, attempt coverage and plan-level input digests (tasks contribute
+text/content only, matching `planDigest`). #444 revision snapshots retain the
+planned task statuses they recorded. No runtime status/owner/notes/prompts/
+output/transcripts/credentials/transcript content ever enters an attempt
+snapshot. `inputDigest` is the 64-hex SHA-256 of its canonical JSON
+(`canonicalPlanDigest` reused from #444). Later accepted hot edits never mutate
+an existing attempt record/snapshot/digest/revision; a new attempt from a newer
+revision gets a fresh id/sequence and its own frozen snapshot. Content changes
+are checked with `attemptCurrent` (the frozen plan-input node content versus the
+live canonical plan-input node content, both with task progress normalized
+out), so an edit to an unrelated node and ordinary `task_start`/`task_done`/
+`task_stop`/`task_drop` progress leave an older attempt's evidence applicable,
+while changing that node's plan-bearing input makes old evidence non-applicable
+to the expanded/changed input.
+
+### Bound evidence ledger
+
+`state.plan.evidenceLog[]` with monotonic `state.plan.evidenceSeq` is the
+append-only authoritative evidence ledger for the plan cycle. Each record has
+exactly `id` (`plan-evidence-<seq>`), `seq`, `kind`, `at`, `planRevision`,
+`inputDigest`, plus kind-specific metadata; internal idempotency keys are
+stripped from read projections. Records contain identifiers/digests/states/
+bounded refs only — never raw prompts, findings text, output bodies or
+transcripts. The five kinds are:
+
+| Kind | Binding tuple / fields |
+|---|---|
+| `plan-review` | Bound to exact `planRevision` + canonical **plan-input snapshot** digest (`inputDigest`; task text/content only, mutable task progress statuses excluded); fields `verdict` (`pass`/`needs-human`/`reject`), `decidedBy` (`reviewer`/`human`), optional `reviewId`, `round`, bounded `authorizationRef`. Reviewer rounds and audited human pass/reject append their own immutable records; an old pass stays historical but authorizes only its exact revision and canonical input digest. |
+| `review-verdict` | Bound to `(planRevision, inputDigest, attemptId, reviewedCommit)` of the worker attempt output actually examined; fields `missionId`, `reviewId`, `status`, `mergeVerdict`, optional `round` and `reviewerAttemptId`. The matching `state.reviews[]` row carries the same binding fields (`planRevision`, `inputDigest`, `attemptId`, optional `reviewerAttemptId`, `reviewerInputDigest`). A scheduler reviewer attempt derives this binding from its own frozen `review.subject` and fails closed when that subject is unknown or is not the current worker attempt/revision/digest; an old reviewer cannot bind a verdict to a successor attempt, and `evaluateReviewEvidence` re-verifies the producer subject. Reviewer attempts are only minted for nodes with a durable worker attempt; nodes without one keep the legacy unbound review rows. |
+| `acceptance` | Artifact human acceptance bound to the same worker-attempt tuple and accepted `tip` (`reviewedCommit`), `decision: "accepted"`, `decidedBy: "human"`. `mission.acceptance` carries the matching `planRevision`/`inputDigest`/`attemptId` binding fields. |
+| `evidence-run` | Test/verify/check/red-proof receipt metadata bound to the attempt tuple and `reviewedCommit`/tip actually examined; fields `runId`, `runKind`, `ok`, optional `name`, `producerAttemptId`. `mission.testRuns`/`checkRuns`/`redProofs` receipts carry the same binding fields; `reviewerAttemptId`-produced runs record the producer while binding the worker subject tuple. |
+| `merge-authorization` | Written before the merge side effect (scheduler claim or manual merge intent), bound to the current worker-attempt tuple and reviewed/merged commit; fields `missionId`, `source` (`scheduler`/`manual`), optional `actionId`, `reviewId`. Idempotent per `(attemptId, reviewedCommit)`. |
+
+The authoritative evidence ledger requires every node record's `attemptId`
+(and optional producer/reviewer attempt id) to exist in retained
+`plan.attemptLog[]`; malformed/unknown fields, gaps or references to missing
+attempts fail closed as `state-corrupt`. Legacy states omit both ledgers and
+keep historical behaviour: manual/unregistered plan nodes and non-plan missions
+with no durable scheduler worker attempt are not forced to fabricate bindings.
+Such a plan node's scheduler-spawned reviewer still launches and can submit its
+clean verdict and record evidence through the legacy unbound path (it is never
+minted as a subject-bound reviewer attempt frozen with an `unknown` subject),
+and the legacy clean verdict still authorizes automatic merge admission. Once a
+scheduler worker attempt exists for a node, review/acceptance/test-run
+gates accept only evidence bound to that exact attempt tuple and to an
+unchanged node input; old evidence remains readable history but cannot satisfy
+the new attempt, new revision or expanded input. Reviewer admission likewise
+ignores a bound verdict from an older attempt when deciding whether the current
+attempt already earned a review. Reviewer-role evidence runs derive their
+subject from the producing reviewer attempt's frozen `review.subject`; an
+unknown or stale subject fails closed instead of attaching to a successor
+attempt. Automatic landed-merge reconciliation and the explicit `record` path
+also evaluate bound review evidence for the current worker attempt: an old
+clean verdict never marks a landed successor merged, while explicit human
+`record` reconciliation remains available when the applicable evidence permits
+it (legacy/manual nodes without scheduler attempts keep their historical
+behaviour). Plan-level auto-review uses `planReviewGate`/`planReviewProjection`
+against the evidence ledger once the ledger actually carries a `plan-review`
+record; a legacy passed marker stays valid across unrelated evidence writes
+(which merely initialize `evidenceLog`) until authoritative plan-review
+evidence exists. Artifact human acceptance, review mode/required-clean/
+policy-exemption, PR-mode requirements and existing merge/review/evidence
+semantics are preserved; unrelated unchanged nodes are not globally invalidated.
+
+### Read projections and role boundaries
+
+No new facade method, tool or config key is added. `mission.planDag` extends
+its additive response with:
+
+- `planAttempts`: `{ total, offset, limit, entries, truncated, nextOffset,
+  attemptSeq, scope }` bounded metadata page (default 20, max 100). Entries are
+  compact metadata only (`attemptId`, `missionId`, `role`, `missionKind`,
+  `owner`, `state`, `planRevision`, `inputDigest`, `terminalOutcome`,
+  `terminalAt`, optional `terminalDetail`), never snapshot bodies. Inputs:
+  `attemptOffset`, `attemptLimit`.
+- `planAttempt`: passing `attemptId` returns `{ available: true, ...frozen
+  snapshot/digest/runtimeRefs/ownershipHistory }` for an operator or the
+  caller's own attempt; another/unknown attempt reports `{ available: false,
+  attemptId, reason: "not-retained-or-not-visible" }` without identity leak.
+- `planEvidence`: `{ total, offset, limit, entries, truncated, nextOffset,
+  omitted, evidenceSeq, scope }`. Entry bodies are opt-in (`evidenceOffset`/
+  `evidenceLimit`) so the combined default `planDag` response stays inside the
+  Host output budget; `omitted: true`/`total` still expose that retained
+  evidence exists.
+- `gateBindings`: per-node bound gate state (`{ mode: "bound", attemptId,
+  planRevision, inputDigest, attemptCurrent, review, acceptance, evidence,
+  mergeAuthorization }` or `{ mode: "legacy" }`) showing which frozen attempt
+  and bound evidence apply; non-operators receive only nodes of their own
+  attempt.
+
+The compact `mission.schedulerStatus` accepts no paging or replay inputs (its
+facade input is `{}`). Its additive response carries only the default
+`planAttempts` metadata page (default limit 20), the `planEvidence` summary with
+entry bodies omitted (`entries: []`, `omitted: true`/`total` when retained
+evidence exists) and `gateBindings`; it returns no `planAttempt` replay and
+does not support `attemptOffset`/`attemptLimit`/`attemptId`/`evidenceOffset`/
+`evidenceLimit`. Use `mission.planDag` for attempt replay and evidence/attempt
+paging.
+
+Tower operators see all retained attempts/evidence including producer refs and
+bounded authorization refs. Workers/reviewers see only their own attempts
+(matched by Host agent id or roster name), own `planAttempt` replay and own
+attempt evidence rows. A reviewer record is bound to the worker subject in
+`attemptId` but named the producing reviewer in `reviewerAttemptId`/
+`producerAttemptId`; the producing reviewer therefore sees that record while
+other worker evidence rows stay hidden, and reviewer/producer identities,
+`source`/`actionId`/`authorizationRef` plus operator-only narratives are
+stripped from non-operator projections. Full role-separated audit/doctor views
+remain later tickets. The measured surface baseline (config keys, sections,
+tools, components) is unchanged: only additive optional fields on the existing
+`mission.planDag`/`mission.schedulerStatus` read contracts changed;
+`types/index.d.ts` and generated reference docs are updated.
 
 ## Limits, migration and known boundaries
 

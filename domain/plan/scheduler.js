@@ -1,30 +1,8 @@
 // Pure autonomous mission-DAG scheduler engine (#263, ADR 0018).
-//
-// One durable state machine over `state.plan` + `state.scheduler`. The app
-// layer (`app/scheduler.js`) holds the state lock, calls
-// `reconcileSchedulerDraft` (domain/plan/reconcile.js) and `evaluateScheduler`,
-// persists the projection ahead of acting, then runs the returned actions
-// through internal Tower services. This module never imports I/O, never
-// spawns and never polls.
-//
-// Deterministic admission policy (documented in docs/reference/scheduler.md):
-//  - ready = planned, deps satisfied (merged/abandoned/completed survey), not
-//    deferred/paused/blocked, no scope conflict, plan auto-review passed when
-//    enabled, workflow active;
-//  - budget = spawn.maxLiveWorkers minus live scheduler agents (workers +
-//    reviewers, running or spawning) and live roster agents;
-//  - order = starvation-protected first (ready for >= STARVATION_TICKS ticks
-//    without admission), then priority desc (hot-edit additions default 1,
-//    plan nodes 0), then enqueuedAt asc, then topological rank, then id;
-//  - queue depth cap SCHEDULER_QUEUE_LIMIT; overflow is surfaced as blocked
-//    `queue-full`, never dropped silently;
-//  - completed missions get one reviewer spawn when a clean review is required
-//    and missing; only a clean merge-recommended review advances to the merge
-//    gate;
-//  - merge runs only through the existing gate and only when the explicit
-//    `scheduler.autoMerge` opt-in is true (default false: awaiting-human);
-//  - a dead/crashed worker yields a durable death attempt record and pauses
-//    the node (never a silent retry); resume is a human hot-edit decision.
+// Durable state machine over state.plan/state.scheduler; app/scheduler.js holds
+// the lock, reconciles, persists the projection, then executes returned actions
+// through internal Tower services. No I/O, spawn or polling here.
+// Admission policy is documented in docs/reference/scheduler.md.
 // @ts-check
 import { shapeFor } from '../shapes/index.js'
 import { hasDependencyPath } from '../planning.js'
@@ -45,9 +23,9 @@ import {
   SCHEDULER_HISTORY_LIMIT,
 } from './state.js'
 import { planReviewGate } from './review.js'
+import { boundSchedulerActionBlocker, evaluateReviewEvidence } from './evidence.js'
 import { LIVE_ROSTER, latestRosterRow, raiseAttention, boundList, dependencySatisfied, activeSchedulerHold, livenessEntry, normalizeLivenessObservation, mergeJobBlockReason, nodeMeta } from './reconcile.js'
 export { dependencySatisfied } from './reconcile.js'
-/** Internal placeholder blocker code for an unexpected gate evaluation error. */
 const GATE_BLOCKED_FAILURE = 'gate-blocked'
 /** @param {string} id @returns {number} */
 function numericId(id) {
@@ -154,7 +132,8 @@ export function scheduledActionBlocker(state, action, config) {
     if (shape.canMerge === false) return 'review-not-applicable'
     if (shape.fields.acceptance && !mission.acceptance) return 'awaiting-acceptance'
     if (isReviewExempt(mission, config)) return 'review-not-required'
-    if (latestReview(reviewsForBranch(state.reviews ?? [], mission.worktree?.branch ?? null) ?? [])) return 'review-already-recorded'
+    const evidenceBlocker = boundSchedulerActionBlocker(state, mission, 'spawn-reviewer', config)
+    if (evidenceBlocker) return evidenceBlocker
     if (otherRun('reviewer')) return 'reviewer-running'
     if (otherPending('spawn-reviewer')) return 'duplicate-pending'
     if (liveAgentFor('reviewer')) return 'live-reviewer-exists'
@@ -166,10 +145,8 @@ export function scheduledActionBlocker(state, action, config) {
     if (mergeJob) return mergeJob.status
     if (shape.canMerge === false) return 'merge-not-applicable'
     if (shape.fields.acceptance && !mission.acceptance) return 'awaiting-acceptance'
-    if (!isReviewExempt(mission, config)) {
-      const latest = latestReview(reviewsForBranch(state.reviews ?? [], mission.worktree?.branch ?? null) ?? [])
-      if (!latest || latest.status !== 'clean' || latest.mergeVerdict === 'hold') return 'review-not-clean'
-    }
+    const evidenceBlocker = boundSchedulerActionBlocker(state, mission, 'merge', config)
+    if (evidenceBlocker) return evidenceBlocker
     if (config?.scheduler?.autoMerge !== true) return 'auto-merge-off'
     if (otherPending('merge')) return 'duplicate-pending'
     return null
@@ -442,6 +419,24 @@ export function evaluateScheduler(draft, options) {
       }
       const mergeJobBlock = mergeJobBlockReason(draft, mission)
       if (mergeJobBlock) { block(mission.id, mergeJobBlock.status, mergeJobBlock.detail); continue }
+      // #445: a durable worker attempt whose frozen node content no longer
+      // matches the current plan input cannot advance by inheriting its old
+      // review/acceptance/merge evidence; the changed node needs its own new
+      // attempt/revision and evidence (never a silent worker or reviewer start).
+      const completedReview = evaluateReviewEvidence(draft, mission, mission.worktree?.branch ?? null)
+      if (completedReview.mode === 'bound' && !completedReview.coversCurrentInput) {
+        const frozen = completedReview.worker
+        block(mission.id, 'plan-input-changed', `plan input for ${mission.id} changed since worker attempt ${frozen?.attemptId ?? 'unknown'} (plan revision ${frozen?.planRevision ?? 'unknown'}, digest ${String(frozen?.inputDigest ?? '').slice(0, 12)}); old evidence covers only the frozen attempt and the changed node needs an explicit new attempt`)
+        raiseAttention(scheduler, {
+          key: `plan-input-changed:${mission.id}:${frozen?.attemptId ?? 'unknown'}:${planRevision}`,
+          kind: 'plan-input-changed',
+          missionId: mission.id,
+          reason: `mission ${mission.id} plan input changed after worker attempt ${frozen?.attemptId ?? 'unknown'}; no automatic step inherits the older attempt's evidence`,
+          planRevision,
+          at: now,
+        }, ctx, attention)
+        continue
+      }
       // Artifact acceptance is always a human gate.
       if (shape.fields.acceptance && !mission.acceptance) {
         block(mission.id, 'awaiting-acceptance', `artifact mission ${mission.id} awaits explicit human acceptance (mission.accept); the scheduler never records acceptance`)
@@ -457,8 +452,9 @@ export function evaluateScheduler(draft, options) {
       }
       const exempt = isReviewExempt(mission, config)
       if (!exempt) {
-        const branch = mission.worktree?.branch ?? null
-        const latest = latestReview(reviewsForBranch(draft.reviews ?? [], branch) ?? [])
+        const latest = completedReview.mode === 'legacy'
+          ? completedReview.review
+          : completedReview.applicable ? completedReview.review : null
         const reviewPending = scheduler.pending.some((entry) => entry.kind === 'spawn-reviewer' && entry.missionId === mission.id)
         if (!latest) {
           if (!planGate.ok) {
@@ -775,7 +771,10 @@ function rowStillActive(row, blocked, planGate, scheduler, draft, pausedWorkflow
   }
   if (kind === 'agent-liveness-unknown') return Boolean(mission && mission.status === 'active' && !(scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isWorkerRole(run.role)) && latestRosterRow(draft, mission.id, 'worker'))
   if (kind === 'reviewer-died' || kind === 'reviewer-crash-no-record' || kind === 'reviewer-spawn-failed') {
-    return Boolean(mission && mission.status === 'completed' && !latestReview(reviewsForBranch(draft.reviews ?? [], mission.worktree?.branch ?? null) ?? []))
+    if (!mission || mission.status !== 'completed') return false
+    const evidence = evaluateReviewEvidence(draft, mission, mission.worktree?.branch ?? null)
+    const latest = evidence.mode === 'legacy' ? evidence.review : evidence.applicable ? evidence.review : null
+    return !latest
   }
   if (kind === 'awaiting-acceptance') {
     return Boolean(mission && mission.status === 'completed' && !mission.acceptance)
@@ -790,7 +789,8 @@ function rowStillActive(row, blocked, planGate, scheduler, draft, pausedWorkflow
   if (kind === 'mission-blocked') return blocked.some((entry) => entry.missionId === row.missionId && entry.reason === 'blockers')
   if (kind === 'review-findings') {
     if (!mission || mission.status !== 'completed') return false
-    const latest = latestReview(reviewsForBranch(draft.reviews ?? [], mission.worktree?.branch ?? null) ?? [])
+    const evidence = evaluateReviewEvidence(draft, mission, mission.worktree?.branch ?? null)
+    const latest = evidence.mode === 'legacy' ? evidence.review : evidence.applicable ? evidence.review : null
     return Boolean(latest && !(latest.status === 'clean' && latest.mergeVerdict !== 'hold'))
   }
   if (kind === 'merge-gate-blocked') return blocked.some((entry) => entry.missionId === row.missionId && String(entry.reason).startsWith('gate:'))

@@ -424,19 +424,23 @@ export function findEvidence(contract, mission, name, options = {}) {
 /**
  * The passing discovery receipt bound to `branchTip`, or null. A receipt is
  * evidence only for the tree it ran on, so a receipt recorded at another tip
- * (or no tip) never satisfies the merge gate.
+ * (or no tip) never satisfies the merge gate. #445 lets the caller supply an
+ * optional binding predicate (`acceptEntry`) so plan-attempt evidence must also
+ * match the exact attempt/revision/digest that examined the tip.
  * @param {EvidenceContract} contract
  * @param {Record<string, any> | null | undefined} mission
  * @param {string | null | undefined} branchTip
+ * @param {{ acceptEntry?: (entry: any) => boolean }} [options]
  * @returns {EvidenceEntry | null}
  */
-export function passingDiscovery(contract, mission, branchTip) {
+export function passingDiscovery(contract, mission, branchTip, options = {}) {
   if (contract?.testReceipts !== 'tip-bound') return null
   if (!nonEmptyString(branchTip)) return null
   const tip = String(branchTip)
+  const acceptEntry = typeof options?.acceptEntry === 'function' ? options.acceptEntry : null
   return (
     evidenceEntries(contract, mission).find(
-      (record) => record.source === EVIDENCE_SOURCE.DISCOVERY && record.ok === true && record.treeTip === tip,
+      (record) => record.source === EVIDENCE_SOURCE.DISCOVERY && record.ok === true && record.treeTip === tip && (acceptEntry === null || acceptEntry(record.entry)),
     ) ?? null
   )
 }
