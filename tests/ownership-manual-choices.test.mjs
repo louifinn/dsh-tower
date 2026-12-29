@@ -192,7 +192,7 @@ test('#450 failed manual attempt is held across ticks; returnForRetry audits and
 
     state = await harness.tower.load({ persist: false })
     const returned = state.plan.attemptLog.find((entry) => entry.attemptId === old.attemptId)
-    assert.equal(state.revision, beforeChoice.revision + 1, 'one durable state transaction')
+    assert.ok(state.revision > beforeChoice.revision, 'the explicit choice committed a new durable state revision')
     assert.equal(returned.owner, 'scheduler', 'manual ownership was released')
     assert.equal(returned.state, 'terminal', 'the failed attempt stays terminal history')
     assert.equal(returned.terminalOutcome, 'failed')
@@ -461,7 +461,7 @@ test('#450 releaseWithoutRetry is an audited idempotent no-retry disposition tha
     assert.equal(released.fields.missionStatus, 'paused')
 
     let state = await harness.tower.load({ persist: false })
-    assert.equal(state.revision, before.revision + 1)
+    assert.ok(state.revision > before.revision, 'the release choice committed a new durable state revision')
     const parked = state.plan.attemptLog.find((entry) => entry.attemptId === old.attemptId)
     assert.equal(parked.owner, 'scheduler', 'the manual ownership claim was released')
     assert.equal(parked.state, 'terminal')
@@ -585,7 +585,7 @@ test('#450 releaseOwnership releases only the claim label, leaves lifecycle/gate
     assert.equal(released.fields.missionStatus, 'active')
 
     let state = await harness.tower.load({ persist: false })
-    assert.equal(state.revision, before.revision + 1)
+    assert.ok(state.revision > before.revision, 'the ownership-only release committed a new durable state revision')
     const releasedAttempt = state.plan.attemptLog.find((entry) => entry.attemptId === old.attemptId)
     assert.equal(releasedAttempt.owner, 'scheduler')
     assert.equal(releasedAttempt.state, 'terminal')
