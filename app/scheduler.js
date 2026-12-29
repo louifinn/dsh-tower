@@ -239,7 +239,10 @@ export async function executeScheduledActions(tower, actions, options = {}) {
           }
           const outcome = await runtime.spawnScheduledAgent(tower, {
             ...action,
-            attemptId: claim.attemptId,
+            // F364-5: a legacy/unbound reviewer launch (no durable worker
+            // attempt to examine) mints no plan attempt, so it also carries no
+            // fabricated attemptId; the existing action id stays its token.
+            ...(typeof claim.attemptId === 'string' ? { attemptId: claim.attemptId } : {}),
             planRevision: claim.planRevision,
             ...(claim.inputDigest ? { inputDigest: claim.inputDigest } : {}),
             ...(claim.inputSnapshot ? { inputSnapshot: claim.inputSnapshot } : {}),
@@ -363,7 +366,11 @@ export async function claimScheduledAction(tower, action, options = {}) {
     // #445: write-ahead durable attempt for every scheduler-launched worker,
     // reviewer or survey execution in the SAME state transaction as the claim,
     // strictly before any runtime/Host side effect. Re-claiming the same launch
-    // reuses the existing attempt id instead of minting a second one.
+    // reuses the existing attempt id instead of minting a second one. A
+    // reviewer launch is only recorded when the node already has a durable
+    // scheduler worker attempt to examine; a legacy/manual-completed node with
+    // none stays on the legacy unbound review path and mints no reviewer
+    // attempt (appendScheduledPlanAttempt returns no attempt for it).
     let planAttempt = null
     if (pending.kind === 'spawn-worker' || pending.kind === 'spawn-reviewer') {
       planAttempt = appendScheduledPlanAttempt(state, {

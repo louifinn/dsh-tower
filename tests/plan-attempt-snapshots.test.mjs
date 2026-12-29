@@ -1182,6 +1182,113 @@ test('legacy passed plan auto-review marker survives unrelated evidence writes u
   assert.doesNotThrow(() => validateState(structuredClone(state)))
 })
 
+// F364-5: a plan node that has no durable scheduler worker attempt (completed
+// by a manually spawned worker or already completed in a pre-#445 legacy plan)
+// must keep the legacy/unbound review path. The scheduler-spawned reviewer
+// must not be minted as a subject-bound attempt frozen with "unknown" subject,
+// which would permanently fail closed on verdict/evidence submission.
+async function runUnboundReviewerScenario({ legacyPlan = false } = {}) {
+  const { tower, rt, vcs } = await scaffold({ scheduler: { autoMerge: true }, spawn: { maxLiveWorkers: 4 } })
+  const merges = attachFakeMerge(rt, tower)
+  // Merge admission is checked at the evidence/scheduler seam here; the
+  // existing suites cover task/scope gate requirements.
+  tower.evaluateGate = async () => ({ ok: true, blockers: [] })
+  await ensureFakeBranch(vcs, 'M1')
+  await tower.plan({ missions: [{ title: legacyPlan ? 'Legacy completed node' : 'Manual completed node', scope: ['src/a.js'], tasks: ['a'], context: 'completed without any scheduler worker attempt' }] })
+  const now = legacyPlan ? 18_000 : 17_000
+  await tower.withStateLock(async (_paths, held) => {
+    const draft = await tower.load()
+    const mission = draft.missions.find((entry) => entry.id === 'M1')
+    mission.status = 'completed'
+    mission.worktree = { path: `${PLAN_WORKTREES}/M1`, branch: 'tower/M1-fake', baseCommit: 'a'.repeat(40) }
+    mission.baseCommit = 'a'.repeat(40)
+    mission.updatedAt = now
+    if (legacyPlan) {
+      delete draft.plan.attemptLog
+      delete draft.plan.attemptSeq
+      delete draft.plan.evidenceLog
+      delete draft.plan.evidenceSeq
+    }
+    draft.revision += 1
+    draft.updatedAt = now
+    validateState(draft, tower.paths.state)
+    await tower.writeState(draft, held)
+  })
+  let state = await tower.load()
+  assert.equal(state.plan.attemptLog?.length ?? 0, 0, 'the completed node has no durable scheduler worker attempt')
+  assert.equal(state.missions[0].status, 'completed')
+  // Scheduler admits and claims the review. With no worker attempt to examine,
+  // the launch stays legacy/unbound: no reviewer attempt / digest / counter is
+  // minted and the existing action id remains the only idempotency token.
+  let tick = await tickScheduler(tower, { now: now + 100 })
+  assert.deepEqual(tick.actions.map((entry) => `${entry.missionId}:${entry.kind}`), ['M1:spawn-reviewer'], JSON.stringify({ blocked: state.scheduler.blocked, pending: state.scheduler.pending }))
+  state = await tower.load()
+  assert.equal(state.plan.attemptLog?.length ?? 0, 0, 'no subject-less reviewer attempt is minted without a durable worker attempt')
+  assert.equal(state.plan.attemptSeq ?? 0, 0, 'no attempt id or counter is consumed by the legacy reviewer launch')
+  if (legacyPlan) {
+    assert.equal(Object.hasOwn(state.plan, 'attemptLog'), false, 'the pre-#445 plan is not migrated by a legacy reviewer launch')
+    assert.equal(Object.hasOwn(state.plan, 'evidenceLog'), false, 'the pre-#445 plan gets no fabricated evidence ledger')
+  }
+  const spawnedReviewer = rt.spawned.find((entry) => entry.role === 'reviewer')
+  assert.ok(spawnedReviewer, 'the scheduler still launches the reviewer through its runtime seam')
+  assert.equal(Object.hasOwn(spawnedReviewer, 'attemptId'), false, 'the legacy launch carries no fabricated plan attempt id')
+  assert.equal(typeof spawnedReviewer.actionId, 'string')
+  // Give the fake reviewer a usable recorded commit (no real checkout in the
+  // scripted VCS), mirroring the existing bound reviewer tests.
+  const reviewTip = await tower.branchTip(state.missions[0])
+  await tower.withStateLock(async (_paths, held) => {
+    const draft = await tower.load()
+    const row = draft.roster.find((entry) => entry.missionId === 'M1' && entry.role === 'reviewer')
+    assert.ok(row, 'reviewer roster row exists')
+    row.reviewCommit = reviewTip
+    delete row.reviewCheckout
+    draft.revision += 1
+    draft.updatedAt = Date.now()
+    validateState(draft, tower.paths.state)
+    await tower.writeState(draft, held)
+  })
+  state = await tower.load()
+  const reviewerRow = state.roster.find((entry) => entry.missionId === 'M1' && entry.role === 'reviewer')
+  assert.ok(reviewerRow, 'reviewer roster row carries the recorded review commit')
+  // The reviewer records examination evidence and submits a clean verdict;
+  // both succeed on the legacy path without inheriting or fabricating bindings.
+  const run = await tower.recordTestRun({
+    missionId: 'M1',
+    source: { by: reviewerRow.name, role: 'reviewer', agentId: reviewerRow.agentId },
+    receipt: { ok: true, status: 'passed', name: 'reviewer checks', kind: 'checks', commit: reviewerRow.reviewCommit, tests: [{ name: 'manual-completed.test.mjs', status: 'passed' }], count: 1 },
+  })
+  assert.equal(run.id, 'run-1')
+  assert.equal(run.attemptId, undefined, 'legacy unbound evidence does not fabricate a worker attempt binding')
+  state = await tower.load()
+  assert.equal(state.missions[0].testRuns.length, 1, 'the reviewer evidence receipt is recorded')
+  assert.equal((state.plan.evidenceLog ?? []).some((entry) => entry.kind === 'evidence-run'), false)
+  const review = await reviewerReview(tower, 'M1', reviewerRow)
+  assert.equal(review.review.status, 'clean')
+  state = await tower.load()
+  assert.equal(state.reviews.length, 1)
+  assert.equal(state.reviews[0].status, 'clean')
+  assert.equal(state.reviews[0].attemptId, undefined, 'legacy review row stays unbound')
+  assert.equal(state.reviews[0].reviewerAttemptId, undefined)
+  assert.equal((state.plan.evidenceLog ?? []).some((entry) => entry.kind === 'review-verdict'), false)
+  // The legacy clean verdict still authorizes the existing auto-merge path.
+  await settleFakeWorker(tower, reviewerRow.name, { cause: 'report', state: 'inactive' })
+  tick = await tickScheduler(tower, { now: now + 300 })
+  state = await tower.load()
+  assert.deepEqual(tick.actions.map((entry) => `${entry.missionId}:${entry.kind}`), ['M1:merge'], JSON.stringify({ blocked: state.scheduler.blocked, pending: state.scheduler.pending, review: state.reviews[0] }))
+  state = await tower.load()
+  assert.equal(state.missions[0].status, 'merged')
+  assert.equal(merges.length, 1)
+  assert.doesNotThrow(() => validateState(structuredClone(state)))
+}
+
+test('F364-5 regression: scheduler reviewer on a manually completed plan node (no worker attempt) records evidence and a clean verdict, then merges', async () => {
+  await runUnboundReviewerScenario({ legacyPlan: false })
+})
+
+test('F364-5 regression: scheduler reviewer on a pre-#445 legacy completed plan node (no worker attempt, no ledgers) records evidence and a clean verdict, then merges', async () => {
+  await runUnboundReviewerScenario({ legacyPlan: true })
+})
+
 // --- real temporary Git repo + tower_script facade ---------------------------
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()

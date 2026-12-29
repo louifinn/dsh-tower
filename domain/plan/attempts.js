@@ -179,9 +179,12 @@ export function findPlanAttemptForActor(plan, missionId, actor, options = {}) {
  * progress (`tasks[].status`) is not plan-bearing input: tasks freeze as text
  * only, matching planDigest, so ordinary task_start/done/drop never mutates a
  * digest or invalidates the attempt's own evidence. Reviewer attempts also
- * freeze the subject worker-attempt tuple they examine. The snapshot is plan
- * content/metadata only: never raw prompts, transcripts, tool output,
- * credentials or runtime observations.
+ * freeze the subject worker-attempt tuple they examine: a reviewer snapshot
+ * cannot be built without a durable scheduler worker attempt, so no reviewer
+ * attempt is ever minted with an "unknown" subject. Nodes with no worker
+ * attempt (legacy/manual-completed) keep the legacy unbound review path and
+ * mint no reviewer attempt. The snapshot is plan content/metadata only: never
+ * raw prompts, transcripts, tool output, credentials or runtime observations.
  * @param {Record<string, any>} state
  * @param {string} missionId
  * @param {{ role: 'worker'|'reviewer', planRevision?: number }} options
@@ -201,9 +204,10 @@ export function canonicalPlanAttemptSnapshot(state, missionId, options) {
   const review = { policy: node.reviewPolicy, exemptionReason: node.reviewExemptionReason }
   if (isReviewerRole(role)) {
     const subject = latestWorkerPlanAttempt(plan, missionId)
-    review.subject = subject
-      ? { attemptId: subject.attemptId, planRevision: subject.planRevision, inputDigest: subject.inputDigest }
-      : { attemptId: RUNTIME_REF_UNKNOWN, planRevision: RUNTIME_REF_UNKNOWN, inputDigest: RUNTIME_REF_UNKNOWN }
+    if (!subject) {
+      throw new TypeError(`plan attempt snapshot for reviewer on mission ${String(missionId)} requires a durable scheduler worker attempt to examine`)
+    }
+    review.subject = { attemptId: subject.attemptId, planRevision: subject.planRevision, inputDigest: subject.inputDigest }
   }
   return /** @type {Record<string, any>} */ (canonicalizePlanValue({ ...node, planRevision, role, review }))
 }
@@ -228,22 +232,32 @@ export function ensurePlanAttemptLedger(plan) {
  * Append one new scheduler-owned attempt to the state draft. The caller holds
  * the state lock and persists the same draft before any Host call. A repeated
  * call for the same launch action returns the existing record instead of
- * minting a new id.
+ * minting a new id. A reviewer launch is only recorded when the node already
+ * has a durable scheduler worker attempt to examine; a legacy/manual-completed
+ * node with no worker attempt keeps the legacy unbound review path and returns
+ * `{ attempt: null, created: false }` without mutating the plan or consuming
+ * an attempt id/counter.
  * @param {Record<string, any>} state
  * @param {{ actionId: string, missionId: string, role: string, requestedAt?: number }} action
  * @param {number} now
- * @returns {{ attempt: Record<string, any>, created: boolean }}
+ * @returns {{ attempt: Record<string, any> | null, created: boolean }}
  */
 export function appendScheduledPlanAttempt(state, action, now) {
   if (!isPlainObject(state?.plan)) throw new TypeError('appendScheduledPlanAttempt requires plan state')
   const plan = state.plan
   const existing = planAttemptForAction(plan, { actionId: action.actionId, missionId: action.missionId, role: action.role })
   if (existing) return { attempt: existing, created: false }
-  ensurePlanAttemptLedger(plan)
   const mission = (Array.isArray(state.missions) ? state.missions : []).find((entry) => entry && entry.id === action.missionId)
   if (!mission) throw new TypeError(`scheduled attempt references unknown mission ${String(action.missionId)}`)
   const planRevision = Number.isInteger(plan.revision) ? plan.revision : 0
   if (planRevision < 1) throw new TypeError('scheduled attempt requires a committed plan revision')
+  if (isReviewerRole(action.role) && !latestWorkerPlanAttempt(plan, action.missionId)) {
+    // #445/F364-5: no subject-bound reviewer attempt can be minted without a
+    // durable scheduler worker attempt. Legacy/unbound nodes keep their
+    // historical reviewer launch (no attempt id, snapshot or evidence binding).
+    return { attempt: null, created: false }
+  }
+  ensurePlanAttemptLedger(plan)
   const snapshot = canonicalPlanAttemptSnapshot(state, action.missionId, { role: /** @type {'worker'|'reviewer'} */ (action.role) })
   const inputDigest = planAttemptSnapshotDigest(snapshot)
   const seq = plan.attemptSeq + 1

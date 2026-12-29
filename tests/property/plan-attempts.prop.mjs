@@ -56,11 +56,24 @@ test('property: canonical attempt snapshots are deterministic for equivalent inp
     assert.equal(workerA.review.policy, 'required-clean')
     assert.equal(Object.hasOwn(workerA, 'owner'), false)
     assert.equal(Object.hasOwn(workerA, 'notes'), false)
-    // Role is part of the frozen input identity; reviewer attempts also freeze
-    // the subject worker-attempt tuple.
-    const reviewer = canonicalPlanAttemptSnapshot(stateA, mission.id, { role: 'reviewer' })
+    // Role is part of the frozen input identity. Reviewer attempts freeze the
+    // concrete subject worker-attempt tuple they examine and are never minted
+    // with an unknown subject; a node with no durable worker attempt stays on
+    // the legacy/unbound review path and produces no reviewer attempt.
+    assert.throws(
+      () => canonicalPlanAttemptSnapshot(stateA, mission.id, { role: 'reviewer' }),
+      (error) => error instanceof TypeError && /requires a durable scheduler worker attempt/.test(error.message),
+    )
+    const withWorker = structuredClone(stateA)
+    const launched = appendScheduledPlanAttempt(withWorker, { actionId: 'act-prop-worker', missionId: mission.id, role: 'worker', requestedAt: 1000 }, 1000)
+    assert.equal(launched.created, true)
+    const reviewer = canonicalPlanAttemptSnapshot(withWorker, mission.id, { role: 'reviewer' })
     assert.equal(reviewer.role, 'reviewer')
-    assert.equal(reviewer.review.subject.attemptId, 'unknown')
+    assert.deepEqual(reviewer.review.subject, {
+      attemptId: launched.attempt.attemptId,
+      planRevision: launched.attempt.planRevision,
+      inputDigest: launched.attempt.inputDigest,
+    })
     assert.notEqual(planAttemptSnapshotDigest(reviewer), planAttemptSnapshotDigest(workerA))
     // A changed revision is a new input identity even when node content is same.
     const nextRevision = structuredClone({ ...stateA, plan: { ...stateA.plan, revision: revision + 1 } })
@@ -70,6 +83,28 @@ test('property: canonical attempt snapshots are deterministic for equivalent inp
     changed.missions[0].title = `${title.trim()} changed`
     assert.notEqual(planAttemptSnapshotDigest(canonicalPlanAttemptSnapshot(changed, mission.id, { role: 'worker' })), planAttemptSnapshotDigest(workerA))
   }), { numRuns: 80 })
+})
+
+test('property: reviewer launches without a durable worker attempt are never minted, never mutate plan state and never consume ids', () => {
+  const state = plannedState({ title: 'Reviewer without worker' })
+  const before = structuredClone(state)
+  const unbound = appendScheduledPlanAttempt(state, { actionId: 'act-prop-review-unbound', missionId: 'M1', role: 'reviewer', requestedAt: 1000 }, 2000)
+  assert.equal(unbound.created, false)
+  assert.equal(unbound.attempt, null)
+  assert.deepEqual(state, before, 'an unbound legacy reviewer launch mints no attempt and does not initialize attempt ledgers/counters')
+  // Once a durable worker attempt exists, the reviewer attempt freezes that
+  // concrete subject and receives the next monotonic id.
+  const worker = appendScheduledPlanAttempt(state, { actionId: 'act-prop-worker', missionId: 'M1', role: 'worker', requestedAt: 1000 }, 2000)
+  assert.equal(worker.created, true)
+  const reviewer = appendScheduledPlanAttempt(state, { actionId: 'act-prop-review', missionId: 'M1', role: 'reviewer', requestedAt: 1001 }, 3000)
+  assert.equal(reviewer.created, true)
+  assert.equal(reviewer.attempt.seq, worker.attempt.seq + 1)
+  assert.deepEqual(reviewer.attempt.inputSnapshot.review.subject, {
+    attemptId: worker.attempt.attemptId,
+    planRevision: worker.attempt.planRevision,
+    inputDigest: worker.attempt.inputDigest,
+  })
+  assert.doesNotThrow(() => validateState(structuredClone(state)))
 })
 
 test('property: survey attempts freeze survey plan-bearing inputs with worker role and survey missionKind', () => {
