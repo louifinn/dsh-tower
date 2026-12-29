@@ -22,7 +22,7 @@ import {
   reconcileMissionOnDeath,
 } from './attempts.js'
 import { closeTurnInState, openTurnInState } from './turns.js'
-import { settlePlanAttemptInState } from '../domain/plan/attempts.js'
+import { planAttemptBoundToRosterRow, settlePlanAttemptInState } from '../domain/plan/attempts.js'
 import { linkWorktreeDependencies } from './dependency-links.js'
 import { describeModelAssignment, isValidModelAssignment } from '../domain/routing/provenance.js'
 export { linkTargetIdentity, linkTargetKeepReason } from './dependency-links.js'
@@ -215,15 +215,20 @@ export async function recordInterrupt(tower, input) {
     const now = Date.now()
     applyInterrupt(entry, input, now)
     endAttemptForInterrupt(state, input, entry, now, lastTip)
-    // #446: wake-created plan attempts have no operational attempt row, so the
-    // authoritative interrupt also settles the matching active plan attempt.
-    settlePlanAttemptInState(state, {
-      missionId: entry.missionId,
-      role: entry.role,
-      outcome: 'interrupted',
-      at: now,
-      detail: `tower_interrupt closed the plan attempt for ${entry.name}`,
-    })
+    // #446/R481 F365-2: settle only the durable plan attempt explicitly bound
+    // to THIS roster row (entry.planAttemptId, or an active attempt whose
+    // runtimeRefs name this row's agent when unstamped). Never fall back to
+    // mission/role: an older quiet predecessor row must not terminalise a newer
+    // live attempt or free its shared capacity.
+    const boundPlanAttempt = planAttemptBoundToRosterRow(state.plan, entry)
+    if (boundPlanAttempt && boundPlanAttempt.state === 'active') {
+      settlePlanAttemptInState(state, {
+        attemptId: boundPlanAttempt.attemptId,
+        outcome: 'interrupted',
+        at: now,
+        detail: `tower_interrupt closed the plan attempt bound to ${entry.name}`,
+      })
+    }
     // #295: the terminal interrupt also closes the turn it stopped, in the same
     // write. `endAttemptInState` already closes it when an open attempt exists;
     // this covers a row whose attempt ledger is silent (a wake turn).
@@ -386,6 +391,14 @@ export async function reconcileWokenTurn(tower, input) {
         const generation = (mission.ownerGeneration ?? 0) + 1
         mission.ownerGeneration = generation
         mission.owner = entry.name
+        // #446/R481 F365-1: only a Host-confirmed wake delivery reaches this
+        // transaction. Clearing the operator gate here (rather than at durable
+        // registration) means failed/timed-out wakes leave paused/blocked/
+        // completed gate state untouched and retryable.
+        const priorStatus = mission.status
+        mission.status = 'active'
+        if (priorStatus === 'paused') delete mission.pauseCause
+        if (priorStatus === 'blocked') mission.blockers = []
         mission.updatedAt = now
       }
     }

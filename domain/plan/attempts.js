@@ -174,6 +174,37 @@ export function findPlanAttemptForActor(plan, missionId, actor, options = {}) {
 }
 
 /**
+ * Resolve the durable plan attempt explicitly bound to one roster row for an
+ * interrupt/terminal write. Never falls back to mission/role: a row's stamped
+ * `planAttemptId` is authoritative when present (even if stale/terminal), and
+ * only an un-stamped row may match an active attempt by its runtimeRefs agent
+ * identity. Returns null when no safe binding exists.
+ * @param {any} plan
+ * @param {any} row
+ * @returns {Record<string, any> | null}
+ */
+export function planAttemptBoundToRosterRow(plan, row) {
+  if (!isPlainObject(row) || !isNonEmptyString(row.missionId)) return null
+  if (isNonEmptyString(row.planAttemptId)) {
+    const bound = planAttemptById(plan, row.planAttemptId)
+    if (!bound || bound.missionId !== row.missionId) return null
+    if (isNonEmptyString(row.role) && bound.role !== row.role) return null
+    return bound
+  }
+  const agentId = isNonEmptyString(row.agentId) ? row.agentId : ''
+  if (!agentId) return null
+  const log = planAttemptLog(plan)
+  for (let index = log.length - 1; index >= 0; index -= 1) {
+    const attempt = log[index]
+    if (!attempt || attempt.missionId !== row.missionId || attempt.state !== 'active') continue
+    if (isNonEmptyString(row.role) && attempt.role !== row.role) continue
+    const refs = isPlainObject(attempt.runtimeRefs) ? attempt.runtimeRefs : {}
+    if (refs.agentId === agentId) return attempt
+  }
+  return null
+}
+
+/**
  * Canonical plan-bearing execution input for one node at one revision. It
  * extends #444's canonical plan node with the frozen planRevision, execution
  * role and the review policy/object governing the execution. Mutable task
@@ -661,6 +692,15 @@ export function replayPlanAttempt(plan, attemptId, options = {}) {
   if (!attempt || (!operator && !planAttemptVisibleToActor(attempt, options.actor))) {
     return { available: false, attemptId: typeof attemptId === 'string' ? attemptId : 'unknown', reason: 'not-retained-or-not-visible' }
   }
+  // ADR 0033 §7: workers/reviewers see only their own attempt identity, frozen
+  // input/digest and necessary state. Operator/manual ownership narratives
+  // (actor, role, call ref, bounded reason) stay operator-only; scheduler
+  // system identity may remain, but its call ref is redacted too.
+  const ownershipHistory = operator
+    ? structuredClone(attempt.ownershipHistory)
+    : attempt.ownershipHistory.map((entry) => entry.owner === 'scheduler'
+      ? { action: entry.action, owner: entry.owner, actor: 'scheduler', role: 'scheduler', at: entry.at }
+      : { action: entry.action, owner: entry.owner, actor: 'redacted', role: 'redacted', at: entry.at })
   return {
     available: true,
     attemptId: attempt.attemptId,
@@ -683,6 +723,6 @@ export function replayPlanAttempt(plan, attemptId, options = {}) {
     ...(attempt.terminalCode !== undefined ? { terminalCode: attempt.terminalCode } : {}),
     dispatchOutcome: attempt.dispatchOutcome,
     runtimeRefs: structuredClone(attempt.runtimeRefs),
-    ownershipHistory: structuredClone(attempt.ownershipHistory),
+    ownershipHistory,
   }
 }

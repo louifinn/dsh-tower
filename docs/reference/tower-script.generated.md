@@ -58,8 +58,8 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `mission.plan` | admin | tower | no | no | core | tower only | Create a plan of missions in one state transaction. |
 | `mission.list` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | List missions, newest page first. |
 | `mission.get` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read one mission detail with review projection. |
-| `mission.update` | write | tower, worker, survey, survey-sandbox | no | no | core | tower or the mission owning worker/survey; landing edits are tower-only | Update one mission: tasks, metadata and checkpoints; lifecycle patches are refused on plan-bearing nodes and must use hotEdit, scheduler gates or ownership-aware execution. |
-| `mission.updateMany` | admin | tower | no | no | core | tower only | Atomically update several missions in one call; lifecycle patches on plan-bearing nodes are refused per item. |
+| `mission.update` | write | tower, worker, survey, survey-sandbox | no | no | core | tower or the mission owning worker/survey; landing edits are tower-only | Update one mission: tasks, metadata and checkpoints; lifecycle or plan-bearing scope patches are refused on plan-bearing nodes and must use hotEdit, scheduler gates or ownership-aware execution. |
+| `mission.updateMany` | admin | tower | no | no | core | tower only | Atomically update several missions in one call; lifecycle or plan-bearing scope patches on plan-bearing nodes are refused per item. |
 | `mission.accept` | admin | tower | no | yes | core | tower only; synchronous human acceptance gate | Record human acceptance of an artifact mission at its committed tip. |
 | `mission.complete` | action | tower, worker, survey, survey-sandbox | yes | no | core | owning worker/survey (tower break-glass subject to state checks) | Report mission completion; default async through the durable job layer. |
 | `mission.diff` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the bounded mission branch patch or file stats. |
@@ -256,7 +256,7 @@ Read one mission detail with review projection. Access: `read`; roles: tower, wo
 
 ### `mission.update`
 
-Update one mission: tasks, metadata and checkpoints; lifecycle patches are refused on plan-bearing nodes and must use hotEdit, scheduler gates or ownership-aware execution. Access: `write`; roles: tower, worker, survey, survey-sandbox; ownership: tower or the mission owning worker/survey; landing edits are tower-only.
+Update one mission: tasks, metadata and checkpoints; lifecycle or plan-bearing scope patches are refused on plan-bearing nodes and must use hotEdit, scheduler gates or ownership-aware execution. Access: `write`; roles: tower, worker, survey, survey-sandbox; ownership: tower or the mission owning worker/survey; landing edits are tower-only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
@@ -271,7 +271,7 @@ Update one mission: tasks, metadata and checkpoints; lifecycle patches are refus
 | `taskAdd` | no | array (items: string) | Append 1-20 open task strings. |
 | `taskStart` | no | string | Start the first task containing this text. |
 | `taskStop` | no | string | Return the in-progress task to open. |
-| `scope` | no | any | Full relative-glob array or additive { add, remove } patch. |
+| `scope` | no | any | Full relative-glob array or additive { add, remove } patch. On plan-bearing nodes generic scope patches are refused because they can reopen completed work without an accepted revision; use mission.hotEdit retask scope instead. |
 | `allowMissingScope` | no | boolean | Accept scope entries matching no tracked file yet. |
 | `deferred` | no | boolean | Tower: step a planned/active mission out of the overlap check, or false to rejoin. |
 | `widen` | no | object | Tower: how a scope widen treats conflicting neighbours. |
@@ -283,7 +283,7 @@ Update one mission: tasks, metadata and checkpoints; lifecycle patches are refus
 
 ### `mission.updateMany`
 
-Atomically update several missions in one call; lifecycle patches on plan-bearing nodes are refused per item. Access: `admin`; roles: tower; ownership: tower only.
+Atomically update several missions in one call; lifecycle or plan-bearing scope patches on plan-bearing nodes are refused per item. Access: `admin`; roles: tower; ownership: tower only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|

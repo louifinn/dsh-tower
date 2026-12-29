@@ -6,7 +6,7 @@ import { ACTIVITY, activityUnknownReason, classifyActivity, isNotResumable, notR
 import { observeDelivery } from '../host/tool-observers.js'
 import { abortRace, cancelledError, isCancelled } from '../host/tool-deadline.js'
 import { resolvedRepoRoot } from '../host/tool-repo.js'
-import { preflightPlanWake, registerManualWakeAttempt } from '../app/plan-ownership.js'
+import { preflightPlanWake, registerManualWakeAttempt, settleFailedManualWakeAttempt } from '../app/plan-ownership.js'
 export const SEND_DELIVERY_DEADLINE_MS = 20000
 const TOOL = 'tower_send', PHASE = 'deliver'
 const DELIVERED = Symbol('delivered'), DEADLINE = Symbol('deadline')
@@ -21,21 +21,15 @@ const timeoutReceipt = (target, waitedMs, interrupted) => ({
   details: { deadlineMs: SEND_DELIVERY_DEADLINE_MS, waitedMs, phase: PHASE },
 })
 const recordSend = (tower, target, message, outcome, waitedMs) => tower.appendActivity({
-  at: Date.now(), type: 'send', phase: PHASE, outcome, target, messageId: message.id,
-  deadlineMs: SEND_DELIVERY_DEADLINE_MS, waitedMs,
-  text: outcome === 'timeout'
-    ? `delivery to ${target} did not answer within ${SEND_DELIVERY_DEADLINE_MS} ms (message ${message.id} is persisted; no wake was claimed)`
-    : `delivery to ${target} was cancelled after ${waitedMs} ms (message ${message.id} is persisted)`,
+  at: Date.now(), type: 'send', phase: PHASE, outcome, target, messageId: message.id, deadlineMs: SEND_DELIVERY_DEADLINE_MS, waitedMs,
+  text: outcome === 'timeout' ? `delivery to ${target} did not answer within ${SEND_DELIVERY_DEADLINE_MS} ms (message ${message.id} is persisted; no wake was claimed)` : `delivery to ${target} was cancelled after ${waitedMs} ms (message ${message.id} is persisted)`,
 })
 async function awaitDelivery(subagents, exec, entry, text, startedAt) {
   const facts = { tool: TOOL, phase: PHASE, startedAt }
   if (isCancelled(exec?.signal)) throw cancelledDelivery(exec?.signal?.reason, 0, startedAt)
   const aborted = abortRace(exec?.signal, facts)
   let timer = null
-  const deadline = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(DEADLINE), SEND_DELIVERY_DEADLINE_MS)
-    timer?.unref?.()
-  })
+  const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve(DEADLINE), SEND_DELIVERY_DEADLINE_MS); timer?.unref?.() })
   const delivery = Promise.resolve().then(() =>
     subagents.sendMessage(exec.agent, entry.agentId, [{ type: 'text', text }], { signal: exec.signal }))
   delivery.catch(() => {}) // a race the deadline wins must not leave a crashing rejection behind
@@ -143,22 +137,27 @@ export function registerSendTool(ctx, deps) {
           if (!interrupted && state === ACTIVITY.stopped && wake) {
             planReceipt = await registerManualWakeAttempt(tower, { missionId: entry.missionId, role: entry.role, actor, ref: message.id, config: tower.config, rosterName: entry.name, agentId: entry.agentId, requestToken: message.id, ...(typeof args.reason === 'string' ? { reason: args.reason } : {}) })
           }
+          // #446/R481 F365-1: a failed/timed-out/cancelled wake must not leave its pre-registered manual attempt active.
+          const abandonWake = (code, detail) => planReceipt ? settleFailedManualWakeAttempt(tower, { attemptId: planReceipt.planAttemptId, missionId: entry.missionId, code, detail }).catch(() => {}) : Promise.resolve()
           try {
             if (!(await awaitDelivery(subagents, exec, entry, `[tower inbox ${message.id}] ${message.subject}\n\n${message.body}`, startedAt))) {
-              // #296: the host never answered. The message is persisted and the row is untouched.
+              // #296: the host never answered. The message is persisted, the row and node gate are untouched.
               const waitedMs = Math.max(0, Date.now() - startedAt)
+              await abandonWake('send-timeout', `wake delivery to ${targetName} timed out after ${SEND_DELIVERY_DEADLINE_MS} ms; the message stays persisted and no wake is claimed`)
               await recordSend(tower, targetName, message, 'timeout', waitedMs)
               results.push(timeoutReceipt(targetName, waitedMs, interrupted))
               continue
             }
           } catch (error) {
-            if (error instanceof TowerToolError && error.code === 'cancelled') {
+            const cancelled = error instanceof TowerToolError && error.code === 'cancelled'
+            const detail = String(error?.message ?? error)
+            const unresumable = wake && state === ACTIVITY.stopped && isNotResumable(error)
+            await abandonWake(cancelled ? 'send-cancelled' : unresumable ? 'agent-not-resumable' : 'delivery-failed', `wake delivery to ${targetName} ${cancelled ? 'was cancelled' : 'failed'}: ${detail}`)
+            if (cancelled) {
               // #296/#245: record the abort once, then stop before recordDelivery.
               await recordSend(tower, targetName, message, 'cancelled', Number(/** @type {any} */ (error).details?.waitedMs) || 0).catch(() => {})
               throw error
             }
-            const detail = String(error?.message ?? error)
-            const unresumable = wake && state === ACTIVITY.stopped && isNotResumable(error)
             if (unresumable) notResumable.push(targetName)
             const tail = unresumable
               ? 'the message is persisted but wake cannot start a turn'

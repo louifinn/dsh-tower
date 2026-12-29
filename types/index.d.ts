@@ -2007,7 +2007,10 @@ export interface PlanAttemptPage {
   scope: 'operator' | 'own-attempts'
 }
 
-/** #445: result of `mission.planDag({ attemptId })` — own/operator frozen attempt replay, or unavailable without leaking another attempt. */
+/**
+ * #445/#446: result of `mission.planDag({ attemptId })` — own/operator frozen attempt replay, or unavailable without leaking another attempt.
+ * Operator replay keeps the complete `ownershipHistory`; a worker/reviewer own-attempt replay redacts operator/manual actor, role, call ref and bounded reason per ADR 0033 §7.
+ */
 export type PlanAttemptReplay =
   | PlanAttemptRecord & { available: true }
   | { available: false; attemptId: string; reason: 'not-retained-or-not-visible' }

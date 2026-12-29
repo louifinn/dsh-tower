@@ -13,6 +13,7 @@ import { ROSTER_INACTIVE_STATES } from '../vocabulary.js'
 import { isPlainObject } from './state.js'
 import { planReviewGate } from './review.js'
 import {
+  PLAN_SNAPSHOT_NODE_KEYS,
   canonicalPlanInputNode,
   canonicalPlanJson,
 } from './revisions.js'
@@ -20,7 +21,6 @@ import {
   PLAN_ATTEMPT_ROLES,
   PLAN_ATTEMPT_TOKEN_MAX,
   PLAN_ATTEMPT_VALUE_MAX,
-  attemptMatchesCurrentPlanNode,
   canonicalPlanAttemptSnapshot,
   ensurePlanAttemptLedger,
   latestPlanAttempt,
@@ -296,23 +296,65 @@ function requireOperator(actor, missionId) {
   return { actor: clip(name, ACTOR_MAX), role: String(actor.role) }
 }
 
-/** @param {any} state @param {any} mission @returns {boolean} */
+/**
+ * Canonical plan-bearing input for one node as recorded in an accepted
+ * revisionLog snapshot. Revision snapshots retain planned task status; the
+ * execution input comparison strips it exactly like attempt snapshots do.
+ * @param {any} node
+ * @returns {Record<string, any>}
+ */
+function acceptedRevisionNodeInput(node) {
+  return canonicalPlanInputNode(node, { priority: node?.priority })
+}
+
+/** @param {any} plan @param {string} missionId @returns {string | null} */
+function acceptedRevisionNodeJson(plan, missionId) {
+  const log = Array.isArray(plan?.revisionLog) ? plan.revisionLog : []
+  for (let index = log.length - 1; index >= 0; index -= 1) {
+    const record = log[index]
+    if (!record || record.revision !== plan.revision || !isObject(record.snapshot)) continue
+    const nodes = Array.isArray(record.snapshot.nodes) ? record.snapshot.nodes : []
+    const node = nodes.find((entry) => entry && entry.id === missionId)
+    return node ? canonicalPlanJson(acceptedRevisionNodeInput(node)) : null
+  }
+  return null
+}
+
+/** @param {Record<string, any>} attempt @param {string} acceptedJson @returns {boolean} */
+function attemptInputMatchesAcceptedRevision(attempt, acceptedJson) {
+  if (!isObject(attempt?.inputSnapshot)) return false
+  /** @type {Record<string, any>} */
+  const frozen = {}
+  for (const key of PLAN_SNAPSHOT_NODE_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(attempt.inputSnapshot, key)) frozen[key] = attempt.inputSnapshot[key]
+  }
+  return canonicalPlanJson(frozen) === acceptedJson
+}
+
+/**
+ * A completed node has fresh work only when accepted plan revisions prove it:
+ * the current accepted revisionLog snapshot for this node must differ from the
+ * latest durable worker attempt's frozen input (or, with no durable worker
+ * attempt, from the first accepted snapshot). Mutable live mission fields that
+ * a legacy/generic writer changed outside a revision never qualify.
+ * @param {any} state @param {any} mission @returns {boolean}
+ */
 function completedNodeHasFreshWork(state, mission) {
   const plan = state?.plan
-  if (!isPlainObject(plan)) return false
+  if (!isPlainObject(plan) || !Number.isInteger(plan.revision) || plan.revision < 1) return false
+  const acceptedJson = acceptedRevisionNodeJson(plan, mission.id)
+  if (acceptedJson === null) return false
   const latest = latestWorkerPlanAttempt(plan, mission.id)
   if (latest) {
-    return Number.isInteger(plan.revision) && plan.revision > latest.planRevision && !attemptMatchesCurrentPlanNode(state, latest)
+    if (!(Number.isInteger(latest.planRevision) && plan.revision > latest.planRevision)) return false
+    return !attemptInputMatchesAcceptedRevision(latest, acceptedJson)
   }
+  if (plan.revision < 2) return false
   const log = Array.isArray(plan.revisionLog) ? plan.revisionLog : []
-  if (!Number.isInteger(plan.revision) || plan.revision < 2 || log.length === 0) return false
   const firstNodes = Array.isArray(log[0]?.snapshot?.nodes) ? log[0].snapshot.nodes : []
   const first = firstNodes.find((node) => node && node.id === mission.id)
   if (!first) return false
-  const prior = (Array.isArray(plan.graph?.nodes) ? plan.graph.nodes : []).find((node) => node && node.id === mission.id)
-  const before = canonicalPlanInputNode(first, { priority: first.priority })
-  const now = canonicalPlanInputNode(mission, { priority: prior?.priority })
-  return canonicalPlanJson(before) !== canonicalPlanJson(now)
+  return canonicalPlanJson(acceptedRevisionNodeInput(first)) !== acceptedJson
 }
 
 /**
@@ -523,19 +565,18 @@ export function appendManualPlanAttempt(state, input) {
     dispatchOutcome: 'unknown',
   }
   plan.attemptLog.push(attempt)
-  if (isWorkerRole(role)) {
+  if (isWorkerRole(role) && input.source !== 'wake') {
     const priorStatus = mission.status
     // Fresh spawn / warm resume on a planned node let their existing success
     // writes activate the mission (so pre-activation cancellations roll back to
-    // planned). Wake is the sole writer of gate clearing for blocked nodes;
-    // classic spawn lets recordSpawn clear worker-died blockers with its audit.
+    // planned). Classic spawn lets recordSpawn clear worker-died blockers with
+    // its audit. Wake (#446/R481 F365-1) is deliberately not gated here: its
+    // registration only reserves durable ownership, and reconcileWokenTurn
+    // clears the paused/blocked/completed gate in the same transaction that
+    // records successful delivery, so a failed/timed-out Host wake leaves both
+    // the gate and the retry path untouched while the attempt settles failed.
     const onlyWorkerDiedBlockers = priorStatus === 'blocked' && Array.isArray(mission.blockers) && mission.blockers.length > 0 && mission.blockers.every((entry) => String(entry).includes('worker-died'))
-    if (input.source === 'wake') {
-      mission.status = 'active'
-      if (priorStatus === 'paused') delete mission.pauseCause
-      if (priorStatus === 'blocked') mission.blockers = []
-      mission.updatedAt = now
-    } else if (priorStatus === 'paused' || priorStatus === 'completed' || (priorStatus === 'blocked' && !onlyWorkerDiedBlockers)) {
+    if (priorStatus === 'paused' || priorStatus === 'completed' || (priorStatus === 'blocked' && !onlyWorkerDiedBlockers)) {
       mission.status = 'active'
       if (priorStatus === 'paused') delete mission.pauseCause
       if (priorStatus === 'blocked') mission.blockers = []

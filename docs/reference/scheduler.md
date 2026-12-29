@@ -896,6 +896,11 @@ its additive response with:
   snapshot/digest/runtimeRefs/ownershipHistory }` for an operator or the
   caller's own attempt; another/unknown attempt reports `{ available: false,
   attemptId, reason: "not-retained-or-not-visible" }` without identity leak.
+  Operator replay keeps the complete `ownershipHistory` audit. A non-operator
+  own-attempt replay applies the ADR 0033 §7 boundary: manual/operator acquire
+  entries replace `actor`/`role` with `redacted` and omit `ref` and `reason`;
+  scheduler-owned entries keep only the system identity and time, never a call
+  reference or operator narrative.
 - `planEvidence`: `{ total, offset, limit, entries, truncated, nextOffset,
   omitted, evidenceSeq, scope }`. Entry bodies are opt-in (`evidenceOffset`/
   `evidenceLimit`) so the combined default `planDag` response stays inside the
@@ -923,8 +928,9 @@ attempt evidence rows. A reviewer record is bound to the worker subject in
 `attemptId` but named the producing reviewer in `reviewerAttemptId`/
 `producerAttemptId`; the producing reviewer therefore sees that record while
 other worker evidence rows stay hidden, and reviewer/producer identities,
-`source`/`actionId`/`authorizationRef` plus operator-only narratives are
-stripped from non-operator projections. Full role-separated audit/doctor views
+`source`/`actionId`/`authorizationRef` plus operator-only narratives
+(including manual `ownershipHistory` actor/role/ref/reason) are stripped or
+redacted from non-operator projections. Full role-separated audit/doctor views
 remain later tickets. The measured surface baseline (config keys, sections,
 tools, components) is unchanged: only additive optional fields on the existing
 `mission.planDag`/`mission.schedulerStatus` read contracts changed;
@@ -954,19 +960,36 @@ eligible wake receipts also carry `planOwner`, `planRevision` and `inputDigest`.
 Plain steering of a running owned attempt is ownership-neutral: it delivers the
 message, does not alter owner/attempt identity/revision/snapshot and creates no
 attempt. The existing `attemptId` spawn token remains the caller's idempotency
-token, distinct from the durable `planAttemptId`.
+token, distinct from the durable `planAttemptId`. Once a fresh/manual wake or
+warm-resume activation is accepted, opening/linking its turn binds the
+attempt's `runtimeRefs` (operational attempt, roster/agent, turn) and records
+`dispatchOutcome: "accepted"`; a rejected dispatch is never rewritten as
+accepted.
 
 Eligibility is fail-closed on plan-bearing nodes:
 
-- planned, paused and blocked nodes may start a manual attempt; an operator
-  wake/reactivation clears the node's scheduling gate state (`paused`/`pauseCause`
-  or `blockers`) and sets the worker node active in the registration transaction;
-- completed nodes accept new manual work only when an accepted future plan
-  revision (for example append-only `retask` tasks through `mission.hotEdit`)
-  changed the node's plan-bearing input after the prior worker attempt (or the
-  initial revision snapshot); an unchanged/completed node is refused with
-  guidance to append future tasks, and a revision that only annotates the node
-  or edits other nodes does not qualify;
+- planned, paused and blocked nodes may start a manual attempt. Registration
+  writes only the durable ownership record and never opens the gate early. An
+  operator wake clears the node's scheduling gate state (`paused`/`pauseCause`
+  or `blockers`) and sets the worker node active only in the post-delivery
+  `reconcileWokenTurn` transaction for the confirmed wake. If Host delivery
+  rejects (including `agent-not-resumable`), times out or is cancelled, the
+  pre-registered wake attempt settles `terminal`/`failed` with
+  `dispatchOutcome: "failed"` and a bounded `terminalCode`/`terminalDetail`, its
+  roster link is removed, and the original gate/status is left untouched so
+  the same stopped row can be retried once the Host recovers; no active orphan
+  attempt or permanently blocked gate remains;
+- completed nodes accept new manual work only when accepted plan revisions
+  prove new work for this node. Freshness compares the authoritative current
+  `plan.revisionLog` snapshot node's canonical plan-bearing input against the
+  latest durable worker attempt's frozen node input (or against the first
+  accepted snapshot when no worker attempt exists) and requires the plan
+  revision to be newer than the attempt. Mutable live mission fields written by
+  legacy/generic paths are never evidence: an unrelated revision, an
+  annotation-only edit, another node's retitle or live drift in
+  tasks/scope/deferred/landing cannot qualify. A genuine accepted `retask`
+  through `mission.hotEdit` that changes this node's canonical input does.
+  An unchanged/completed node is refused with guidance to append future tasks;
 - `merged`/`abandoned` terminal nodes are refused without writes or Host side
   effects;
 - a raw `active` node with no durable attempt/ownership provenance is refused as
@@ -996,13 +1019,20 @@ Eligibility is fail-closed on plan-bearing nodes:
   remaining slots; a live attempt never frees a slot merely by becoming manual.
 
 Generic `mission.update` and `mission.updateMany` lifecycle patches (`status`,
-`clearBlockers`/`clear_blockers`, `blocker`) on plan-bearing nodes are refused
-with `invalid-transition` and `details.reason: "plan-lifecycle-owned"` plus
-guidance toward `mission.hotEdit`, scheduler gates and ownership-aware
-`agent.spawn`/wake/warm-resume operations. Generic metadata, task progress,
-acceptance and ordinary hot edits remain allowed; all-or-nothing bulk updates
-leave no partial write. Non-plan legacy missions keep their status-patch
-behavior.
+`clearBlockers`/`clear_blockers`, `blocker`, and plan-bearing `scope`) on
+plan-bearing nodes are refused with `invalid-transition` and
+`details.reason: "plan-lifecycle-owned"` plus guidance toward
+`mission.hotEdit`, scheduler gates and ownership-aware
+`agent.spawn`/wake/warm-resume operations. Generic scope is refused because it
+could reopen a completed node or rewrite planned input without an accepted
+revision; use `mission.hotEdit` `retask` scope instead. Generic metadata, task
+progress, acceptance and ordinary hot edits remain allowed; all-or-nothing
+bulk updates leave no partial write. Non-plan legacy missions keep their
+status-patch behavior. Terminating a roster row (`tower_interrupt`) settles
+only the plan attempt explicitly bound to that row (`planAttemptId`, or an
+active attempt whose `runtimeRefs` name the row's agent when unstamped) and
+never falls back to mission/role, so interrupting an older quiet predecessor
+cannot terminalise or free the capacity of a newer live attempt.
 
 `ownershipHistory` records the manual acquire action as
 `{action:"acquire", owner:"manual", actor, role, at, ref, reason?}` validated

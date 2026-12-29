@@ -11,7 +11,7 @@ import {
   checkManualPlanAttemptEligibility,
   isPlanBearingMission,
 } from '../domain/plan/ownership.js'
-import { latestWorkerPlanAttempt } from '../domain/plan/attempts.js'
+import { latestWorkerPlanAttempt, planAttemptById, settlePlanAttemptInState } from '../domain/plan/attempts.js'
 
 /**
  * Register the durable plan attempt for a fresh/recreated operational spawn
@@ -62,11 +62,15 @@ export async function assertFacadePlanLifecyclePatch(tower, method, legacy) {
       ...(item.status !== undefined ? ['status'] : []),
       ...(item.clear_blockers === true || item.clearBlockers === true ? ['clearBlockers'] : []),
       ...(item.blocker !== undefined ? ['blocker'] : []),
+      // Generic scope patches can reopen a completed plan node or rewrite plan
+      // content without an accepted revision (#446/R481 F365-3). Scope is
+      // plan-bearing input and must travel through mission.hotEdit retask.
+      ...(item.scope !== undefined ? ['scope'] : []),
     ]
     if (fields.length === 0) continue
     throw new TowerToolError(
       'invalid-transition',
-      `mission ${missionId} is a plan-bearing node; direct generic lifecycle patch (${fields.join(', ')}) is refused because mission.update/updateMany cannot start, retry, reopen, pause-as-owner or transfer execution. Use mission.hotEdit for ordinary planning edits, mission.pauseScheduler/resumeScheduler or mission.hotEdit pause/resume for scheduling gates, and agent.spawn/wake/warm-resume (ownership-aware) for execution; no state changed`,
+      `mission ${missionId} is a plan-bearing node; direct generic lifecycle/plan-bearing patch (${fields.join(', ')}) is refused because mission.update/updateMany cannot start, retry, reopen, pause-as-owner or transfer execution or rewrite planned scope. Use mission.hotEdit for ordinary planning edits (retask/retitle/scope), mission.pauseScheduler/resumeScheduler or mission.hotEdit pause/resume for scheduling gates, and agent.spawn/wake/warm-resume (ownership-aware) for execution; no state changed`,
       { details: { reason: 'plan-lifecycle-owned', missionId, fields } },
     )
   }
@@ -120,6 +124,62 @@ export async function registerManualPlanAttempt(tower, input) {
     return registered
   })
   return attempt
+}
+
+/**
+ * Settle a manually-owned wake attempt as failed when Host delivery rejects,
+ * times out or is cancelled (#446/R481 F365-1). The wake gate was never
+ * mutated before delivery, so the blocked/paused/completed node stays exactly
+ * as it was and remains retryable; the failed attempt no longer consumes the
+ * shared live-worker slot and its roster link is removed in the same write.
+ * Only an active manual attempt on the matching mission is settled; repeats
+ * are idempotent and mismatched ids are ignored.
+ * @param {any} tower
+ * @param {{ attemptId: string, missionId: string, detail: string, code?: string }} input
+ */
+export async function settleFailedManualWakeAttempt(tower, input) {
+  if (typeof input?.attemptId !== 'string' || input.attemptId.length === 0) return null
+  return tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    const now = Date.now()
+    const attempt = planAttemptById(state?.plan, input.attemptId)
+    if (!attempt || attempt.owner !== 'manual' || attempt.missionId !== input.missionId) return null
+    let changed = false
+    if (attempt.state === 'active') {
+      const detail = typeof input.detail === 'string' && input.detail.trim().length > 0
+        ? input.detail.trim()
+        : `wake delivery on ${attempt.missionId} failed before the Host confirmed the turn`
+      const settled = settlePlanAttemptInState(state, {
+        attemptId: attempt.attemptId,
+        outcome: 'failed',
+        at: now,
+        detail,
+        ...(typeof input.code === 'string' && input.code.length > 0 ? { code: input.code } : {}),
+        dispatchOutcome: 'failed',
+      })
+      changed = settled.changed
+    }
+    if (attempt.state === 'terminal') {
+      for (const row of Array.isArray(state.roster) ? state.roster : []) {
+        if (row && row.planAttemptId === attempt.attemptId) {
+          delete row.planAttemptId
+          changed = true
+        }
+      }
+    }
+    if (!changed) return attempt
+    state.revision = (Number.isInteger(state.revision) ? state.revision : 0) + 1
+    state.updatedAt = now
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+    await tower.appendActivity({
+      at: now,
+      type: 'plan.ownership',
+      missionId: attempt.missionId,
+      text: `manual plan attempt ${attempt.attemptId} settled ${String(attempt.terminalOutcome)} after failed wake delivery (${String(input.code ?? 'delivery-failed')})`,
+    }).catch(() => {})
+    return attempt
+  })
 }
 
 /** Register a stopped/ended worker wake and return its additive public receipt. */
