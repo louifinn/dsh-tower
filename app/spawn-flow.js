@@ -1,12 +1,12 @@
-// #264: the in-queue spawn dispatch (fresh default, takeover, or worker
-// context). Extracted from tools/spawn.js so the tool stays a thin registration
-// under the 40-200 line contract and app logic stays under the 800-line ceiling.
+// #264: in-queue spawn dispatch (fresh, takeover or worker context), extracted
+// from tools/spawn.js to keep the thin-tool cap and 800-line app ceiling.
 import { TowerToolError } from '../domain/errors.js'
 import { SPAWN_ENVIRONMENT, SPAWN_OP } from '../domain/vocabulary.js'
 import { spawnWithWorkerContext } from './spawn-context.js'
 import { assertAttemptTokenAvailable, resolveWorkerContextTarget } from './spawn-environment.js'
 import { precheckSpawnServices, precheckWorkerOwnership, resolveRosterName } from './spawn-prechecks.js'
 import { activateAndRecordSpawn, buildAgentOptions, provisionRefusalSafe } from './spawn-support.js'
+import { preflightManualPlanAttempt } from './plan-ownership.js'
 
 /**
  * Merge two bounded catalog observations (same-mission live rows plus the
@@ -76,7 +76,7 @@ export async function dispatchSpawnInQueue(input) {
       tower, ctx, config, preset, actor, exec, inspectLeases, leaseComponent,
     })
     return spawnWithWorkerContext({
-      tower, ctx, config, context, mission: context.mission, role, shape, args, request, view,
+      tower, ctx, config, context, mission: context.mission, role, shape, args, request, view, actor,
       observed: observation, exec, signal, subagents, provider, preset, routingPlan, readModelPolicy, reach, assertLive, markStarted,
       recordSpawnSuccess, recordSpawnThrottle, runMissionDiscovery, isSpawnAdmission,
     })
@@ -91,6 +91,15 @@ export async function dispatchSpawnInQueue(input) {
     tower, ctx, config, preset, actor, exec, inspectLeases,
     // #131: the app layer only needs the row fact; the root owns the registry.
     leaseComponent,
+  })
+  // #446: ineligible, unauthorized, legacy-unowned or over-budget manual
+  // plan execution is refused before provisioning, reservation or Host launch.
+  await preflightManualPlanAttempt(tower, {
+    missionId,
+    role,
+    actor,
+    config,
+    ...(typeof args.reason === 'string' ? { reason: args.reason } : {}),
   })
   // #237 R2 P1: provisioning and discovery are wrapped so a refusal that
   // lands after the checkout exists releases it.
@@ -109,6 +118,7 @@ export async function dispatchSpawnInQueue(input) {
     worktree: placement.worktree, sandbox: placement.sandbox,
     provisioning: placement.provisioning, created: placement.created,
     placement, signal, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
+    actor, ownershipReason: typeof args.reason === 'string' ? args.reason : null,
     // #264: fresh is still the default branch and the historical spawn; it
     // just carries optional provenance + idempotency on the ledger. A tower
     // summary start adds its source/length (never the summary text).

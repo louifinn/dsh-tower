@@ -1,4 +1,3 @@
-// tower_send: durable inbox message delivery. #296 bounds every sendMessage.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { SendInput } from '../domain/contracts/tool-inputs/index.js'
@@ -7,7 +6,7 @@ import { ACTIVITY, activityUnknownReason, classifyActivity, isNotResumable, notR
 import { observeDelivery } from '../host/tool-observers.js'
 import { abortRace, cancelledError, isCancelled } from '../host/tool-deadline.js'
 import { resolvedRepoRoot } from '../host/tool-repo.js'
-/** #296: a module constant, not a config key: shorter abandons slow starts, longer defeats the bound. */
+import { preflightPlanWake, registerManualWakeAttempt } from '../app/plan-ownership.js'
 export const SEND_DELIVERY_DEADLINE_MS = 20000
 const TOOL = 'tower_send', PHASE = 'deliver'
 const DELIVERED = Symbol('delivered'), DEADLINE = Symbol('deadline')
@@ -16,13 +15,11 @@ const cancelledDelivery = (reason, waitedMs, startedAt) => cancelledError({
   message: `tower_send was cancelled in phase deliver after ${waitedMs}ms; the message stays persisted in the inbox and no delivery receipt was recorded`,
   details: { deadlineMs: SEND_DELIVERY_DEADLINE_MS, waitedMs, phase: PHASE },
 })
-// #296 R256 N256.1: an interrupt recorded before delivery is a fact the receipt must carry.
 const timeoutReceipt = (target, waitedMs, interrupted) => ({
   target, pushed: false, interrupted, woke: false, delivered: false, timedOut: true,
   reason: `the recipient's host did not answer within ${SEND_DELIVERY_DEADLINE_MS} ms; the message is persisted in its inbox, the roster row was not repaired, and no wake is claimed${interrupted ? '; the turn stop requested before delivery was recorded' : ' and no interrupt is claimed'}`,
   details: { deadlineMs: SEND_DELIVERY_DEADLINE_MS, waitedMs, phase: PHASE },
 })
-
 const recordSend = (tower, target, message, outcome, waitedMs) => tower.appendActivity({
   at: Date.now(), type: 'send', phase: PHASE, outcome, target, messageId: message.id,
   deadlineMs: SEND_DELIVERY_DEADLINE_MS, waitedMs,
@@ -30,8 +27,6 @@ const recordSend = (tower, target, message, outcome, waitedMs) => tower.appendAc
     ? `delivery to ${target} did not answer within ${SEND_DELIVERY_DEADLINE_MS} ms (message ${message.id} is persisted; no wake was claimed)`
     : `delivery to ${target} was cancelled after ${waitedMs} ms (message ${message.id} is persisted)`,
 })
-
-/** Await one delivery for at most SEND_DELIVERY_DEADLINE_MS and never past the call signal; a deadline resolves false. */
 async function awaitDelivery(subagents, exec, entry, text, startedAt) {
   const facts = { tool: TOOL, phase: PHASE, startedAt }
   if (isCancelled(exec?.signal)) throw cancelledDelivery(exec?.signal?.reason, 0, startedAt)
@@ -56,7 +51,6 @@ async function awaitDelivery(subagents, exec, entry, text, startedAt) {
     aborted.dispose()
   }
 }
-
 /** @param {any} ctx @param {{ define: import('../types/index.js').DefineTool, openTower: any, actorFor: any, checkSendRate: any, observeActivity?: any }} deps */
 export function registerSendTool(ctx, deps) {
   const { define, actorFor, checkSendRate } = deps
@@ -85,6 +79,7 @@ export function registerSendTool(ctx, deps) {
       }
       if (typeof args.subject !== 'string' || args.subject.trim().length === 0) throw new TowerToolError('invalid-argument', 'tower_send requires a subject')
       if (typeof args.body !== 'string' || args.body.trim().length === 0) throw new TowerToolError('invalid-argument', 'tower_send requires a body')
+      if (wake) await preflightPlanWake(tower, { actor, to: args.to, roster: view.roster, config: tower.config })
       const message = await tower.recordMessage({ from, to: args.to, subject: args.subject.trim(), body: args.body, scope: args.scope, consentRef: args.consentRef })
       const subagents = ctx.get('subagents')
       /** Targets whose persisted message cannot start a turn. */
@@ -143,6 +138,11 @@ export function registerSendTool(ctx, deps) {
             continue
           }
           const startedAt = Date.now()
+          // #446: waking a stopped plan worker registers a fresh manual-owned attempt before Host sendMessage.
+          let planReceipt = null
+          if (!interrupted && state === ACTIVITY.stopped && wake) {
+            planReceipt = await registerManualWakeAttempt(tower, { missionId: entry.missionId, role: entry.role, actor, ref: message.id, config: tower.config, rosterName: entry.name, agentId: entry.agentId, requestToken: message.id, ...(typeof args.reason === 'string' ? { reason: args.reason } : {}) })
+          }
           try {
             if (!(await awaitDelivery(subagents, exec, entry, `[tower inbox ${message.id}] ${message.subject}\n\n${message.body}`, startedAt))) {
               // #296: the host never answered. The message is persisted and the row is untouched.
@@ -185,7 +185,7 @@ export function registerSendTool(ctx, deps) {
               continue
             }
           }
-          results.push({ target: targetName, pushed: true, interrupted, woke, ...(notes.length > 0 ? { reason: notes.join('; ') } : {}) })
+          results.push({ target: targetName, pushed: true, interrupted, woke, ...(planReceipt ?? {}), ...(notes.length > 0 ? { reason: notes.join('; ') } : {}) })
         }
       }
       if (results.length > 0) await tower.recordDelivery(message.id, results)

@@ -1,9 +1,4 @@
-// Pure autonomous mission-DAG scheduler engine (#263, ADR 0018).
-// Durable state machine over state.plan/state.scheduler; app/scheduler.js holds
-// the lock, reconciles, persists the projection, then executes returned actions
-// through internal Tower services. No I/O, spawn or polling here.
-// Admission policy is documented in docs/reference/scheduler.md.
-// @ts-check
+// Pure autonomous mission-DAG scheduler engine (#263, ADR 0018); policy: docs/reference/scheduler.md. @ts-check
 import { shapeFor } from '../shapes/index.js'
 import { hasDependencyPath } from '../planning.js'
 import { isWorkerRole, isReviewerRole } from '../roles.js'
@@ -24,6 +19,7 @@ import {
 } from './state.js'
 import { planReviewGate } from './review.js'
 import { boundSchedulerActionBlocker, evaluateReviewEvidence } from './evidence.js'
+import { activePlanAttemptForNode, countUnrosteredManualLiveAttempts, schedulerClaimOwnershipBlocker } from './ownership.js'
 import { LIVE_ROSTER, latestRosterRow, raiseAttention, boundList, dependencySatisfied, activeSchedulerHold, livenessEntry, normalizeLivenessObservation, mergeJobBlockReason, nodeMeta } from './reconcile.js'
 export { dependencySatisfied } from './reconcile.js'
 const GATE_BLOCKED_FAILURE = 'gate-blocked'
@@ -92,6 +88,8 @@ export function scheduledActionBlocker(state, action, config) {
   if (!mission) return 'mission-missing'
   const hold = activeSchedulerHold(scheduler, mission)
   if (hold) return `hold:${hold.kind}`
+  const ownershipBlocker = schedulerClaimOwnershipBlocker(state, plan, pending, mission, config)
+  if (ownershipBlocker) return ownershipBlocker
   const enabled = config?.scheduler?.enabled !== false
   if (!enabled) return 'scheduler-disabled'
   const wf = scheduler.workflow
@@ -226,6 +224,7 @@ export function evaluateScheduler(draft, options) {
   const liveness = normalizeLivenessObservation(options?.liveness)
   for (const mission of missions) {
     if (mission.status !== 'active') continue
+    if (activePlanAttemptForNode(plan, mission.id)) continue
     if (scheduler.running.some((run) => run.missionId === mission.id && isWorkerRole(run.role))) continue
     const row = latestRosterRow(draft, mission.id, 'worker')
     if (row && LIVE_ROSTER(draft, row)) {
@@ -273,7 +272,7 @@ export function evaluateScheduler(draft, options) {
       return !m || !['merged', 'abandoned'].includes(m.status)
     })()).length
   const trackedLive = scheduler.running.filter((run) => run.phase !== 'settled').length + pendingSpawns.length
-  const liveAgents = Math.max(rosterLive, trackedLive)
+  const liveAgents = Math.max(rosterLive, trackedLive) + countUnrosteredManualLiveAttempts(draft)
   let freeSlots = Math.max(0, maxLiveWorkers - liveAgents)
   /** @type {Array<Record<string, any>>} */
   const blocked = []
@@ -318,6 +317,7 @@ export function evaluateScheduler(draft, options) {
       if (deferred && deferred.deferredAt !== undefined && deferred.claimedAt === undefined) actions.push({ actionId: deferred.actionId, kind: deferred.kind, missionId: deferred.missionId, role: deferred.role, planRevision: deferred.planRevision })
       continue
     }
+    if (activePlanAttemptForNode(plan, mission.id)) continue
     if (mission.status === 'active') {
       // In progress (immutable) without a live tracked run: surface, never duplicate.
       block(mission.id, 'in-progress-unowned', 'mission is active but has no live roster worker; reconcile or resume it, the scheduler never spawns a second worker for an active mission')

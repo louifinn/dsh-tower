@@ -238,6 +238,19 @@ test('a live survey worker does not consume the build worker budget (#148)', asy
         return true
       },
     )
+    // #446: a plan-bearing node with a durable active attempt is not replaced
+    // by takeover without the later fenced-stop/recovery authority. Exercise
+    // the historical quiet-takeover path on a legacy non-plan mission so this
+    // #148 budget regression keeps its old coverage.
+    const openedForLegacy = await Tower.open(repo)
+    await openedForLegacy.withStateLock(async (_paths, held) => {
+      const draft = await openedForLegacy.load()
+      delete draft.plan
+      delete draft.scheduler
+      draft.revision += 1
+      draft.updatedAt = Date.now()
+      await openedForLegacy.writeState(draft, held)
+    })
     // #287/#242: `quiet` may be taken over, but only explicitly. The takeover
     // carries the evidence instead of refusing a row absence of evidence cannot
     // prove dead, and retires the quiet predecessor rather than leaving two

@@ -346,7 +346,17 @@ test('#239: a fresh spawn reads no catalog when no row of its mission can be liv
 test('#239: a takeover reuses the spawn observation instead of reading twice', async () => {
   const { root, repo } = seedRepo('dsh-tower-spawn-takeover-observation-')
   try {
-    await initPlanAndSeedLiveRow(repo)
+    const { tower } = await initPlanAndSeedLiveRow(repo)
+    // #446: legacy unowned rows on plan nodes require explicit resolution; the
+    // historical takeover-observation regression uses a non-plan legacy row.
+    await tower.withStateLock(async (_paths, held) => {
+      const draft = await tower.load()
+      delete draft.plan
+      delete draft.scheduler
+      draft.revision += 1
+      draft.updatedAt = Date.now()
+      await tower.writeState(draft, held)
+    })
     writeRepoConfig(repo, { spawn: { preflightTimeoutMs: 5000 } })
     const subagents = countingSubagents({ descendants: [{ id: 'child-live', activity: 'stopped' }] })
     const successor = await spawn(makeHarness({ subagents }), {

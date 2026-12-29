@@ -37,6 +37,10 @@ export const SpawnInput = Type.Object({
     minLength: 1,
     description: 'Per-spawn model selection for tower_script agent.spawn and agent.takeover: a profile-defined spawn.models alias, or "inherit" to follow the tower/parent current model. Omit to use the role default. Never accepted by mission.plan or any other method.',
   })),
+  reason: Type.Optional(Type.String({
+    maxLength: 400,
+    description: 'Optional bounded audit reason recorded on the manual-owned plan attempt this spawn or warm resume registers; ignored on non-plan legacy missions.',
+  })),
 }, { additionalProperties: false })
 
 export const RosterInput = Type.Object({}, { additionalProperties: false })
@@ -63,6 +67,10 @@ export const SendInput = Type.Object({
     }),
   ),
   consentRef: Type.Optional(Type.String({ description: 'Optional audit reference recording who consented to this instruction.' })),
+  reason: Type.Optional(Type.String({
+    maxLength: 400,
+    description: 'Optional bounded audit reason for the fresh manual-owned plan attempt a wake of a stopped/ended worker registers; plain steering leaves ownership unchanged and non-plan legacy missions are unchanged.',
+  })),
 }, { additionalProperties: false })
 
 export const InboxInput = Type.Object({

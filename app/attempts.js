@@ -31,6 +31,7 @@ import { validateState } from '../domain/state.js'
 import { closeTurnInState } from './turns.js'
 import { duplicateAttemptTokenError, findAttemptByRequestId, normalizeRequestId, rememberAttemptToken, updateAttemptToken } from './attempt-tokens.js'
 import { linkOperationalAttemptToPlan, linkPlanAttemptChild, settleOperationalPlanAttempt } from './plan-attempt-links.js'
+import { attachManualPlanOwnershipToOperational } from './plan-ownership.js'
 /** Keep the ledger bounded without ever discarding an attempt still in flight. */
 export const ATTEMPT_HISTORY_LIMIT = 500
 /**
@@ -56,12 +57,7 @@ function text(value, max = OUTCOME_MAX) {
   return rendered.slice(0, max)
 }
 
-/**
- * An AbortSignal is the usual `signal` on an activation; store its reason's
- * name/code when it has one, never a function or the object itself.
- * @param {unknown} value
- * @returns {string | null}
- */
+/** An AbortSignal is the usual `signal` on an activation; store name/code only, never the object. @param {unknown} value @returns {string | null} */
 function signalName(value) {
   if (value === null || value === undefined) return null
   if (typeof value === 'string') return text(value, FIELD_MAX)
@@ -258,7 +254,7 @@ export function beginAttemptInState(state, input, now = Date.now()) {
  * reservation and before `startActivation`, so even a process that dies during
  * either window leaves a record the next reader can classify.
  * @param {any} tower
- * @param {{ missionId: string, rosterName: string, agentId?: string | null, lastEvent?: string, checkpointId?: string | null, requestId?: string | null, environment?: string | null, context?: string | null, summarySource?: string | null, summaryChars?: number | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null, startTip?: string | null, lastTip?: string | null }} input
+ * @param {{ missionId: string, rosterName: string, agentId?: string | null, lastEvent?: string, checkpointId?: string | null, requestId?: string | null, environment?: string | null, context?: string | null, summarySource?: string | null, summaryChars?: number | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null, startTip?: string | null, lastTip?: string | null, planRole?: string, planActor?: any, planRef?: string, planReason?: string, planSource?: string }} input
  * @returns {Promise<any>}
  */
 export async function beginAttempt(tower, input) {
@@ -268,6 +264,7 @@ export async function beginAttempt(tower, input) {
     const state = await tower.load()
     const now = Date.now()
     const record = beginAttemptInState(state, input, now)
+    attachManualPlanOwnershipToOperational(state, record, input, tower.config, now)
     state.revision += 1
     state.updatedAt = now
     validateState(state, tower.paths.state)
@@ -286,7 +283,6 @@ export async function beginAttempt(tower, input) {
     return record
   })
 }
-
 /**
  * Attach the child id to the open attempt from inside a caller's existing lock
  * (recordSpawn already holds one; a second lock would deadlock).
