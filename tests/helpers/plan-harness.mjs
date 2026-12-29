@@ -27,7 +27,7 @@ export async function createPlanTower(overrides = {}, options = {}) {
     ...(overrides.merge ? { merge: overrides.merge } : {}),
   }
   const CONFIG = { ...resolveTowerConfig(raw), components: { enabled: (id) => id !== 'tower-board' && id !== 'tower-archive', reason: (id) => `disabled by component ${id}` }, worktrees: { root: PLAN_WORKTREES }, init: { autoExclude: false } }
-  const store = createMemoryStore()
+  const store = options.storeHooks ? createMemoryStore({ hooks: options.storeHooks }) : createMemoryStore()
   const vcs = createScriptedVcs({ repoRoot: PLAN_REPO_ROOT })
   vcs.seed({ branch: 'main', message: 'seed' })
   let uuidSeq = 0

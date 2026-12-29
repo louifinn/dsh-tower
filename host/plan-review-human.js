@@ -133,7 +133,7 @@ export async function runPlanReviseHumanGate(ctx, options) {
     opinion,
     ...(decision === 'revise' ? { edits } : {}),
     authorizationRef,
-  })
+  }, { actor })
   if (isPlainObject(result) && result.decision === 'pass') return { ...result, authorizationRef: result.authorizationRef ?? authorizationRef }
   return result
 }

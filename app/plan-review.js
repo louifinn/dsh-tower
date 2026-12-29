@@ -488,7 +488,7 @@ async function finishRound(tower, { state, held, now, claim, limits, outcome }) 
  * supplies authorizationRef; nothing here trusts unverified model consent.
  * @param {any} tower
  * @param {{ expectedRevision?: number, decision: 'pass'|'revise'|'reject', opinion?: string, edits?: any[], authorizationRef?: string }} input
- * @param {{ now?: number }} [options]
+ * @param {{ now?: number, actor?: any }} [options]
  */
 async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
   const config = tower.config
@@ -655,7 +655,9 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
     const previousFindings = (previousRow?.findings ?? []).map((finding) => typeof finding === 'string' ? finding : `${finding.title}: ${finding.summary}`)
     const previousSuggestions = Array.isArray(previousRow?.suggestions) ? previousRow.suggestions : []
     const editInput = { expectedRevision: plan.revision, operations: input.edits, ...(opinion ? { note: `human revise: ${opinion}` } : {}) }
-    const edited = applyHotEdit(state, editInput, { now, knownTerminalIds, read: { commit: state.baseCommit ?? state.snapshotCommit ?? undefined, dirty: [] } })
+    // #444: human revise is an accepted plan edit through this same transaction,
+    // so it appends one immutable record with the acting tower operator identity.
+    const edited = applyHotEdit(state, editInput, { now, knownTerminalIds, read: { commit: state.baseCommit ?? state.snapshotCommit ?? undefined, dirty: [] }, actor: options.actor })
     const draft = /** @type {Record<string, any>} */ (edited.state)
     // The previous revision's round records the human revise decision.
     const human = { decision: 'revise', opinion, by: 'human', at: now, ...(typeof input.authorizationRef === 'string' && input.authorizationRef.trim() ? { authorizationRef: boundPlanText(input.authorizationRef.trim(), 200) } : {}) }
@@ -701,7 +703,7 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
  * concurrent human gate change.
  * @param {any} tower
  * @param {{ expectedRevision?: number, decision: 'pass'|'revise'|'reject', opinion?: string, edits?: any[], authorizationRef?: string }} input
- * @param {{ now?: number }} [options]
+ * @param {{ now?: number, actor?: any }} [options]
  */
 export async function resolveHumanPlanDecision(tower, input, options = {}) {
   return withPlanActionGate(tower, () => resolveHumanPlanDecisionBody(tower, input, options))

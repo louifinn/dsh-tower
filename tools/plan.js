@@ -42,7 +42,7 @@ export function registerPlanTool(ctx, deps) {
       return tower.plan({
         missions: args.missions,
         ...(args.dry_run === true ? { dry_run: true } : {}),
-      })
+      }, actor)
     },
   })
 }

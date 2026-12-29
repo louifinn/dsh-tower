@@ -1698,7 +1698,141 @@ export interface PlanReviewRecord {
   human?: { decision: 'pass' | 'revise' | 'reject'; opinion: string; by: string; at: number; authorizationRef?: string }
 }
 
-/** Additive optional `state.plan` slice (schema v5): revision, graph and review records. */
+/**
+ * #444 / ADR 0031: one canonical plan-bearing task inside a retained revision
+ * snapshot. Runtime task status is part of the execution input (`[status] text`
+ * in briefings); compatibility-only task notes are never copied.
+ */
+export interface PlanRevisionTask {
+  text: string
+  status: MissionTask['status']
+}
+
+/**
+ * #444: one canonical plan node in an authoritative revision snapshot. Only
+ * plan-bearing fields and the scheduler-plan metadata `priority`/`deferred` are
+ * present (optional fields appear only when the plan carries them). Status,
+ * ownership, notes, reviews, evidence, test runs, worktrees, acceptance and
+ * runtime/attempt records never enter a revision snapshot.
+ */
+export interface PlanRevisionNode {
+  id: string
+  title: string
+  kind: MissionKind
+  scope: string[]
+  tasks: PlanRevisionTask[]
+  context: string
+  references: string[]
+  reviewPolicy: ReviewPolicy
+  reviewExemptionReason: string
+  artifacts?: string[]
+  deps: string[]
+  landing?: LandingMode
+  readCommit?: string
+  readDirty?: string[]
+  deferred: boolean
+  priority: number
+}
+
+/** #444: complete canonical plan content retained with each revision. */
+export interface PlanRevisionSnapshot {
+  nodes: PlanRevisionNode[]
+  edges: PlanGraphEdge[]
+}
+
+/** #444: complete normalized accepted operation recorded in the revision ledger. */
+export type PlanRevisionOperation =
+  | { op: 'plan'; missions: PlanRevisionNode[] }
+  | { op: 'add'; missionId: string; mission: PlanRevisionNode }
+  | { op: 'remove'; missionId: string }
+  | { op: 'rewire'; missionId: string; deps: string[] }
+  | { op: 'retitle'; missionId: string; title: string }
+  | { op: 'retask'; missionId: string; fields: Array<'tasks' | 'context' | 'scope'>; tasks?: PlanRevisionTask[]; context?: string; scope?: string[] }
+  | { op: 'pause'; missionId: string; cause: PauseCause; schedulingOnly: boolean }
+  | { op: 'resume'; missionId: string; schedulingOnly: boolean; holdReleased: boolean }
+  | { op: 'defer'; missionId: string; deferred: boolean }
+  | { op: 'annotate'; missionId: string; note: string }
+
+/**
+ * #444: one immutable authoritative plan-cycle revision record in
+ * `PlanStateRecord.revisionLog[]`. `reason` is the bounded, newline-normalized
+ * operator note only when supplied; `digest` is SHA-256 hex over the canonical
+ * JSON of `snapshot` (NFC strings, LF newlines, sorted keys, absent-vs-null
+ * distinct). Records are append-only and never trimmed by display caps.
+ */
+export interface PlanRevisionRecord {
+  revision: number
+  previousRevision: number
+  operations: PlanRevisionOperation[]
+  actor: string
+  role: string
+  at: number
+  reason?: string
+  digest: string
+  snapshot: PlanRevisionSnapshot
+}
+
+/** #444: bounded operation summary shown in revision list metadata (never full mission bodies or operator narratives). */
+export interface PlanRevisionOperationSummary {
+  op: PlanRevisionOperation['op']
+  missionId?: string
+  missionCount?: number
+}
+
+/**
+ * #444: authorized metadata for one retained revision. The bounded list
+ * projection (`mission.planDag.planRevisions.entries[]`) carries operation
+ * summaries plus actor/role/reason for tower operators only; other roles see
+ * no actor/role/reason. `mission.planDag.planReplay.metadata` for tower
+ * carries the complete normalized operations.
+ */
+export interface PlanRevisionMetadata {
+  revision: number
+  previousRevision: number
+  at: number
+  digest: string
+  actor?: string
+  role?: string
+  reason?: string
+  operations: Array<PlanRevisionOperation | PlanRevisionOperationSummary>
+}
+
+/**
+ * #444: bounded authoritative revision metadata page returned as
+ * `mission.planDag.planRevisions`. `total` is the complete retained count and
+ * `truncated`/`nextOffset` expose that more authoritative entries exist;
+ * paging never trims the ledger. `complete` is false for legacy states whose
+ * earlier revisions were never recorded (`unretainedEarlierRevisions`).
+ */
+export interface PlanRevisionPage {
+  total: number
+  offset: number
+  limit: number
+  entries: PlanRevisionMetadata[]
+  truncated: boolean
+  nextOffset: number | null
+  complete: boolean
+  currentRevision: number
+  firstRetainedRevision: number | null
+  lastRetainedRevision: number | null
+  unretainedEarlierRevisions: number
+}
+
+/** #444: result of `mission.planDag({ revision })` — replay a retained revision or report it was never recorded. */
+export type PlanRevisionReplay =
+  | {
+      available: true
+      revision: number
+      previousRevision: number
+      digest: string
+      at: number
+      snapshot: PlanRevisionSnapshot
+      /** Present for tower operators only; carries full normalized operations. */
+      metadata?: PlanRevisionMetadata
+    }
+  | { available: false; revision: number; reason: 'not-retained' }
+
+/** Additive optional `state.plan` slice (schema v5): revision, graph, review records and the #444 authoritative revision ledger. */
 export interface PlanStateRecord {
   revision: number
   graph: { nodes: PlanGraphNode[]; edges: PlanGraphEdge[] }
@@ -1708,6 +1842,8 @@ export interface PlanStateRecord {
   review?: Record<string, unknown> | null
   digest?: string
   updatedAt?: number
+  /** #444: authoritative append-only cycle history; absent on legacy rc.4/rc.5 states. */
+  revisionLog?: PlanRevisionRecord[]
 }
 
 /** One bounded scheduler attempt summary for a mission (#263). */

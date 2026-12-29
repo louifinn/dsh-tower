@@ -28,6 +28,12 @@ import {
   boundPlanText,
   PLAN_STRING_MAX,
 } from './state.js'
+import {
+  appendPlanRevision,
+  canonicalPlanNode,
+  normalizePlanText,
+  PLAN_REVISION_NOTE_MAX,
+} from './revisions.js'
 
 export const HOT_EDIT_OPS = Object.freeze([
   'add', 'remove', 'rewire', 'retitle', 'retask', 'pause', 'resume', 'defer', 'annotate',
@@ -120,7 +126,7 @@ function requireEditable(index, op, mission) {
  * the caller's state untouched on refusal.
  * @param {Record<string, any>} state
  * @param {{ expectedRevision: number, operations: any[], note?: string, allowMissingScope?: boolean }} input
- * @param {{ now?: number, knownTerminalIds?: string[], read?: { commit?: string, dirty?: string[] } }} [options]
+ * @param {{ now?: number, knownTerminalIds?: string[], read?: { commit?: string, dirty?: string[] }, actor?: any, role?: string }} [options]
  * @returns {{ state: Record<string, any>, planRevision: number, applied: Array<Record<string, any>>, events: Array<Record<string, any>> }}
  */
 export function applyHotEdit(state, input, options = {}) {
@@ -161,6 +167,9 @@ export function applyHotEdit(state, input, options = {}) {
   const knownIds = new Set([...draft.missions.map((m) => m.id), ...(options.knownTerminalIds ?? []).filter((id) => typeof id === 'string')])
   /** @type {any[]} */
   const applied = []
+  /** Complete normalized accepted operations for the authoritative revision record (#444). */
+  /** @type {any[]} */
+  const acceptedOperations = []
   /** @type {string[]} */
   const touched = []
   /** @type {Map<string, Record<string, any>>} */
@@ -214,6 +223,7 @@ export function applyHotEdit(state, input, options = {}) {
       pendingMeta.set(id, { priority, addedBy: 'edit', paused: false })
       touched.push(id)
       applied.push({ op: 'add', missionId: id, priority })
+      acceptedOperations.push({ op: 'add', missionId: id, mission: canonicalPlanNode(createdRecord, { priority }) })
       continue
     }
     if (kind === 'resume' && typeof op.missionId === 'string') {
@@ -239,6 +249,7 @@ export function applyHotEdit(state, input, options = {}) {
         releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'resume', missionId: mission.id, schedulingOnly: true, holdReleased: true })
+        acceptedOperations.push({ op: 'resume', missionId: mission.id, schedulingOnly: true, holdReleased: true })
         continue
       }
       if (mission.status === 'active') {
@@ -247,6 +258,7 @@ export function applyHotEdit(state, input, options = {}) {
         if (held) releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'resume', missionId: mission.id, schedulingOnly: true })
+        acceptedOperations.push({ op: 'resume', missionId: mission.id, schedulingOnly: true, holdReleased: held === true })
         continue
       }
       if (mission.status === 'blocked') {
@@ -273,6 +285,7 @@ export function applyHotEdit(state, input, options = {}) {
       if (held) releasedHolds.add(mission.id)
       touched.push(mission.id)
       applied.push({ op: 'resume', missionId: mission.id })
+      acceptedOperations.push({ op: 'resume', missionId: mission.id, schedulingOnly: false, holdReleased: held === true })
       continue
     }
     const missionId = op.missionId
@@ -298,6 +311,7 @@ export function applyHotEdit(state, input, options = {}) {
         pendingMeta.delete(mission.id)
         releasedHolds.add(mission.id)
         applied.push({ op: 'remove', missionId: mission.id })
+        acceptedOperations.push({ op: 'remove', missionId: mission.id })
         break
       }
       case 'rewire': {
@@ -314,6 +328,7 @@ export function applyHotEdit(state, input, options = {}) {
         releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'rewire', missionId: mission.id, deps: [...deps] })
+        acceptedOperations.push({ op: 'rewire', missionId: mission.id, deps: [...deps] })
         break
       }
       case 'retitle': {
@@ -329,6 +344,7 @@ export function applyHotEdit(state, input, options = {}) {
         releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'retitle', missionId: mission.id })
+        acceptedOperations.push({ op: 'retitle', missionId: mission.id, title: mission.title })
         break
       }
       case 'retask': {
@@ -375,6 +391,14 @@ export function applyHotEdit(state, input, options = {}) {
         releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'retask', missionId: mission.id, fields: given })
+        acceptedOperations.push({
+          op: 'retask',
+          missionId: mission.id,
+          fields: given,
+          ...(op.tasks !== undefined ? { tasks: (Array.isArray(mission.tasks) ? mission.tasks : []).map((task) => (typeof task === 'string' ? { text: task, status: 'open' } : { text: task?.text ?? '', status: task?.status ?? 'open' })) } : {}),
+          ...(op.context !== undefined ? { context: mission.context } : {}),
+          ...(op.scope !== undefined ? { scope: Array.isArray(mission.scope) ? [...mission.scope] : [] } : {}),
+        })
         break
       }
       case 'pause': {
@@ -389,6 +413,7 @@ export function applyHotEdit(state, input, options = {}) {
           // only stops the scheduler from starting follow-up steps for it.
           pendingMeta.set(mission.id, { paused: true })
           applied.push({ op: 'pause', missionId: mission.id, schedulingOnly: true })
+          acceptedOperations.push({ op: 'pause', missionId: mission.id, cause, schedulingOnly: true })
           break
         }
         if (mission.status === 'planned') {
@@ -399,6 +424,7 @@ export function applyHotEdit(state, input, options = {}) {
         mission.updatedAt = now
         touched.push(mission.id)
         applied.push({ op: 'pause', missionId: mission.id, cause })
+        acceptedOperations.push({ op: 'pause', missionId: mission.id, cause, schedulingOnly: false })
         break
       }
       case 'defer': {
@@ -410,6 +436,7 @@ export function applyHotEdit(state, input, options = {}) {
         releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'defer', missionId: mission.id, deferred: op.deferred })
+        acceptedOperations.push({ op: 'defer', missionId: mission.id, deferred: op.deferred })
         break
       }
       case 'annotate': {
@@ -418,11 +445,13 @@ export function applyHotEdit(state, input, options = {}) {
         if (typeof op.note !== 'string' || op.note.trim().length === 0) refuse(index, kind, 'invalid-note', `hotEdit annotate for ${mission.id} requires a non-empty note`)
         if (!Array.isArray(mission.notes)) mission.notes = []
         if (mission.notes.length >= MAX_NOTES) refuse(index, kind, 'note-limit', `mission ${mission.id} already carries ${MAX_NOTES} notes; the plan note cap prevents unbounded state`, { missionId: mission.id })
-        mission.notes.push(boundPlanText(`[plan r${plan.revision + 1}] ${op.note.trim()}`, 1000))
+        const normalizedNote = normalizePlanText(op.note.trim())
+        mission.notes.push(boundPlanText(`[plan r${plan.revision + 1}] ${normalizedNote}`, 1000))
         mission.updatedAt = now
         releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'annotate', missionId: mission.id })
+        acceptedOperations.push({ op: 'annotate', missionId: mission.id, note: boundPlanText(normalizedNote, PLAN_REVISION_NOTE_MAX) })
         break
       }
       default:
@@ -488,6 +517,18 @@ export function applyHotEdit(state, input, options = {}) {
   plan.digest = ''
   syncPlanState(draft, now)
   plan.updatedAt = now
+  // #444: append exactly one immutable authoritative record in the same draft
+  // as the accepted edit. Validation and CAS already passed; any refusal above
+  // threw before reaching this point, so no revision number was consumed.
+  appendPlanRevision(draft, {
+    revision: plan.revision,
+    previousRevision: plan.revision - 1,
+    operations: acceptedOperations,
+    actor: options.actor,
+    role: options.role,
+    at: now,
+    ...(input.note !== undefined ? { reason: input.note } : {}),
+  })
   if (releasedHolds.size > 0 && Array.isArray(draft.scheduler?.holds)) {
     draft.scheduler.holds = draft.scheduler.holds.filter((hold) => !hold || !releasedHolds.has(hold.missionId))
   }

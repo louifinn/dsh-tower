@@ -11,6 +11,11 @@
 // receive `now` from the caller; callers own persistence and activity.
 // @ts-check
 import { isWorkerRole, isReviewerRole } from '../roles.js'
+import {
+  planRevisionLogError,
+  planRevisionPage,
+  replayPlanRevision,
+} from './revisions.js'
 
 export const PLAN_SCHEMA_VERSION = 1
 export const PLAN_MAX_NODES = 200
@@ -364,6 +369,10 @@ export function planStateError(state, where = '') {
       if (plan.review.humanOpinion !== undefined && (typeof plan.review.humanOpinion !== 'string' || plan.review.humanOpinion.length > 2000)) return `tower state plan.review.humanOpinion is not bounded${where}`
     }
     if (plan.digest !== undefined && typeof plan.digest !== 'string') return `tower state plan.digest is not a string${where}`
+    // #444: optional authoritative revision ledger. Absence is valid legacy
+    // state; when present its immutable chain and snapshots must verify.
+    const revisionError = planRevisionLogError(plan, where, { maxNodes: PLAN_MAX_NODES, maxEdges: PLAN_MAX_EDGES })
+    if (revisionError) return revisionError
   }
   const scheduler = state?.scheduler
   if (scheduler !== undefined) {
@@ -496,8 +505,12 @@ export function planStateError(state, where = '') {
 /**
  * Plan/scheduler read view from persisted state. Bounded: at most `limit`
  * graph nodes and their incident edges, with totals and `truncated` reported.
+ * #444 adds bounded authoritative `planRevisions` metadata (never the whole
+ * ledger) and, when `revision` is supplied, `planReplay` with the retained
+ * canonical snapshot. `operator: false` projects revision metadata without
+ * operator reasons, annotations or actor identities.
  * @param {Record<string, any>} state
- * @param {{ config?: any, offset?: number, limit?: number, includeGraph?: boolean }} [options]
+ * @param {{ config?: any, offset?: number, limit?: number, includeGraph?: boolean, revision?: number, revisionOffset?: number, revisionLimit?: number, operator?: boolean }} [options]
  */
 export function planReadView(state, options = {}) {
   const plan = viewPlanState(state)
@@ -524,6 +537,8 @@ export function planReadView(state, options = {}) {
     entry.lastAttemptId = typeof attempt.attemptId === 'string' ? attempt.attemptId : entry.lastAttemptId
   }
   const config = options.config ?? {}
+  const requestedRevision = options.revision
+  const operator = options.operator !== false
   return {
     plan: {
       revision: plan.revision,
@@ -555,5 +570,13 @@ export function planReadView(state, options = {}) {
     attempts: byMission,
     planReview: plan.review ?? null,
     reviews: plan.reviews.slice(-10),
+    planRevisions: planRevisionPage(state?.plan, {
+      offset: options.revisionOffset,
+      limit: options.revisionLimit,
+      operator,
+    }),
+    ...(typeof requestedRevision === 'number' && Number.isInteger(requestedRevision) && requestedRevision >= 1
+      ? { planReplay: replayPlanRevision(state?.plan, requestedRevision, { operator }) }
+      : {}),
   }
 }
