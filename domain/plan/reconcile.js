@@ -494,19 +494,10 @@ export function reconcileSchedulerDraft(draft, options) {
         keepPending.push(pending)
         continue
       }
-      // #451: a pending scheduler intent with no durable attempt is not
-      // ownership and confers no death. A freshly written unclaimed intent
-      // keeps its bounded in-flight grace; an orphaned claim or an intent past
-      // grace is discarded without fabricating an attempt, death record,
-      // hold or pause. The scheduler then makes a fresh decision.
+      // #451: a pending intent with no durable attempt is not ownership/death; discard orphan/paused/past-grace without faking an attempt, death, hold or pause.
       const orphanClaimed = pending.claimedAt !== undefined
-      let nodeOwnedElsewhere = false
-      for (let index = (Array.isArray(draft.plan?.attemptLog) ? draft.plan.attemptLog.length : 0) - 1; index >= 0; index -= 1) {
-        const attempt = draft.plan.attemptLog[index]
-        if (!attempt || attempt.missionId !== pending.missionId) continue
-        nodeOwnedElsewhere = (attempt.state === 'active' || attempt.state === 'fenced') && attempt.attemptId !== linkedAttempt?.attemptId
-        break
-      }
+      const nodeAttempt = [...(Array.isArray(draft.plan?.attemptLog) ? draft.plan.attemptLog : [])].reverse().find((entry) => entry && entry.missionId === pending.missionId)
+      const nodeOwnedElsewhere = Boolean(nodeAttempt && (nodeAttempt.state === 'active' || nodeAttempt.state === 'fenced') && nodeAttempt.attemptId !== linkedAttempt?.attemptId)
       const workflowPaused = scheduler.workflow?.status === 'paused'
       if (!orphanClaimed && !nodeOwnedElsewhere && !workflowPaused && age < SCHEDULER_PENDING_GRACE_MS) {
         keepPending.push(pending)
