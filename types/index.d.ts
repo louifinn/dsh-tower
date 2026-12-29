@@ -2546,6 +2546,181 @@ export interface PlanRecoveryState {
 export type PlanRecoveryView = Record<string, PlanRecoveryState>
 
 /**
+ * #452: explicit operator attestation outcome for an unresolved legacy
+ * active-unowned plan node. `stopped` applies the existing paused-for-future-work
+ * lifecycle; `abandoned` applies the existing abandon lifecycle. Neither outcome
+ * creates an attempt, owner, confirmed stop, plan revision, snapshot or Host
+ * launch, and neither is counted as the confirmed stop of a real attempt.
+ */
+export type PlanLegacyOutcome = 'stopped' | 'abandoned'
+
+/**
+ * #452: classification of one projected legacy/unknown-provenance plan node:
+ * - `legacy-active-unowned`: raw `active` status with no durable attempt and no
+ *   recorded resolution; implicit adoption and content edits are refused until
+ *   an authorised Tower operator resolves it with `agent.resolveLegacy`.
+ * - `legacy-unstarted`: old planned/paused/blocked record with no durable
+ *   attempt yet; ordinary scheduler/manual policy may later create a fresh
+ *   authoritative attempt, and existing editability rules stay in force.
+ * - `legacy-completed` / `legacy-terminal`: old completed/merged/abandoned
+ *   history; completion, old reviews and evidence are historical facts only
+ *   and never authorise a new attempt or new work.
+ * - `legacy-resolved`: the node carries a durable first-wins operator
+ *   attestation in `plan.legacyResolutions[]` (paused or abandoned outcome).
+ */
+export type PlanLegacyClassification =
+  | 'legacy-active-unowned'
+  | 'legacy-unstarted'
+  | 'legacy-completed'
+  | 'legacy-terminal'
+  | 'legacy-resolved'
+
+/**
+ * #452: one durable explicit operator attestation appended to the optional
+ * additive `state.plan.legacyResolutions[]` ledger (schema v5, no migration).
+ * One record per mission, append-only and first-wins. It records only the
+ * operator's attestation facts; it intentionally has no owner, attemptId,
+ * confirmedStop, plan revision, snapshot or evidence field.
+ */
+export interface PlanLegacyResolutionRecord {
+  action: 'resolve-legacy'
+  receiptId: string
+  missionId: string
+  outcome: PlanLegacyOutcome
+  actor: string
+  role: 'tower'
+  at: number
+  ref: string
+  reason: string
+  previousMissionStatus: 'active'
+  missionStatus: 'paused' | 'abandoned'
+}
+
+/**
+ * #452: role-projected view of a durable legacy-resolution attestation in
+ * `legacyProvenance.nodes[missionId].resolution`. Operators receive the full
+ * record (actor/role/ref/reason); non-operators receive only the outcome,
+ * time, statuses and `redacted: true` (no operator identity or narrative).
+ */
+export interface PlanLegacyResolutionView {
+  action: 'resolve-legacy'
+  receiptId: string
+  missionId: string
+  outcome: PlanLegacyOutcome
+  actor?: string
+  role?: 'tower'
+  at: number
+  ref?: string
+  reason?: string
+  previousMissionStatus: 'active'
+  missionStatus: 'paused' | 'abandoned'
+  redacted?: true
+}
+
+/**
+ * #452: one node entry in the additive read-only `legacyProvenance.nodes`
+ * projection of `mission.planDag` and `mission.schedulerStatus`. Entries exist
+ * only for records whose provenance is actually legacy/unclear (or that carry
+ * a durable resolution attestation); new authoritative attempts and nodes
+ * introduced by accepted authoritative revisions are not labelled legacy.
+ * Fields describing an owner or attempt are deliberately absent: rc.4 records
+ * never receive invented provenance. Entries are intentionally compact: the
+ * mission id is the `nodes` map key, the current status stays available on the
+ * existing `planDag` graph node (and on `resolution.missionStatus` when
+ * resolved), and no redundant alias fields bloat the bounded read output.
+ */
+export interface PlanLegacyProvenanceEntry {
+  /** Always `legacy` for listed entries (the persisted record is unchanged and never rewritten). */
+  provenance: 'legacy'
+  /** Explicit human-readable label: `legacy / unknown-provenance`. */
+  label: string
+  classification: PlanLegacyClassification
+  /** True only for an unresolved legacy active-unowned node (no durable attempt, no recorded resolution). */
+  unresolved: boolean
+  /** True once a durable operator attestation exists in `plan.legacyResolutions[]`. */
+  resolved: boolean
+  /** True for completed/merged/abandoned legacy history: old reviews/evidence are historical only. */
+  historicalOnly: boolean
+  /** Operator attestation (full for operators, redacted for other roles); present only when `resolved:true`. */
+  resolution?: PlanLegacyResolutionView
+  /** The only legal resolving action for an unresolved legacy active-unowned node; absent otherwise. */
+  operatorAction?: { method: 'agent.resolveLegacy'; args: { missionId: string } }
+  /** Short legal next action/guidance; never contains operator identity, reason or raw Host content for non-operators. */
+  nextAction: string
+}
+
+/**
+ * #452: one old plan/mission review row labelled legacy/historical only. Rows
+ * produced by the authoritative evidence ledger (matching reviewId and
+ * attempt/revision/digest binding) are not listed. `historicalOnly`,
+ * `authorisesNewAttempt:false` and `authorisesNewWork:false` mean an old review
+ * stays readable as the historical fact it recorded but never authorises a new
+ * attempt, retry or new work.
+ */
+export interface PlanLegacyReviewLabel {
+  id: string | null
+  missionId?: string
+  revision?: number
+  round?: number
+  status?: string
+  mergeVerdict?: string
+  provenance: 'legacy'
+  label: string
+  historicalOnly: true
+  authorisesNewAttempt: false
+  authorisesNewWork: false
+}
+
+/**
+ * #452: additive read-time legacy/unknown-provenance projection on
+ * `mission.planDag.legacyProvenance` and `mission.schedulerStatus.legacyProvenance`.
+ * Pure and wall-clock independent; reading never rewrites persisted rc.4
+ * fields or history and never fabricates an attempt, owner, timestamp,
+ * confirmed stop or authorisation.
+ */
+export interface PlanLegacyProvenanceView {
+  nodes: Record<string, PlanLegacyProvenanceEntry>
+  reviews: {
+    plan: PlanLegacyReviewLabel[]
+    mission: PlanLegacyReviewLabel[]
+  }
+}
+
+/**
+ * #452: bounded result returned by the tower-only synchronous `tower_script`
+ * method `agent.resolveLegacy({ missionId, outcome, reason, callRef? })`. The
+ * receipt reports the recorded/first-wins attestation. `duplicate:true` and
+ * `changed:false` identify a stable same-outcome repeat (no second write or
+ * activity row; a different repeat reason/callRef does not rewrite history).
+ * The conflicting outcome is a stable `invalid-transition` refusal with
+ * `details.reason: "legacy-resolution-conflict"`. `attemptCreated:false`,
+ * `confirmedStop:false` and `schedulerEligible:false` make explicit that the
+ * resolution never fabricates an attempt/confirmed stop and never grants a
+ * retry, launch or scheduled advancement by itself.
+ */
+export interface PlanLegacyResolutionReceipt {
+  receiptId: string
+  kind: 'plan-legacy-resolution'
+  action: 'resolve-legacy'
+  missionId: string
+  outcome: PlanLegacyOutcome
+  actor: string
+  role: 'tower'
+  at: number
+  ref: string
+  reason: string
+  previousMissionStatus: 'active'
+  missionStatus: 'paused' | 'abandoned'
+  resolved: true
+  attemptCreated: false
+  confirmedStop: false
+  schedulerEligible: false
+  duplicate: boolean
+  changed: boolean
+  summary: string
+}
+
+/**
  * #445/#446/#447: one immutable authoritative attempt in `PlanStateRecord.attemptLog[]`.
  * `source` is the origin owner recorded by the acquire action (`scheduler` for a
  * claimed launch, `manual` for manual spawn/wake/warm-resume/unstarted takeover).
@@ -2783,6 +2958,8 @@ export interface PlanStateRecord {
   evidenceSeq?: number
   /** #445: authoritative immutable plan/node evidence bindings; absent on legacy states. */
   evidenceLog?: PlanEvidenceRecord[]
+  /** #452: append-only explicit operator attestations resolving legacy active-unowned nodes; absent until the first resolution. */
+  legacyResolutions?: PlanLegacyResolutionRecord[]
 }
 
 /** One bounded scheduler attempt summary for a mission (#263). */

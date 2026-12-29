@@ -502,7 +502,7 @@ export function checkManualPlanAttemptEligibility(state, input) {
     if (!prior) {
       throw new TowerToolError(
         'invalid-transition',
-        `mission ${missionId} is active with no durable attempt or ownership provenance (legacy active-unowned); implicit adoption is refused. Resolve the legacy record explicitly through the operator legacy-resolution path before starting new work; no manual attempt or Host launch was created`,
+        `mission ${missionId} is active with no durable attempt or ownership provenance (legacy active-unowned); implicit adoption is refused. Resolve the legacy record explicitly with the tower-only agent.resolveLegacy({ missionId, outcome: "stopped" | "abandoned", reason, callRef? }) operator path before starting new work; no manual attempt or Host launch was created`,
         { details: { reason: 'legacy-active-unowned', missionId } },
       )
     }

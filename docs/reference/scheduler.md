@@ -173,6 +173,15 @@ bounds, and the editability matrix:
 | `completed` | History preserved: annotate and append-only tasks (existing task texts must be an unchanged prefix); no rewiring, retitle, scope/context change, pause or removal. The single exception is an explicit `resume` when a durable scheduler hold exists for that mission (for example a failed/dead reviewer or refused merge): it releases the hold without changing completed status, history or acceptance. `resume` on an unheld completed mission is refused. |
 | `merged`, `abandoned` | Terminal, immutable (even annotate refused). |
 
+An unresolved legacy active-unowned plan node (raw `active`, no durable
+attempt) stays in the in-progress row: content edits (`rewire`, `retitle`,
+`retask`, `defer`, `remove`) are refused with `plan-edit-refused`,
+`details.reason:"in-progress-immutable"`, `details.legacyActiveUnowned:true`
+and guidance to the explicit tower-only `agent.resolveLegacy` verb; annotate
+and scheduling pause/resume keep their existing rules. Once resolved as
+`stopped`, the node is an ordinary `paused` node and the editable row above
+applies; resolved `abandoned` nodes are terminal. See #452 below.
+
 Pausing a `planned` node sets status `paused` (`pauseCause` default `user`);
 `resume` returns paused nodes to `planned`. A `blocked` node can be resumed only
 when its blockers are worker-death (`worker-died`) blockers: blockers clear,
@@ -997,7 +1006,8 @@ Eligibility is fail-closed on plan-bearing nodes:
   effects;
 - a raw `active` node with no durable attempt/ownership provenance is refused as
   `legacy-active-unowned`; implicit adoption never fabricates legacy history
-  (explicit legacy resolution is a later ticket);
+  (an authorised Tower operator resolves it explicitly with `agent.resolveLegacy`
+  as documented under #452 below);
 - a node with any active durable attempt is refused for another registration;
   the scheduler cannot claim/duplicate a live manual attempt and manual paths
   cannot duplicate an active scheduler attempt. Manual registration atomically
@@ -1044,7 +1054,8 @@ fail-closed on load/write; terminal settlement, runtime links, role-projected
 apply to manual attempts through the same ledger. Live in-place transfer of a
 scheduler-owned running/claimed attempt and explicit takeover of an unstarted
 planned node are added by #447 below; fences/confirmed stop/replacement,
-quarantine, explicit return/release and `resolveLegacy` remain later tickets.
+quarantine and explicit return/release arrived with the later tickets below, and
+`agent.resolveLegacy` resolves legacy active-unowned records under #452 below.
 
 No facade method, tool, config key, section or component is added: the optional
 `reason` inputs and additive receipt fields extend existing contracts, and the
@@ -1546,8 +1557,8 @@ additive read projections/records over the same `plan.attemptLog[]` authority.
   `agent.*` namespace (`agent.confirmStop`), additive read-projection fields
   (`stopGates`, `stopState`, `confirmedStopped*`, replay `confirmedStop`),
   updated type declarations, and regenerated facade/blocker references.
-  #450 explicit failure choices are documented below; #451/#452
-  recovery/legacy resolution and later tickets are not implemented here.
+  #450 explicit failure choices, #451 recovery and #452 legacy
+  provenance/resolution are documented in their own sections below.
 
 ## Explicit failure choices and release controls (#450)
 
@@ -1680,8 +1691,9 @@ Success returns `{ ok: true, fields: PlanAttemptOwnershipChoiceReceipt }` with
   `agent.*` namespace (`agent.returnForRetry`, `agent.releaseWithoutRetry`,
   `agent.releaseOwnership`), additive attempt metadata fields
   (`ownershipChoice`, `ownershipChoiceAt`), typed action/receipt declarations,
-  regenerated facade reference and in-scope operator docs. Recovery/legacy
-  resolution (#451/#452) remains for later tickets.
+  regenerated facade reference and in-scope operator docs. Recovery (#451) and
+  legacy provenance/resolution (#452) are documented in their own sections
+  below.
 
 ## Restart recovery and unknown liveness (#451)
 
@@ -1906,8 +1918,198 @@ is refused (`plan-attempt-already-manual`), so no unusable verb is advertised.
   never-launched operational row and additive persisted
   `operationalSettlement` action/receipt projection, the additive durable
   `activationRequestedAt` intent marker on operational attempt rows, and updated
-  type declarations/regenerated facade reference/EN+ZH operator docs. #452 legacy resolution and
-  #454 broader role-separated audit/doctor work remain later tickets.
+  type declarations/regenerated facade reference/EN+ZH operator docs. #452
+  legacy provenance labelling and explicit legacy resolution are documented in
+  the next section.
+
+## Legacy provenance labelling and explicit legacy resolution (#452)
+
+rc.4-era plan, review and execution records stay readable exactly as persisted.
+They are reported as explicit `legacy / unknown-provenance` without rewriting
+their fields or inventing facts. An authorised Tower operator can resolve an
+unclear legacy active-unowned plan node explicitly through the tower-only
+`agent.resolveLegacy` verb; resolution records one operator attestation and
+applies only the existing paused or abandoned lifecycle.
+
+### Read-time provenance projection
+
+`mission.planDag` and `mission.schedulerStatus` both carry an additive,
+wall-clock-independent `legacyProvenance` projection:
+
+```
+legacyProvenance: {
+  nodes: { [missionId]: PlanLegacyProvenanceEntry },
+  reviews: { plan: PlanLegacyReviewLabel[], mission: PlanLegacyReviewLabel[] }
+}
+```
+
+It is a **pure read**: `Tower.open`/`load`, `mission.planDag`,
+`mission.schedulerStatus`, upgrade and restart never write state and never
+rewrite persisted rc.4 mission, review, plan or scheduler fields/history. No
+synthetic attempt, owner, plan revision, snapshot, timestamp, confirmed stop or
+authorisation is created. `legacyProvenance.nodes` lists only nodes whose
+provenance is actually legacy/unclear (or that carry a durable resolution
+attestation); a node with a durable attempt in `plan.attemptLog` is
+authoritative and is not labelled legacy. A node introduced by an accepted
+authoritative `revisionLog` operation (`plan` or `add`) is likewise not legacy,
+even before its first attempt. A legacy node merely touched by a later edit
+stays legacy: its execution history is unchanged.
+
+| `classification` | When | Meaning and next action |
+|---|---|---|
+| `legacy-active-unowned` | Raw `active` status, no durable attempt for the node, no recorded resolution. | `unresolved:true`, `resolved:false`, `historicalOnly:false`, `operatorAction:{ method:"agent.resolveLegacy", args:{ missionId } }`, `nextAction:"blocked: legacy active-unowned; explicit agent.resolveLegacy required"`. Implicit adoption (spawn/wake/takeover), retry and content edits are refused; only the explicit operator verb may resolve it. |
+| `legacy-unstarted` | Old rc.4 planned/paused/blocked node with no durable attempt yet. | `unresolved:false`, `resolved:false`, `historicalOnly:false`; ordinary existing editability/scheduler/manual policy may later create a fresh authoritative attempt. No owner or timestamp is fabricated. |
+| `legacy-completed` | Old completed node with no durable attempt. | `historicalOnly:true`; completion and old reviews/evidence remain readable historical facts only and never authorise a new attempt or new work. Existing review/acceptance/merge gates and fresh accepted revision checks stay in force. |
+| `legacy-terminal` | Old merged/abandoned node. | `historicalOnly:true`; immutable historical record, no new attempt or work may be admitted. |
+| `legacy-resolved` | A durable `plan.legacyResolutions[]` attestation exists for the node. | `resolved:true`, `unresolved:false`, `operatorAction` absent, `resolution` projects the attestation (`outcome:"stopped"` leaves the node `paused` for future planning and `historicalOnly:false`, `nextAction:"paused for future planning; existing resume/edit policy only"`; `outcome:"abandoned"` is terminal history and `historicalOnly:true`, `nextAction:"terminal history; no attempt/owner/stop invented"`). If a later authoritative attempt exists for the node, the entry is retained only as legacy attestation history (`nextAction:"authoritative attempt exists; legacy attestation retained as history"`). |
+
+Every node entry is deliberately compact (map key = mission id; the current
+status stays available on the existing `planDag` graph node and on resolved
+`resolution.missionStatus`, while `schedulerStatus` keeps its existing
+scheduling lists) and carries
+`provenance:"legacy"`, `label:"legacy / unknown-provenance"`, `classification`,
+`unresolved`, `resolved`, `historicalOnly`, optional `resolution` (only when
+resolved), optional `operatorAction` (only unresolved legacy active-unowned)
+and a short bounded `nextAction` (`legacy-unstarted`:
+`ordinary policy may create a fresh authoritative attempt`; `legacy-completed`:
+`historical only; never authorises new attempts or work`; `legacy-terminal`:
+`immutable terminal history`). Owner/attempt/confirmed-stop fields are
+deliberately absent rather than invented; no redundant alias fields are
+emitted, keeping the additive projection within the bounded `tower_script`
+output budget on existing reads.
+
+`legacyProvenance.reviews` labels only old review rows that carry no
+authoritative evidence-ledger binding. Plan review rows are matched to
+`plan.evidenceLog` `plan-review` records by reviewId/revision/round; mission
+review rows are matched to `review-verdict` records by the exact
+`(reviewId, missionId, attemptId, planRevision, inputDigest)` tuple. Unmatched
+old rows are listed with `provenance:"legacy"`, `historicalOnly:true`,
+`authorisesNewAttempt:false` and `authorisesNewWork:false`; new bound review
+rows are not listed. Old completed/merged/abandoned node reviews stay listed
+under `reviews.mission` with their `missionId`. Old reviews/evidence remain
+readable as the historical facts they recorded; they cannot be cited as
+evidence for a revision/attempt/digest they never recorded and never authorise
+a new attempt or new work.
+
+Ordinary reads, reopen/upgrade and scheduler ticks never auto-pause, freeze,
+abandon, retry or delete legacy state, and never auto-create attempts,
+resolutions, confirmed stops or evidence. A legacy active-unowned node keeps
+blocking as before; the scheduler admits no startup/retry action for it.
+
+### Refusing content edits on unresolved legacy active-unowned nodes
+
+`mission.hotEdit` content operations (`rewire`, `retitle`, `retask`, `defer`,
+`remove`) targeting an unresolved legacy active-unowned plan node are refused
+before any mutation/revision/activity with `plan-edit-refused`,
+`details.reason:"in-progress-immutable"`, `details.legacyActiveUnowned:true`,
+`details.missionId` and a message naming `agent.resolveLegacy`. The refusal
+keeps the established in-progress reason: an unresolved raw-active node is not
+editable. `annotate`, `pause` and `resume` keep their existing scheduling/
+metadata rules. `agent.spawn`, `agent.takeover` and wake continue to refuse with
+`invalid-transition`/`details.reason:"legacy-active-unowned"`; implicit
+adoption never fabricates ownership.
+
+### Operator verb `agent.resolveLegacy`
+
+`agent.resolveLegacy` is a synchronous `tower_script` `admin` method in the
+existing `agent` namespace, **tower-only** in the single ACL matrix (workers,
+reviewers, surveys and sandbox surveys get `not-authorized` before any handler
+runs). No new registered model tool, config key, feature flag, human approval
+gate, schema version or migration is added.
+
+Strict input: `{ missionId: string, outcome: "stopped" | "abandoned", reason:
+non-empty bounded string (max 400 chars), callRef?: bounded string (max 200
+chars) }`; unknown/extra keys and wrong types are refused by the strict schema.
+Validation happens before any mutation. Missing/unknown mission
+(`mission-not-found`), non-plan mission or missing plan
+(`invalid-transition`/`plan-node-not-plan`), a mission that is not an
+unresolved legacy active-unowned record (`invalid-transition`/
+`legacy-resolution-not-applicable`: paused/planned/completed/terminal nodes,
+or a raw-active node with durable attempt provenance), invalid outcome, blank or
+overlong reason (`invalid-argument`/`operator-reason-required`/
+`operator-reason-too-long`), a non-operator actor (`not-authorized`) and an
+invalid call ref/time all refuse with **no state, revision, plan or activity
+change**. `callRef` defaults to the bounded operator session reference.
+
+**One durable attestation, no invented facts.** In one state-lock transaction
+the accepted call appends exactly one record to the additive optional
+`state.plan.legacyResolutions[]` ledger on schema v5 (absent on legacy states;
+no migration or schema bump):
+
+`{ action:"resolve-legacy", receiptId:"legacy-resolution-<missionId>",
+missionId, outcome, actor, role, at, ref, reason, previousMissionStatus:"active",
+missionStatus:"paused" | "abandoned" }`
+
+`actor`/`role`/`at`/`ref`/trimmed `reason` come from the authorised operator
+and the injected clock; the ledger is validated fail-closed on load/write
+(closed field set, one record per mission, tower role, bounded values, outcome/
+status consistency) and is never trimmed. Resolution never creates an entry in
+`state.attempts` or `plan.attemptLog`, never sets `confirmedStop`, never writes
+`confirmed-stopped`, never mints an owner, plan revision, snapshot, evidence or
+authorisation, and never calls the Host or requests a launch. It is therefore
+not counted as the confirmed stop of any real attempt and does not appear in
+attempt-derived `recovery`/`stopGates`. A bounded `plan.ownership` activity row
+(actor/reason/callRef-neutral, because activity is readable by every role) is
+appended; the full operator attestation lives in the durable ledger and the
+operator read projection.
+
+**Outcome `stopped`.** Applies the existing `active -> paused` lifecycle with
+`pauseCause:"user"` (existing pauseCause vocabulary and shape transition
+guards; an in-progress task returns to open) and updates `mission.updatedAt` to
+the decision time. The node is paused for future planning; the resolution
+grants no retry and starts no work. A scheduler tick treats it as an ordinary
+paused node and admits no scheduled advancement merely because it was resolved.
+After `stopped`, existing hot-edit rules for a paused node apply: operations
+legal on paused nodes (for example retitle/retask/rewire/defer/annotate/resume)
+become legal, while operations still refused for paused/invalid nodes remain
+refused. Ending the pause later is the existing explicit hot-edit/resume and
+scheduler/manual policy, which then mints a fresh authoritative attempt under
+its normal gates; the old attestation stays immutable.
+
+**Outcome `abandoned`.** Applies the existing abandon lifecycle to the node:
+status becomes `abandoned` (terminal), the required non-empty reason is
+appended as the abandon note, an in-progress task returns to open, and the
+existing `tower.mission.abandoned` event is emitted only after the durable
+write. Existing abandon guards, review/merge gates and terminal immutability
+are not bypassed: after `abandoned`, `mission.hotEdit` (including annotate) is
+refused as `terminal-immutable`, and spawn/takeover are refused. The same
+attestation is recorded; no synthetic attempt/owner/confirmed stop is created.
+
+**Receipt, idempotent repeats and conflicts.** The accepted call returns a
+bounded `PlanLegacyResolutionReceipt`: `receiptId`, `kind:
+"plan-legacy-resolution"`, `action:"resolve-legacy"`, `missionId`, `outcome`,
+`actor`, `role`, `at`, `ref`, `reason`, `previousMissionStatus`, `missionStatus`,
+`resolved:true`, `attemptCreated:false`, `confirmedStop:false`,
+`schedulerEligible:false`, `duplicate`, `changed` and a bounded `summary`. A
+repeat with the same mission and outcome (with any valid reason/callRef) after
+a successful resolution returns the existing durable first-wins attestation
+with `duplicate:true`, `changed:false`, the original actor/time/ref/reason and
+no second audit or activity row, no revision bump and no state churn; a
+different repeat reason/callRef never rewrites the first record. Calling with
+the conflicting other outcome after resolution is refused with
+`invalid-transition` and `details.reason:"legacy-resolution-conflict"`, touching
+nothing. Invalid repeats (for example a blank reason) are validated and refused
+before idempotency lookup. The attestation and resulting status survive
+restart/reopen and are projected identically by a fresh Tower instance.
+
+**Role projection and restart.** `legacyProvenance.nodes[id].resolution` shows
+the full attestation to operators. Non-operator reads keep the explicit
+legacy/resolved label, outcome, time and statuses but redact operator identity
+and narrative (`actor`/`role`/`ref`/`reason` absent, `redacted:true`).
+`types/index.d.ts` declares `PlanLegacyOutcome`, `PlanLegacyClassification`,
+`PlanLegacyResolutionRecord`, `PlanLegacyResolutionView`,
+`PlanLegacyProvenanceEntry`, `PlanLegacyReviewLabel`,
+`PlanLegacyProvenanceView` and `PlanLegacyResolutionReceipt`;
+`PlanStateRecord.legacyResolutions` carries the optional ledger.
+
+**Surface-budget decision (2026-12-30).** #452 adds no registered model-facing
+tool, config key, feature flag, section or component and does not change the
+measured `scripts/surface-baseline.json` values. It adds one tower-only
+`tower_script` facade admin method over the existing `agent.*` namespace
+(`agent.resolveLegacy`), the additive optional `plan.legacyResolutions[]`
+ledger, the additive `legacyProvenance` read projection on existing
+`mission.planDag`/`mission.schedulerStatus`, updated type declarations,
+regenerated facade/events references and EN+ZH operator docs.
 
 ## Limits, migration and known boundaries
 

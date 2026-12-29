@@ -214,6 +214,7 @@ export async function readSchedulerStatus(tower, input = {}, options = {}) {
     gateBindings: view.gateBindings,
     stopGates: view.stopGates,
     recovery: view.recovery,
+    legacyProvenance: view.legacyProvenance,
   }
 }
 
