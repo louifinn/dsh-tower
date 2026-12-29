@@ -2025,8 +2025,32 @@ export interface PlanAttemptCancelUnlaunchedAction {
   proof: PlanAttemptUnlaunchedProof
 }
 
-/** #451 F370-1: durable proof that no Host launch was ever requested for a scheduler claim. */
+/**
+ * #451 F370-1: durable proof that no Host launch was ever requested for a
+ * scheduler claim. `no-operational-attempt` is the claim-only window before
+ * `beginAttempt`; `operational-attempt-without-reservation` is the real
+ * `beginAttempt` window: the linked operational row is still `started` with
+ * `endedAt:null`, no child agent id, no cause/code failure marker and no roster
+ * reservation exists for its id or dispatch name (the link's
+ * `dispatchOutcome:"accepted"` and runtime operational/roster refs are expected).
+ */
 export type PlanAttemptUnlaunchedProof = 'no-operational-attempt' | 'operational-attempt-without-reservation'
+
+/**
+ * #451 F370-1 R492: linked still-started operational attempt row settled
+ * atomically in the same state transaction as a proven-never-launched
+ * cancellation (the `beginAttempt` before `reserveRoster` window). The row is
+ * truthfully closed as ended/cancelled with code `never-launched`; no Host stop
+ * or `agent-died` notification is fabricated, and later reapers skip it.
+ * `operationalSettlement` is `null` for the claim-only window (no row existed).
+ */
+export interface PlanAttemptUnlaunchedOperationalSettlement {
+  attemptId: string
+  state: 'ended'
+  cause: 'cancelled'
+  code: 'never-launched'
+  endedAt: number
+}
 
 /**
  * #445/#446/#447/#448/#450/#451: one ordered ownership action. The durable history is
@@ -2222,9 +2246,13 @@ export interface PlanAttemptOwnershipChoiceReceipt {
  * #451 F370-1: bounded receipt returned by `agent.cancelUnlaunchedAttempt`,
  * including the stable duplicate replay (`duplicate: true`, `changed: false`).
  * The attempt becomes `terminal` / `cancelled` under its scheduler owner with a
- * first-wins terminal receipt; no Host call or launch is performed. The action
- * is not a #450 manual release: normal scheduler policy may later decide a
- * fresh attempt (new id) under existing gates, or the operator may hold/edit.
+ * first-wins terminal receipt; no Host call or launch is performed. When the
+ * crash left a linked still-started operational row (real `beginAttempt` before
+ * `reserveRoster`), the same transaction settles it and reports it in
+ * `operationalSettlement` (null for the claim-only window); no death
+ * notification or Host stop is fabricated. The action is not a #450 manual
+ * release: normal scheduler policy may later decide a fresh attempt (new id)
+ * under existing gates, or the operator may hold/edit.
  */
 export interface PlanAttemptUnlaunchedCancelReceipt {
   receiptId: string
@@ -2248,6 +2276,7 @@ export interface PlanAttemptUnlaunchedCancelReceipt {
   changed: boolean
   schedulerEligible: true
   terminalReceiptId: string
+  operationalSettlement: PlanAttemptUnlaunchedOperationalSettlement | null
   summary: string
 }
 

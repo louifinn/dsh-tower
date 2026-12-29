@@ -8,7 +8,7 @@ import { planReviewGate } from './review.js'
 import { boundSchedulerActionBlocker, evaluateReviewEvidence } from './evidence.js'
 import { activePlanAttemptForNode, countUnrosteredManualLiveAttempts, planAttemptHasConfirmedStop, schedulerClaimOwnershipBlocker, unresolvedManualPlanHold } from './ownership.js'; import { schedulerPlanAttemptGate } from './choices.js'; import { planAttemptOwnershipChoice } from './attempt-choices.js'
 import { LIVE_ROSTER, latestRosterRow, raiseAttention, boundList, dependencySatisfied, activeSchedulerHold, livenessEntry, normalizeLivenessObservation, mergeJobBlockReason, nodeMeta } from './reconcile.js'
-import { PLAN_RECOVERY_SOURCE_CATALOG, normalizeRecoveryObservation, planRecoveryObservationTargets, recoveryObservationFromLiveness } from './recovery.js'
+import { PLAN_RECOVERY_SOURCE_CATALOG, normalizeRecoveryObservation, planRecoveryObservationTargets, recoveryObservationFromLiveness, planAttemptHasBoundRosterIdentity } from './recovery.js'
 export { dependencySatisfied } from './reconcile.js'
 const GATE_BLOCKED_FAILURE = 'gate-blocked'
 /** @param {string} id @returns {number} */
@@ -299,7 +299,7 @@ export function evaluateScheduler(draft, options) {
     if (mission.status === 'completed' && shape.canMerge === false) continue
     // F368-2/#451: fenced or non-live active durable attempts surface before any surviving run skip; deferred launches keep their re-proposal path.
     const currentAttempt = activePlanAttemptForNode(plan, mission.id); const run = runningByMission.get(mission.id)
-    const attemptGate = schedulerPlanAttemptGate(plan, mission.id, { now, planRevision, pending: scheduler.pending })
+    const attemptGate = schedulerPlanAttemptGate(plan, mission.id, { now, planRevision, pending: scheduler.pending, boundRosterIdentity: Boolean(currentAttempt && planAttemptHasBoundRosterIdentity(draft, currentAttempt)) })
     const activeNeedsSurface = Boolean(currentAttempt && currentAttempt.state === 'active' && attemptGate && (attemptGate.block || attemptGate.attention))
     if (run && currentAttempt?.state !== 'fenced' && !activeNeedsSurface) {
       const deferred = (scheduler.pending ?? []).find((entry) => entry && entry.actionId === (run.actionId ?? run.attemptId))

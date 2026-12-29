@@ -281,11 +281,17 @@ export function evaluatePlanAttemptRecoveryObservation(attempt, observation) {
  *   operational attempt (`state.attempts`) BEFORE `reserveRoster` and BEFORE
  *   any Host `startActivation`, so nothing could have been launched.
  * - `operational-attempt-without-reservation`: the linked operational attempt is
- *   still `started`, has no child id and no roster row (any state) exists for
- *   its dispatch name. `reserveRoster` is durably written before any Host
- *   activation call, and reaping a reservation ends the operational attempt.
- * A recorded runtime agent/token, an ended operational attempt or any roster
- * reservation makes the proof fail closed: activation may have been requested.
+ *   still `started`, carries only the null ending/failure fields written by
+ *   `beginAttempt` (`endedAt:null`, no cause/code) and has no child id; no roster
+ *   row (any state) exists for the attempt id or its dispatch name. The real
+ *   `beginAttempt -> linkPlanAttemptRuntimeInState` write makes the plan
+ *   attempt's `dispatchOutcome` `accepted` and records the operational id and
+ *   dispatch roster name, so this branch recognizes exactly that linked shape.
+ *   `reserveRoster` is durably written before any Host activation call, and
+ *   reaping a reservation ends the operational attempt.
+ * A recorded runtime agent/token, a real ending (`endedAt` finite number), an
+ * ended/failed operational row, a bound child or any roster reservation makes
+ * the proof fail closed: activation may have been requested.
  * @param {Record<string, any>} state
  * @param {Record<string, any>} attempt
  * @returns {{ proven: true, proof: 'no-operational-attempt' | 'operational-attempt-without-reservation' } | { proven: false, reason: string }}
@@ -297,11 +303,7 @@ export function planAttemptNeverLaunchedEvidence(state, attempt) {
   const refs = isPlainObject(attempt.runtimeRefs) ? attempt.runtimeRefs : {}
   if (knownRef(refs.agentId)) return { proven: false, reason: 'runtime-identity-recorded' }
   if (isPlainObject(attempt.recovery) && attempt.recovery.outcome === 'live') return { proven: false, reason: 'observation-live' }
-  const operationalRows = (Array.isArray(state?.attempts) ? state.attempts : []).filter((row) => isPlainObject(row) && (
-    row.planAttemptId === attempt.attemptId ||
-    (nonEmpty(attempt.actionId) && row.requestId === attempt.actionId) ||
-    (knownRef(refs.operationalAttemptId) && row.attemptId === refs.operationalAttemptId)
-  ))
+  const operationalRows = planAttemptLinkedOperationalAttempts(state, attempt)
   const roster = Array.isArray(state?.roster) ? state.roster : []
   const rosterRows = roster.filter((row) => isPlainObject(row) && row.missionId === attempt.missionId && row.role === attempt.role)
   if (operationalRows.length === 0) {
@@ -312,7 +314,12 @@ export function planAttemptNeverLaunchedEvidence(state, attempt) {
   }
   if (operationalRows.length > 1) return { proven: false, reason: 'operational-attempt-ambiguous' }
   const operational = operationalRows[0]
-  if (operational.state !== 'started' || operational.endedAt !== undefined || nonEmpty(operational.agentId)) {
+  // F370-1 R492: `beginAttemptInState` always writes `endedAt:null` while the
+  // row is open and `endAttemptInState` overwrites it with a finite timestamp.
+  // Only a recorded ending (any non-null endedAt, including malformed values)
+  // or a failure/child marker is an ending; `null`/absent is still started.
+  const hasRecordedEnding = operational.endedAt !== undefined && operational.endedAt !== null
+  if (operational.state !== 'started' || hasRecordedEnding || nonEmpty(operational.agentId) || nonEmpty(operational.cause) || nonEmpty(operational.code)) {
     return { proven: false, reason: 'operational-attempt-ended-or-bound' }
   }
   if (operational.planAttemptId !== attempt.attemptId || refs.operationalAttemptId !== operational.attemptId) {
@@ -320,10 +327,28 @@ export function planAttemptNeverLaunchedEvidence(state, attempt) {
   }
   const dispatchName = knownRef(refs.rosterName) ? String(refs.rosterName) : (nonEmpty(operational.rosterName) ? String(operational.rosterName) : null)
   if (!dispatchName) return { proven: false, reason: 'dispatch-name-missing' }
-  if (rosterRows.some((row) => row.planAttemptId === attempt.attemptId || row.name === dispatchName)) {
+  if (roster.some((row) => isPlainObject(row) && (row.planAttemptId === attempt.attemptId || (row.missionId === attempt.missionId && row.name === dispatchName)))) {
     return { proven: false, reason: 'roster-reservation-present' }
   }
   return { proven: true, proof: 'operational-attempt-without-reservation' }
+}
+
+/**
+ * Operational `state.attempts` rows durably linked to one plan attempt by plan
+ * attempt id, request token (= actionId) or the recorded operational attempt id.
+ * Shared by the never-launched proof and its atomic cancellation settlement so
+ * both read the exact same linkage.
+ * @param {Record<string, any>} state
+ * @param {Record<string, any>} attempt
+ * @returns {Record<string, any>[]}
+ */
+export function planAttemptLinkedOperationalAttempts(state, attempt) {
+  const refs = isPlainObject(attempt?.runtimeRefs) ? attempt.runtimeRefs : {}
+  return (Array.isArray(state?.attempts) ? state.attempts : []).filter((row) => isPlainObject(row) && (
+    row.planAttemptId === attempt?.attemptId ||
+    (nonEmpty(attempt?.actionId) && row.requestId === attempt.actionId) ||
+    (knownRef(refs.operationalAttemptId) && row.attemptId === refs.operationalAttemptId)
+  ))
 }
 
 /**

@@ -2,8 +2,10 @@
 // never-launched scheduler claim (#451 F370-1). Pure validation/transition
 // lives in domain/plan/unlaunched.js; this module owns the single durable
 // write, bounded operator audit action, advisory actor-neutral activity row and
-// idempotent duplicate no-op. It never calls the Host, launches, spawns or
-// changes plan/gate content.
+// idempotent duplicate no-op. The domain transition also atomically settles a
+// linked still-started operational attempt row from the real beginAttempt
+// window (ended/cancelled, code never-launched) without any death notification.
+// It never calls the Host, launches, spawns or changes plan/gate content.
 // @ts-check
 import { validateState } from '../domain/state.js'
 import { PLAN_ATTEMPT_ID_MAX } from '../domain/plan/attempts.js'
