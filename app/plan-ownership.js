@@ -237,7 +237,7 @@ export async function assertSchedulerPlanDispatch(tower, input) {
     // reviewer path (never a worker duplicate, never a fabricated subject). It
     // is still the scheduler's own claimed dispatch, so it skips the manual
     // registration preflight and registers no fabricated manual attempt.
-    if (input.role === 'reviewer' && !latestWorkerPlanAttempt(state.plan, input.missionId)) return true
+    if (isReviewerRole(input.role) && !latestWorkerPlanAttempt(state.plan, input.missionId)) return true
     throw new TowerToolError(
       'invalid-transition',
       `scheduler dispatch ${schedulerActionId} for plan node ${input.missionId} has no active durable ${input.role} attempt to own it; refusing to start an unowned or duplicate worker`,
