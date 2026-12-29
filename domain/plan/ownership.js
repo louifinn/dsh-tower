@@ -31,8 +31,8 @@ import {
 } from './attempts.js'
 import { planAttemptStartedExecution } from './terminals.js'
 import { fencedAttemptReplacementRefusal, planAttemptHasConfirmedStop } from './confirmed-stop.js'
+import { planAttemptReleaseChoice, planAttemptReturnedForRetry } from './attempt-choices.js'
 export { planAttemptHasConfirmedStop } from './confirmed-stop.js'
-
 const RUNTIME_REF_UNKNOWN = 'unknown'
 const ACTOR_MAX = 120
 const CLIP = '…'
@@ -135,7 +135,11 @@ export function appendScheduledPlanAttempt(state, action, now) {
   const plan = state.plan
   const existing = planAttemptForAction(plan, { actionId: action.actionId, missionId: action.missionId, role: action.role })
   if (existing) return { attempt: existing, created: false }
-  const active = activePlanAttemptForNode(plan, action.missionId)
+  let active = activePlanAttemptForNode(plan, action.missionId)
+  // #450: a confirmed-stopped fenced manual attempt that the operator explicitly
+  // returned for retry no longer blocks normal scheduler admission. The old
+  // fenced record remains immutable history and a fresh attempt id is minted.
+  if (active && active.state === 'fenced' && planAttemptReturnedForRetry(active)) active = null
   if (active) {
     throw new TowerToolError(
       'invalid-transition',
@@ -288,7 +292,12 @@ export function liveWorkerCapacityUsage(state, options = {}) {
  * @returns {string | null}
  */
 export function schedulerClaimOwnershipBlocker(state, plan, pending, mission, config) {
-  const active = activePlanAttemptForNode(plan, mission.id)
+  // #450: durable release-without-retry / release-ownership choices can never
+  // be bypassed by a pending intent or a fresh/resumed tick.
+  const releaseChoice = planAttemptReleaseChoice(latestPlanAttempt(plan, mission.id))
+  if (releaseChoice) return releaseChoice
+  let active = activePlanAttemptForNode(plan, mission.id)
+  if (active && active.state === 'fenced' && planAttemptReturnedForRetry(active)) active = null
   const roleLaunch = pending.kind === 'spawn-worker' || pending.kind === 'spawn-reviewer'
   const owns = Boolean(active && active.state === 'active' && active.owner === 'scheduler' && active.actionId === pending.actionId && roleLaunch)
   if (active && !owns) return active.state === 'fenced' ? 'attempt-fenced' : active.owner === 'manual' ? 'manual-owned' : 'attempt-active'

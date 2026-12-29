@@ -34,6 +34,7 @@ import {
   latestPlanAttempt,
 } from './attempts.js'
 import { confirmedStopRecordError, planAttemptHasConfirmedStop } from './confirmed-stop.js'
+import { planAttemptOwnershipChoice } from './attempt-choices.js'
 
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const RUNTIME_REF_UNKNOWN = 'unknown'
@@ -146,7 +147,7 @@ function receiptError(receipt, attempt, where) {
   if (receipt.inputDigest !== attempt.inputDigest) return `${where}.inputDigest does not match the attempt`
   if (!PLAN_ATTEMPT_OWNERS.includes(receipt.ownerAtTerminal)) return `${where}.ownerAtTerminal is invalid`
   if (receipt.ownerAtTerminal === 'manual' && receipt.outcome === 'completed' && attempt.owner !== 'scheduler') return `${where} manual completion must release ownership to the scheduler atomically`
-  if (receipt.ownerAtTerminal === 'manual' && receipt.outcome !== 'completed' && attempt.owner !== 'manual') return `${where} failed/interrupted manual attempt must keep manual ownership`
+  if (receipt.ownerAtTerminal === 'manual' && receipt.outcome !== 'completed' && attempt.owner !== 'manual' && !(attempt.owner === 'scheduler' && planAttemptOwnershipChoice(attempt) !== null)) return `${where} failed/interrupted manual attempt must keep manual ownership until an explicit audited choice releases it`
   if (receipt.evidenceRefs !== undefined) {
     const refProblem = evidenceRefsError(receipt.evidenceRefs, `${where}.evidenceRefs`)
     if (refProblem) return refProblem
@@ -199,7 +200,9 @@ export function planAttemptAuthorityError(attempt, label) {
     if (fenceProblem) return fenceProblem
     const cancellationProblem = cancellationError(attempt.cancellation, `${label}.cancellation`)
     if (cancellationProblem) return cancellationProblem
-    if (attempt.fence.previousOwner !== attempt.owner) return `${label}.owner changed while fenced`
+    const releasedByChoice = attempt.fence.previousOwner === 'manual' && attempt.owner === 'scheduler' && planAttemptOwnershipChoice(attempt) !== null
+    if (attempt.fence.previousOwner !== attempt.owner && !releasedByChoice) return `${label}.owner changed while fenced`
+    if (releasedByChoice && !planAttemptHasConfirmedStop(attempt)) return `${label} fenced ownership can only be released by an explicit choice after confirmed stop`
     const confirmedProblem = confirmedStopRecordError(attempt, label)
     if (confirmedProblem) return confirmedProblem
     if (attempt.quarantine !== undefined) {

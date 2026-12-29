@@ -26,6 +26,12 @@ export const PLAN_ATTEMPT_RUNTIME_REF_KEYS = Object.freeze([
   'operationalAttemptId', 'rosterName', 'agentId', 'sessionId', 'turnId', 'requestToken',
 ])
 export const PLAN_ATTEMPT_OWNERSHIP_ACTIONS = Object.freeze(['acquire', 'transfer', 'release'])
+// #450: explicit operator choices appended to ownershipHistory of a held manual
+// attempt (terminal failed/interrupted/cancelled or fenced-and-confirmed-stopped).
+// They release manual ownership to the system scheduler and are the only
+// ownership actions allowed after a terminal failure or on a confirmed fence.
+export const PLAN_ATTEMPT_OWNERSHIP_CHOICES = Object.freeze(['return-for-retry', 'release-without-retry', 'release-ownership'])
+export const PLAN_ATTEMPT_OWNERSHIP_ACTION_KINDS = Object.freeze([...PLAN_ATTEMPT_OWNERSHIP_ACTIONS, ...PLAN_ATTEMPT_OWNERSHIP_CHOICES])
 export const PLAN_ATTEMPT_SNAPSHOT_KEYS = Object.freeze(['planRevision', 'role', 'review', ...PLAN_SNAPSHOT_NODE_KEYS].sort())
 // #448: durable cancellation request intent recorded with the fence. The Host
 // outcome is recorded later and never proves the execution stopped.

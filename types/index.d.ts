@@ -1968,13 +1968,49 @@ export interface PlanAttemptReleaseAction {
   reason?: string
 }
 
+/** #450: explicit operator failure-choice/release action vocabulary (durable hyphenated form). */
+export type PlanAttemptOwnershipChoice = 'return-for-retry' | 'release-without-retry' | 'release-ownership'
+
 /**
- * #445/#446/#447/#448: one ordered ownership action. The durable history is
+ * #450: append-only audited operator choice on a held manual attempt. Valid only
+ * on a terminal failed/interrupted/cancelled attempt that started execution, or
+ * on a fenced attempt with confirmed-stop evidence, and at most once per
+ * attempt. `previousOwner: "manual"` -> `owner: "scheduler"` releases manual
+ * ownership; `previousState`/`state` record the unchanged attempt state, and
+ * `previousMissionStatus`/`missionStatus` record the node lifecycle result
+ * (return-for-retry returns an active node to planned unless paused/blocked;
+ * release-without-retry parks an active/planned node as paused;
+ * release-ownership changes only the owner and leaves node lifecycle/gates
+ * untouched). `actor`/`role` are the authorised tower operator, `at` is the
+ * choice time, `ref` the bounded call/session reference and `reason` the
+ * required non-empty bounded operator reason. No launch, completion, retry or
+ * gate waiver is performed by the action.
+ */
+export interface PlanAttemptOwnershipChoiceAction {
+  action: PlanAttemptOwnershipChoice
+  owner: 'scheduler'
+  previousOwner: 'manual'
+  actor: string
+  role: string
+  at: number
+  ref: string
+  reason: string
+  previousState: 'fenced' | 'terminal'
+  state: 'fenced' | 'terminal'
+  previousMissionStatus: MissionStatus
+  missionStatus: MissionStatus
+}
+
+/**
+ * #445/#446/#447/#448/#450: one ordered ownership action. The durable history is
  * append-only; the first action is always `acquire`, later entries preserve all
  * earlier ones. `transfer` changes scheduler -> manual in place; `release`
- * returns manual -> scheduler only with an accepted completed terminal record.
+ * returns manual -> scheduler only with an accepted completed terminal record;
+ * a #450 explicit operator choice (`return-for-retry`, `release-without-retry`
+ * or `release-ownership`) releases a held manual claim to the scheduler and is
+ * the only action allowed after a terminal failure or on a confirmed fence.
  */
-export type PlanAttemptOwnershipAction = PlanAttemptAcquireAction | PlanAttemptTransferAction | PlanAttemptReleaseAction
+export type PlanAttemptOwnershipAction = PlanAttemptAcquireAction | PlanAttemptTransferAction | PlanAttemptReleaseAction | PlanAttemptOwnershipChoiceAction
 
 /**
  * #448: durable Host cancellation request intent stored with the fence BEFORE
@@ -2119,6 +2155,38 @@ export interface PlanAttemptConfirmedStopReceipt extends PlanAttemptConfirmedSto
   kind: 'plan-attempt-confirmed-stop'
   state: 'fenced'
   terminal: false
+}
+
+/**
+ * #450: bounded receipt returned by `agent.returnForRetry`,
+ * `agent.releaseWithoutRetry` and `agent.releaseOwnership`, including the
+ * stable same-action duplicate response (`duplicate: true`, `changed: false`).
+ * `schedulerEligible` is true only for `return-for-retry` (ordinary scheduler
+ * dependency/gate/pause/capacity policy still decides any later admission);
+ * release controls are never eligible for automatic retry/scheduling.
+ */
+export interface PlanAttemptOwnershipChoiceReceipt {
+  receiptId: string
+  kind: 'plan-ownership-choice'
+  action: PlanAttemptOwnershipChoice
+  attemptId: string
+  missionId: string
+  attemptRole: PlanAttemptRole
+  state: 'fenced' | 'terminal'
+  previousOwner: 'manual'
+  owner: 'scheduler'
+  previousState: 'fenced' | 'terminal'
+  previousMissionStatus: MissionStatus
+  missionStatus: MissionStatus
+  actor: string
+  actorRole: string
+  at: number
+  ref: string
+  reason: string
+  duplicate: boolean
+  changed: boolean
+  schedulerEligible: boolean
+  summary: string
 }
 
 /**
@@ -2275,10 +2343,10 @@ export interface PlanAttemptRecord {
 }
 
 /**
- * #445/#448/#449: compact attempt metadata list entry (`mission.planDag.planAttempts.entries[]`), never the snapshot body,
+ * #445/#448/#449/#450: compact attempt metadata list entry (`mission.planDag.planAttempts.entries[]`), never the snapshot body,
  * operator fence reasons or quarantine payloads. `fencedAt`/`stopState`/`confirmedStopped*`/
- * `terminalReceiptId`/`quarantineCount` are additive refs. A confirmed-stopped fenced attempt
- * keeps `terminalOutcome: "unknown"` and is distinct from a completed attempt.
+ * `ownershipChoice`/`ownershipChoiceAt`/`terminalReceiptId`/`quarantineCount` are additive refs.
+ * A confirmed-stopped fenced attempt keeps `terminalOutcome: "unknown"` and is distinct from a completed attempt.
  */
 export type PlanAttemptMetadata = Pick<PlanAttemptRecord, 'attemptId' | 'missionId' | 'role' | 'missionKind' | 'owner' | 'state' | 'planRevision' | 'inputDigest' | 'terminalOutcome' | 'terminalAt' | 'terminalDetail'> & {
   fencedAt?: number
@@ -2288,6 +2356,9 @@ export type PlanAttemptMetadata = Pick<PlanAttemptRecord, 'attemptId' | 'mission
   confirmedStoppedAt?: number
   confirmedStopSource?: PlanAttemptConfirmedStopRecord['source']
   confirmedStopOutcome?: PlanAttemptConfirmedStopRecord['outcome']
+  /** #450: explicit operator choice recorded on a held manual attempt (no operator narrative exposed here). */
+  ownershipChoice?: PlanAttemptOwnershipChoice
+  ownershipChoiceAt?: number
   terminalReceiptId?: string
   quarantineCount?: number
 }

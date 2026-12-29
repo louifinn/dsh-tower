@@ -11,6 +11,7 @@ import {
 import { isTowerRole } from '../roles.js'
 import { planAttemptById, planAttemptLog } from './attempts.js'
 import { planAttemptHasConfirmedStop, planAttemptStopFacts } from './confirmed-stop.js'
+import { planAttemptOwnershipChoice, planAttemptReleasedByChoice } from './attempt-choices.js'
 
 const RUNTIME_REF_UNKNOWN = 'unknown'
 
@@ -45,6 +46,7 @@ export function planAttemptVisibleToActor(attempt, actor) {
  * @returns {Record<string, any>}
  */
 export function projectPlanAttemptMetadata(attempt) {
+  const choice = planAttemptOwnershipChoice(attempt)
   return {
     attemptId: attempt.attemptId,
     missionId: attempt.missionId,
@@ -67,6 +69,7 @@ export function projectPlanAttemptMetadata(attempt) {
     } : {}),
     ...(attempt.terminalReceipt ? { terminalReceiptId: attempt.terminalReceipt.receiptId } : {}),
     ...(Array.isArray(attempt.quarantine) && attempt.quarantine.length > 0 ? { quarantineCount: attempt.quarantine.length } : {}),
+    ...(choice ? { ownershipChoice: choice.action, ownershipChoiceAt: choice.at } : {}),
   }
 }
 
@@ -116,7 +119,7 @@ export function planStopGates(state, options = {}) {
   /** @type {Record<string, any>} */
   const gates = {}
   for (const [missionId, attempt] of latestByMission) {
-    if (attempt.state !== 'fenced') continue
+    if (attempt.state !== 'fenced' || planAttemptReleasedByChoice(attempt)) continue
     if (!operator && !planAttemptVisibleToActor(attempt, actor)) continue
     const facts = planAttemptStopFacts(attempt)
     if (!facts) continue
@@ -165,7 +168,7 @@ export function planAttemptPage(plan, options = {}) {
 /** @param {Record<string, any>} entry @param {boolean} operator */
 function projectOwnershipAction(entry, operator) {
   if (operator) return structuredClone(entry)
-  return entry.owner === 'scheduler'
+  return entry.actor === 'scheduler' && entry.role === 'scheduler'
     ? { action: entry.action, owner: entry.owner, actor: 'scheduler', role: 'scheduler', at: entry.at }
     : { action: entry.action, owner: entry.owner, actor: 'redacted', role: 'redacted', at: entry.at }
 }
