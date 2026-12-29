@@ -22,33 +22,39 @@ import {
   planSnapshotNodeError,
 } from './revisions.js'
 import { isWorkerRole, isReviewerRole, isTowerRole } from '../roles.js'
+import {
+  PLAN_ATTEMPT_CODE_MAX,
+  PLAN_ATTEMPT_DISPATCH_OUTCOMES,
+  PLAN_ATTEMPT_ID_MAX,
+  PLAN_ATTEMPT_OWNERS,
+  PLAN_ATTEMPT_OWNERSHIP_ACTIONS,
+  PLAN_ATTEMPT_OUTCOMES,
+  PLAN_ATTEMPT_ROLES,
+  PLAN_ATTEMPT_RUNTIME_REF_KEYS,
+  PLAN_ATTEMPT_SNAPSHOT_KEYS,
+  PLAN_ATTEMPT_STATES,
+  PLAN_ATTEMPT_TERMINAL_OUTCOMES,
+  PLAN_ATTEMPT_TOKEN_MAX,
+  PLAN_ATTEMPT_VALUE_MAX,
+} from './attempt-constants.js'
+import { arbitratePlanAttemptTerminalInState, planAttemptAuthorityError } from './terminals.js'
+import {
+  planAttemptPage,
+  planAttemptVisibleToActor,
+  projectPlanAttemptMetadata,
+  replayPlanAttempt,
+} from './attempt-views.js'
 
-export const PLAN_ATTEMPT_LEDGER_FIELD = 'attemptLog'
-export const PLAN_ATTEMPT_SEQ_FIELD = 'attemptSeq'
-export const PLAN_ATTEMPT_VALUE_MAX = 400
-export const PLAN_ATTEMPT_CODE_MAX = 120
-export const PLAN_ATTEMPT_ID_MAX = 260
-export const PLAN_ATTEMPT_TOKEN_MAX = 200
-export const PLAN_ATTEMPT_METADATA_DEFAULT_LIMIT = 20
-export const PLAN_ATTEMPT_METADATA_MAX_LIMIT = 100
-export const PLAN_ATTEMPT_ROLES = Object.freeze(['worker', 'reviewer'])
-export const PLAN_ATTEMPT_OWNERS = Object.freeze(['scheduler', 'manual'])
-export const PLAN_ATTEMPT_STATES = Object.freeze(['active', 'terminal'])
-export const PLAN_ATTEMPT_OUTCOMES = Object.freeze(['unknown', 'completed', 'failed', 'interrupted', 'cancelled'])
-export const PLAN_ATTEMPT_TERMINAL_OUTCOMES = Object.freeze(['completed', 'failed', 'interrupted', 'cancelled'])
-export const PLAN_ATTEMPT_DISPATCH_OUTCOMES = Object.freeze(['unknown', 'accepted', 'failed'])
-export const PLAN_ATTEMPT_RUNTIME_REF_KEYS = Object.freeze([
-  'operationalAttemptId', 'rosterName', 'agentId', 'sessionId', 'turnId', 'requestToken',
-])
-export const PLAN_ATTEMPT_OWNERSHIP_ACTIONS = Object.freeze(['acquire', 'transfer'])
-export const PLAN_ATTEMPT_SNAPSHOT_KEYS = Object.freeze(['planRevision', 'role', 'review', ...PLAN_SNAPSHOT_NODE_KEYS].sort())
+export * from './attempt-constants.js'
+export { planAttemptPage, planAttemptVisibleToActor, projectPlanAttemptMetadata, replayPlanAttempt }
+
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const RUNTIME_REF_UNKNOWN = 'unknown'
 const ATTEMPT_KEYS = new Set([
   'attemptId', 'seq', 'actionId', 'missionId', 'role', 'missionKind', 'owner', 'source',
   'ownershipHistory', 'state', 'planRevision', 'inputDigest', 'inputSnapshot', 'requestedAt',
   'startedAt', 'terminalOutcome', 'terminalAt', 'terminalDetail', 'terminalCode',
-  'runtimeRefs', 'dispatchOutcome',
+  'runtimeRefs', 'dispatchOutcome', 'fence', 'cancellation', 'terminalReceipt', 'quarantine',
 ])
 const OWNERSHIP_ACTION_KEYS = new Set(['action', 'owner', 'previousOwner', 'actor', 'role', 'at', 'ref', 'reason'])
 const RUNTIME_REF_KEY_SET = new Set(PLAN_ATTEMPT_RUNTIME_REF_KEYS)
@@ -300,44 +306,14 @@ export function linkPlanAttemptRuntimeInState(state, input = {}) {
  * record unchanged. Frozen revision/digest/snapshot, owner and runtime refs are
  * retained verbatim.
  * @param {Record<string, any>} state
- * @param {{ attemptId?: string, actionId?: string, missionId?: string, role?: string, outcome: string, at: number, detail?: string, code?: string, dispatchOutcome?: string, latest?: boolean }} input
- * @returns {{ attempt: Record<string, any> | null, changed: boolean }}
+ * @param {{ attemptId?: string, actionId?: string, missionId?: string, role?: string, outcome: string, at: number, detail?: string, code?: string, dispatchOutcome?: string, latest?: boolean, terminalActor?: string, terminalRole?: string, requestDigest?: string, rawRequestDigest?: string, evidenceRefs?: string[], ref?: string, quarantineKind?: string, quarantineDetail?: string, quarantinedAt?: number }} input
+ * @returns {{ attempt: Record<string, any> | null, changed: boolean, mutated?: boolean, status: string, receipt?: Record<string, any> | null, record?: Record<string, any> | null }}
  */
 export function settlePlanAttemptInState(state, input) {
-  const plan = state?.plan
-  if (!isPlainObject(plan)) return { attempt: null, changed: false }
-  /** @type {Record<string, any> | null} */
-  let attempt = null
-  if (isNonEmptyString(input.attemptId)) attempt = planAttemptById(plan, input.attemptId)
-  else if (isNonEmptyString(input.actionId)) attempt = planAttemptForAction(plan, { actionId: input.actionId, missionId: input.missionId, role: input.role })
-  else if (input.latest === true) attempt = latestPlanAttempt(plan, input.missionId ?? '', input.role !== undefined ? { role: input.role } : {})
-  if (!attempt) {
-    // A plan-node operation may settle the only active attempt for the node by
-    // mission/role when the operational link has not been stamped yet.
-    if (isNonEmptyString(input.missionId)) {
-      const log = planAttemptLog(plan)
-      for (let index = log.length - 1; index >= 0; index -= 1) {
-        const candidate = log[index]
-        if (!candidate || candidate.missionId !== input.missionId || candidate.state !== 'active') continue
-        if (input.role !== undefined && candidate.role !== input.role) continue
-        attempt = candidate
-        break
-      }
-    }
-  }
-  if (!attempt) return { attempt: null, changed: false }
-  if (attempt.state === 'terminal') return { attempt, changed: false }
-  if (!PLAN_ATTEMPT_TERMINAL_OUTCOMES.includes(String(input.outcome))) {
-    throw new TypeError(`plan attempt terminal outcome must be one of ${PLAN_ATTEMPT_TERMINAL_OUTCOMES.join('|')}`)
-  }
-  if (!Number.isFinite(input.at) || input.at < 0) throw new TypeError('plan attempt terminal time must be a finite non-negative number')
-  attempt.state = 'terminal'
-  attempt.terminalOutcome = input.outcome
-  attempt.terminalAt = input.at
-  if (isNonEmptyString(input.detail)) attempt.terminalDetail = clipText(input.detail, PLAN_ATTEMPT_VALUE_MAX)
-  if (isNonEmptyString(input.code)) attempt.terminalCode = clipText(input.code, PLAN_ATTEMPT_CODE_MAX)
-  if (input.dispatchOutcome === 'failed') attempt.dispatchOutcome = 'failed'
-  return { attempt, changed: true }
+  // #448: one authority for terminal writes, duplicates, conflicts, fence
+  // quarantine and manual ownership return. Kept as the stable entry point for
+  // scheduler/review/operational settlement paths.
+  return arbitratePlanAttemptTerminalInState(state, input)
 }
 
 /**
@@ -346,30 +322,37 @@ export function settlePlanAttemptInState(state, input) {
  * manual/unregistered execution with no durable scheduler attempt.
  * @param {Record<string, any>} state
  * @param {Record<string, any>} mission
- * @param {{ agentId?: string, at: number, outcome?: string, detail?: string }} input
- * @returns {{ attempt: Record<string, any> | null, changed: boolean }}
+ * @param {{ attemptId?: string, agentId?: string, at: number, outcome?: string, detail?: string, terminalActor?: string, terminalRole?: string, requestDigest?: string, evidenceRefs?: string[], ref?: string }} input
+ * @returns {{ attempt: Record<string, any> | null, changed: boolean, mutated?: boolean, status?: string, receipt?: Record<string, any> | null, record?: Record<string, any> | null }}
  */
 export function settlePlanAttemptForCompletionInState(state, mission, input) {
   const plan = state?.plan
-  if (!isPlainObject(plan) || planAttemptLog(plan).length === 0) return { attempt: null, changed: false }
+  if (!isPlainObject(plan) || planAttemptLog(plan).length === 0) return { attempt: null, changed: false, status: 'missing' }
   const log = planAttemptLog(plan)
   const agentId = isNonEmptyString(input.agentId) ? input.agentId : ''
   /** @type {Record<string, any> | null} */
-  let chosen = null
-  for (let index = log.length - 1; index >= 0; index -= 1) {
-    const candidate = log[index]
-    if (!candidate || candidate.missionId !== mission.id || !isWorkerRole(candidate.role) || candidate.state !== 'active') continue
-    const refs = isPlainObject(candidate.runtimeRefs) ? candidate.runtimeRefs : {}
-    if (agentId && isNonEmptyString(refs.agentId) && refs.agentId !== RUNTIME_REF_UNKNOWN && refs.agentId !== agentId) continue
-    chosen = candidate
-    break
+  let chosen = isNonEmptyString(input.attemptId) ? planAttemptById(plan, input.attemptId) : null
+  if (!chosen) {
+    for (let index = log.length - 1; index >= 0; index -= 1) {
+      const candidate = log[index]
+      if (!candidate || candidate.missionId !== mission.id || !isWorkerRole(candidate.role) || candidate.state !== 'active') continue
+      const refs = isPlainObject(candidate.runtimeRefs) ? candidate.runtimeRefs : {}
+      if (agentId && isNonEmptyString(refs.agentId) && refs.agentId !== RUNTIME_REF_UNKNOWN && refs.agentId !== agentId) continue
+      chosen = candidate
+      break
+    }
   }
-  if (!chosen) return { attempt: null, changed: false }
+  if (!chosen) return { attempt: null, changed: false, status: 'missing' }
   return settlePlanAttemptInState(state, {
     attemptId: chosen.attemptId,
     outcome: input.outcome ?? 'completed',
     at: input.at,
     detail: input.detail ?? `mission ${mission.id} completion accepted (${String(mission.kind ?? 'build')})`,
+    terminalActor: input.terminalActor ?? (isNonEmptyString(input.agentId) ? 'worker' : 'system'),
+    terminalRole: input.terminalRole ?? 'worker',
+    ...(input.requestDigest !== undefined ? { requestDigest: input.requestDigest } : {}),
+    ...(input.evidenceRefs !== undefined ? { evidenceRefs: input.evidenceRefs } : {}),
+    ...(input.ref !== undefined ? { ref: input.ref } : {}),
   })
 }
 
@@ -392,11 +375,11 @@ function reviewerVerdictForAttempt(state, planAttemptId) {
  * @param {Record<string, any>} operationalAttempt
  * @param {{ cause?: string, detail?: string, code?: string }} input
  * @param {number} now
- * @returns {{ attempt: Record<string, any> | null, changed: boolean }}
+ * @returns {{ attempt: Record<string, any> | null, changed: boolean, mutated?: boolean, status: string, receipt?: Record<string, any> | null, record?: Record<string, any> | null }}
  */
 export function settlePlanAttemptFromOperationalInState(state, operationalAttempt, input, now) {
   const plan = state?.plan
-  if (!isPlainObject(plan) || planAttemptLog(plan).length === 0) return { attempt: null, changed: false }
+  if (!isPlainObject(plan) || planAttemptLog(plan).length === 0) return { attempt: null, changed: false, status: 'missing' }
   const log = planAttemptLog(plan)
   /** @type {Record<string, any> | null} */
   let attempt = isNonEmptyString(operationalAttempt?.planAttemptId) ? planAttemptById(plan, operationalAttempt.planAttemptId) : null
@@ -406,7 +389,14 @@ export function settlePlanAttemptFromOperationalInState(state, operationalAttemp
   if (!attempt && isNonEmptyString(operationalAttempt?.requestId)) {
     attempt = planAttemptForAction(plan, { actionId: operationalAttempt.requestId, missionId: operationalAttempt.missionId })
   }
-  if (!attempt || attempt.state !== 'active') return { attempt: attempt ?? null, changed: false }
+  if (!attempt) return { attempt: null, changed: false, status: 'missing' }
+  // #448/#265 F73: a watchdog sweep merely marking a row `stale` is a weak
+  // liveness observation, not an authoritative terminal outcome. The durable
+  // plan attempt stays active (unknown liveness preserves its owner) so the
+  // worker's own first-wins completion can still settle it.
+  if (String(input?.cause ?? '') === 'crash' && String(input?.detail ?? '').includes('authoritative observation found roster row stale')) {
+    return { attempt, changed: false, mutated: false, status: 'deferred-stale-observation' }
+  }
   const cause = String(input?.cause ?? '')
   const role = attempt.role
   const mission = (Array.isArray(state.missions) ? state.missions : []).find((entry) => entry && entry.id === operationalAttempt.missionId)
@@ -439,6 +429,10 @@ export function settlePlanAttemptFromOperationalInState(state, operationalAttemp
     outcome,
     at: now,
     detail,
+    terminalActor: isNonEmptyString(operationalAttempt?.rosterName) ? operationalAttempt.rosterName : 'system',
+    terminalRole: isReviewerRole(role) ? 'reviewer' : 'worker',
+    ...(isNonEmptyString(operationalAttempt?.attemptId) ? { evidenceRefs: [`operational:${operationalAttempt.attemptId}`] } : {}),
+    ...(isNonEmptyString(operationalAttempt?.attemptId) ? { ref: `operational:${operationalAttempt.attemptId}` } : {}),
     ...(isNonEmptyString(input?.code) ? { code: input.code } : {}),
     ...(outcome === 'failed' && attempt.dispatchOutcome === 'unknown' && !isNonEmptyString(operationalAttempt?.agentId) ? { dispatchOutcome: 'failed' } : {}),
   })
@@ -524,6 +518,7 @@ function attemptRecordError(attempt, label) {
   if (!Array.isArray(attempt.ownershipHistory) || attempt.ownershipHistory.length === 0) return `${label}.ownershipHistory is not a non-empty array`
   /** @type {string | null} */
   let previousOwner = null
+  let released = false
   for (let index = 0; index < attempt.ownershipHistory.length; index += 1) {
     const action = attempt.ownershipHistory[index]
     const where = `${label}.ownershipHistory[${index}]`
@@ -535,15 +530,21 @@ function attemptRecordError(attempt, label) {
     if (index === 0) {
       if (action.action !== 'acquire') return `${where}.action is invalid`
       if (action.owner !== attempt.source) return `${where}.owner does not match the attempt source`
-      if (action.previousOwner !== undefined) return `${where}.previousOwner is only valid on a transfer`
-    } else {
-      if (action.action !== 'transfer') return `${where}.action is invalid`
+      if (action.previousOwner !== undefined) return `${where}.previousOwner is only valid on a transfer or release`
+    } else if (action.action === 'transfer') {
+      if (released) return `${where} cannot transfer after ownership was released`
       if (action.previousOwner !== previousOwner) return `${where}.previousOwner does not match the previous owner`
       if (action.owner === previousOwner) return `${where}.owner must change on transfer`
       if (boundedString(action.ref, PLAN_ATTEMPT_ID_MAX) === null) return `${where}.ref is required for a transfer`
-    }
+    } else if (action.action === 'release') {
+      if (released) return `${where} repeats the ownership release`
+      if (previousOwner !== 'manual' || action.owner !== 'scheduler') return `${where}.release must return manual ownership to the scheduler`
+      if (action.previousOwner !== previousOwner) return `${where}.previousOwner does not match the previous owner`
+      if (boundedString(action.ref, PLAN_ATTEMPT_ID_MAX) === null) return `${where}.ref is required for a release`
+      released = true
+    } else return `${where}.action is invalid after acquire`
     if (action.owner === 'scheduler') {
-      if (action.actor !== 'scheduler' || action.role !== 'scheduler') return `${where} must record scheduler acquire`
+      if (action.actor !== 'scheduler' || action.role !== 'scheduler') return `${where} must record the system scheduler actor`
     } else {
       if (boundedString(action.actor, PLAN_ATTEMPT_ID_MAX) === null || action.actor === 'scheduler') return `${where}.actor is invalid`
       if (typeof action.role !== 'string' || !isTowerRole(action.role)) return `${where}.role must be an authorised tower operator role`
@@ -555,6 +556,7 @@ function attemptRecordError(attempt, label) {
   }
   if (previousOwner !== attempt.owner) return `${label}.owner does not match the last ownership action`
   if (!PLAN_ATTEMPT_STATES.includes(attempt.state)) return `${label}.state is invalid`
+  if (released && attempt.state !== 'terminal') return `${label}.ownership cannot be released before an accepted terminal record`
   if (!Number.isInteger(attempt.planRevision) || attempt.planRevision < 1) return `${label}.planRevision is invalid`
   if (typeof attempt.inputDigest !== 'string' || !SHA256_HEX.test(attempt.inputDigest)) return `${label}.inputDigest is not a SHA-256 hex digest`
   const snapshotProblem = frozenSnapshotError(attempt)
@@ -568,13 +570,15 @@ function attemptRecordError(attempt, label) {
     if (typeof attempt[key] !== 'number' || !Number.isFinite(attempt[key]) || attempt[key] < 0) return `${label}.${key} is invalid`
   }
   if (!PLAN_ATTEMPT_OUTCOMES.includes(attempt.terminalOutcome)) return `${label}.terminalOutcome is invalid`
-  if (attempt.state === 'active') {
-    if (attempt.terminalOutcome !== 'unknown' || attempt.terminalAt !== RUNTIME_REF_UNKNOWN) return `${label} active attempt must keep unknown terminal facts`
-    if (attempt.terminalDetail !== undefined || attempt.terminalCode !== undefined) return `${label} active attempt carries terminal detail`
+  if (attempt.state === 'active' || attempt.state === 'fenced') {
+    if (attempt.terminalOutcome !== 'unknown' || attempt.terminalAt !== RUNTIME_REF_UNKNOWN) return `${label} ${attempt.state} attempt must keep unknown terminal facts`
+    if (attempt.terminalDetail !== undefined || attempt.terminalCode !== undefined) return `${label} ${attempt.state} attempt carries terminal detail`
   } else {
     if (!PLAN_ATTEMPT_TERMINAL_OUTCOMES.includes(attempt.terminalOutcome)) return `${label} terminal attempt has unknown outcome`
     if (typeof attempt.terminalAt !== 'number' || !Number.isFinite(attempt.terminalAt) || attempt.terminalAt < 0) return `${label}.terminalAt is invalid`
   }
+  const authorityProblem = planAttemptAuthorityError(attempt, label)
+  if (authorityProblem) return authorityProblem
   if (attempt.terminalDetail !== undefined && (typeof attempt.terminalDetail !== 'string' || attempt.terminalDetail.length === 0 || attempt.terminalDetail.length > PLAN_ATTEMPT_VALUE_MAX)) return `${label}.terminalDetail is not bounded`
   if (attempt.terminalCode !== undefined && (typeof attempt.terminalCode !== 'string' || attempt.terminalCode.length === 0 || attempt.terminalCode.length > PLAN_ATTEMPT_CODE_MAX)) return `${label}.terminalCode is not bounded`
   if (!isPlainObject(attempt.runtimeRefs)) return `${label}.runtimeRefs is not an object`
@@ -617,127 +621,4 @@ export function planAttemptLogError(plan, where = '') {
     ids.add(attempt.attemptId)
   }
   return null
-}
-
-/**
- * Operator/own-attempt visibility check for role-projected reads. Full
- * role-separated audit views land in #454; this keeps the worker/reviewer rule
- * (own attempt only) without exposing other actors' attempts.
- * @param {Record<string, any>} attempt
- * @param {{ role?: string, name?: string, agentId?: string | null, missionId?: string | null } | null | undefined} actor
- * @returns {boolean}
- */
-export function planAttemptVisibleToActor(attempt, actor) {
-  if (!isPlainObject(attempt) || !isPlainObject(actor)) return false
-  const refs = isPlainObject(attempt.runtimeRefs) ? attempt.runtimeRefs : {}
-  const agentId = typeof actor.agentId === 'string' && actor.agentId.length > 0 ? actor.agentId : ''
-  if (agentId && refs.agentId === agentId) return true
-  if (typeof actor.name === 'string' && actor.name.length > 0 && actor.name !== RUNTIME_REF_UNKNOWN && refs.rosterName === actor.name) {
-    if (actor.missionId && actor.missionId !== attempt.missionId) return false
-    if (actor.role && actor.role !== attempt.role && !isTowerRole(actor.role)) return false
-    return true
-  }
-  return false
-}
-
-/**
- * Bounded metadata projection of one attempt record (never the snapshot body).
- * @param {Record<string, any>} attempt
- * @returns {Record<string, any>}
- */
-export function projectPlanAttemptMetadata(attempt) {
-  // Compact list metadata keeps `planDag` bounded; full runtime refs and
-  // ownership history stay available through `mission.planDag({attemptId})`.
-  return {
-    attemptId: attempt.attemptId,
-    missionId: attempt.missionId,
-    role: attempt.role,
-    missionKind: attempt.missionKind,
-    owner: attempt.owner,
-    state: attempt.state,
-    planRevision: attempt.planRevision,
-    inputDigest: attempt.inputDigest,
-    terminalOutcome: attempt.terminalOutcome,
-    terminalAt: attempt.terminalAt,
-    ...(attempt.terminalDetail !== undefined ? { terminalDetail: attempt.terminalDetail } : {}),
-  }
-}
-
-/**
- * Bounded authoritative attempt metadata page, role-filtered for non-operators.
- * Total/truncated/nextOffset describe the visible retained set; paging never
- * trims the ledger.
- * @param {any} plan
- * @param {{ offset?: number, limit?: number, operator?: boolean, actor?: any }} [options]
- */
-export function planAttemptPage(plan, options = {}) {
-  const operator = options.operator !== false
-  const log = planAttemptLog(plan)
-  const visible = operator ? log : log.filter((attempt) => planAttemptVisibleToActor(attempt, options.actor))
-  const total = visible.length
-  const rawOffset = Number(options.offset)
-  const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
-  const rawLimit = Number(options.limit)
-  const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(PLAN_ATTEMPT_METADATA_MAX_LIMIT, rawLimit) : PLAN_ATTEMPT_METADATA_DEFAULT_LIMIT
-  const entries = visible.slice(offset, offset + limit).map((attempt) => projectPlanAttemptMetadata(attempt))
-  const nextOffset = offset + entries.length < total ? offset + entries.length : null
-  return {
-    total,
-    offset,
-    limit,
-    entries,
-    truncated: offset + entries.length < total,
-    nextOffset,
-    attemptSeq: Number.isInteger(plan?.attemptSeq) ? plan.attemptSeq : 0,
-    scope: operator ? 'operator' : 'own-attempts',
-  }
-}
-
-/**
- * Retrieve one retained attempt with its frozen input snapshot for replay or
- * comparison. Non-operators see only their own attempt; anything else reports
- * unavailable without leaking identity.
- * @param {any} plan
- * @param {unknown} attemptId
- * @param {{ operator?: boolean, actor?: any }} [options]
- */
-export function replayPlanAttempt(plan, attemptId, options = {}) {
-  const attempt = planAttemptById(plan, attemptId)
-  const operator = options.operator !== false
-  if (!attempt || (!operator && !planAttemptVisibleToActor(attempt, options.actor))) {
-    return { available: false, attemptId: typeof attemptId === 'string' ? attemptId : 'unknown', reason: 'not-retained-or-not-visible' }
-  }
-  // ADR 0033 §7: workers/reviewers see only their own attempt identity, frozen
-  // input/digest and necessary state. Operator/manual ownership narratives
-  // (actor, role, call ref, bounded reason) stay operator-only; scheduler
-  // system identity may remain, but its call ref is redacted too.
-  const ownershipHistory = operator
-    ? structuredClone(attempt.ownershipHistory)
-    : attempt.ownershipHistory.map((entry) => entry.owner === 'scheduler'
-      ? { action: entry.action, owner: entry.owner, actor: 'scheduler', role: 'scheduler', at: entry.at }
-      : { action: entry.action, owner: entry.owner, actor: 'redacted', role: 'redacted', at: entry.at })
-  return {
-    available: true,
-    attemptId: attempt.attemptId,
-    seq: attempt.seq,
-    actionId: attempt.actionId,
-    missionId: attempt.missionId,
-    role: attempt.role,
-    missionKind: attempt.missionKind,
-    owner: attempt.owner,
-    source: attempt.source,
-    state: attempt.state,
-    planRevision: attempt.planRevision,
-    inputDigest: attempt.inputDigest,
-    inputSnapshot: structuredClone(attempt.inputSnapshot),
-    requestedAt: attempt.requestedAt,
-    startedAt: attempt.startedAt,
-    terminalOutcome: attempt.terminalOutcome,
-    terminalAt: attempt.terminalAt,
-    ...(attempt.terminalDetail !== undefined ? { terminalDetail: attempt.terminalDetail } : {}),
-    ...(attempt.terminalCode !== undefined ? { terminalCode: attempt.terminalCode } : {}),
-    dispatchOutcome: attempt.dispatchOutcome,
-    runtimeRefs: structuredClone(attempt.runtimeRefs),
-    ownershipHistory,
-  }
 }

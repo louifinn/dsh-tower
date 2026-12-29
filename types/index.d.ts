@@ -1878,8 +1878,15 @@ export type PlanAttemptRole = 'worker' | 'reviewer'
  */
 export type PlanAttemptOwner = 'scheduler' | 'manual'
 
-/** #445: lifecycle authority state of an attempt; evidence/history is separately immutable. */
-export type PlanAttemptState = 'active' | 'terminal'
+/**
+ * #445/#448: lifecycle authority state of an attempt. `active` may commit its
+ * first terminal outcome; `fenced` is permanent authority revocation committed
+ * by an explicit stop BEFORE any Host cancellation call (never terminal, never
+ * writable again, never unfenced by a Host error/timeout/callback/restart);
+ * `terminal` is the immutable accepted outcome. Confirmed-stop evidence and
+ * replacement eligibility are #449.
+ */
+export type PlanAttemptState = 'active' | 'fenced' | 'terminal'
 
 /** #445: terminal outcome vocabulary. Active attempts carry the explicit `unknown`. */
 export type PlanAttemptOutcome = 'unknown' | 'completed' | 'failed' | 'interrupted' | 'cancelled'
@@ -1933,12 +1940,149 @@ export interface PlanAttemptTransferAction {
 }
 
 /**
- * #445/#446/#447: one ordered ownership action. The durable history is
- * append-only; the first action is always `acquire`, later ownership changes
- * (currently `transfer`; later tickets add fence/stop/release) preserve all
- * earlier entries.
+ * #448: automatic release of manual ownership in the SAME state transaction
+ * that accepts a normal completion. The system records previousOwner `manual`
+ * -> owner `scheduler`; the attempt stays terminal/completed and the node
+ * returns to ordinary scheduler gates (review, acceptance, merge) with no
+ * lighter path. Failed/interrupted manual attempts never carry this action;
+ * explicit failure choices belong to #450.
  */
-export type PlanAttemptOwnershipAction = PlanAttemptAcquireAction | PlanAttemptTransferAction
+export interface PlanAttemptReleaseAction {
+  action: 'release'
+  owner: 'scheduler'
+  previousOwner: 'manual'
+  actor: 'scheduler'
+  role: 'scheduler'
+  at: number
+  ref: string
+  reason?: string
+}
+
+/**
+ * #445/#446/#447/#448: one ordered ownership action. The durable history is
+ * append-only; the first action is always `acquire`, later entries preserve all
+ * earlier ones. `transfer` changes scheduler -> manual in place; `release`
+ * returns manual -> scheduler only with an accepted completed terminal record.
+ */
+export type PlanAttemptOwnershipAction = PlanAttemptAcquireAction | PlanAttemptTransferAction | PlanAttemptReleaseAction
+
+/**
+ * #448: durable Host cancellation request intent stored with the fence BEFORE
+ * any Host call. `requested:true` is intent, not proof of physical stop.
+ */
+export interface PlanAttemptCancellationIntent {
+  requested: true
+  at: number
+  ref: string
+}
+
+/** #448: observed Host call outcome; `pending`/`unknown` are explicit unknowns, never confirmed stop. */
+export type PlanAttemptCancellationHostOutcome = 'pending' | 'requested' | 'error' | 'timeout' | 'unknown'
+
+/**
+ * #448: cancellation intent plus the first observed Host outcome annotation.
+ * An error, timeout, callback or restart after the fence only annotates this
+ * record; it never changes `state`, `owner`, frozen input or the fence.
+ */
+export interface PlanAttemptCancellationRecord extends PlanAttemptCancellationIntent {
+  intent: 'host-cancel'
+  hostOutcome: PlanAttemptCancellationHostOutcome
+  hostRecordedAt?: number
+  hostRef?: string
+  hostCode?: string
+}
+
+/**
+ * #448: immutable fence/action record on a fenced attempt. Records the
+ * authorised operator actor/role, time, call/session/action reference, optional
+ * bounded reason, previous -> new state (owner is unchanged by fencing) and the
+ * cancellation-request intent. Only active -> fenced is possible.
+ */
+export interface PlanAttemptFenceRecord {
+  action: 'fence'
+  actor: string
+  role: string
+  at: number
+  ref: string
+  reason?: string
+  previousState: 'active'
+  previousOwner: PlanAttemptOwner
+  state: 'fenced'
+  owner: PlanAttemptOwner
+  cancellation: PlanAttemptCancellationIntent
+}
+
+/**
+ * #448: first-wins terminal receipt stored atomically with the accepted
+ * outcome, `terminalAt` and node lifecycle. `ownerAtTerminal` records the owner
+ * before any same-transaction release (`manual` for a manual completion whose
+ * final `owner` is `scheduler`). `evidenceRefs` are bounded metadata references
+ * only; `requestDigest` is an idempotency-conflict key over the normalized
+ * substantive input and `rawRequestDigest` (reviewer verdicts) is the raw
+ * submission key recorded so an identical repeat is recognized before
+ * state-dependent finding-id assignment and closure validation. Neither is a
+ * raw payload.
+ */
+export interface PlanAttemptTerminalReceipt {
+  receiptId: string
+  attemptId: string
+  missionId: string
+  outcome: Exclude<PlanAttemptOutcome, 'unknown'>
+  at: number
+  actor: string
+  role: string
+  planRevision: number
+  inputDigest: string
+  ownerAtTerminal: PlanAttemptOwner
+  evidenceRefs?: string[]
+  requestDigest?: string
+  rawRequestDigest?: string
+}
+
+/** #448: bounded kinds of refused late/conflicting/non-owning submissions kept as immutable history. */
+export type PlanAttemptQuarantineKind = 'late-completion' | 'late-failure' | 'late-interruption' | 'late-cancellation' | 'late-review-verdict' | 'late-evidence' | 'late-acceptance' | 'late-merge' | 'conflicting-terminal' | 'stale-or-non-owning'
+
+/**
+ * #448: append-only quarantine entry on a fenced or terminal attempt. A late or
+ * conflicting report is rejected for live state and recorded here as bounded
+ * identifiers/digests only (never raw reports, prompts, output or transcripts).
+ * It never mutates node/task state, evidence, review, merge, ownership or the
+ * scheduler; identical repeats do not append a second entry.
+ */
+export interface PlanAttemptQuarantineRecord {
+  seq: number
+  at: number
+  kind: PlanAttemptQuarantineKind
+  reportedOutcome: string
+  disposition: 'quarantined'
+  actor?: string
+  role?: string
+  ref?: string
+  requestDigest?: string
+  detail?: string
+}
+
+/**
+ * #448: durable fence receipt returned by `agent.interrupt` (also in duplicate
+ * repeat and pending/timeout responses). Fencing is authority revocation, not
+ * confirmed stop; the node remains terminating/parked for #449 recovery.
+ */
+export interface PlanAttemptFenceReceipt {
+  receiptId: string
+  kind: 'plan-attempt-fence'
+  attemptId: string
+  missionId: string
+  state: 'fenced'
+  previousState: 'active'
+  previousOwner: PlanAttemptOwner
+  owner: PlanAttemptOwner
+  actor: string
+  role: string
+  at: number
+  ref: string
+  reason?: string
+  cancellation: PlanAttemptCancellationIntent
+}
 
 /** #445: subject worker-attempt tuple frozen into a reviewer attempt's input snapshot. */
 export interface PlanAttemptReviewSubject {
@@ -2027,12 +2171,27 @@ export interface PlanAttemptRecord {
   terminalAt: number | 'unknown'
   terminalDetail?: string
   terminalCode?: string
+  /** #448: present only on `fenced` attempts (permanent; never on terminal/active). */
+  fence?: PlanAttemptFenceRecord
+  /** #448: present only on `fenced` attempts; first Host outcome annotation, never proof of stop. */
+  cancellation?: PlanAttemptCancellationRecord
+  /** #448: present on newly accepted `terminal` attempts (legacy terminal records may omit it). */
+  terminalReceipt?: PlanAttemptTerminalReceipt
+  /** #448: append-only quarantined late/conflicting/non-owning history on fenced or terminal attempts only. */
+  quarantine?: PlanAttemptQuarantineRecord[]
   runtimeRefs: PlanAttemptRuntimeRefs
   dispatchOutcome: PlanAttemptDispatchOutcome
 }
 
-/** #445: compact attempt metadata list entry (`mission.planDag.planAttempts.entries[]`), never the snapshot body. */
-export type PlanAttemptMetadata = Pick<PlanAttemptRecord, 'attemptId' | 'missionId' | 'role' | 'missionKind' | 'owner' | 'state' | 'planRevision' | 'inputDigest' | 'terminalOutcome' | 'terminalAt' | 'terminalDetail'>
+/**
+ * #445/#448: compact attempt metadata list entry (`mission.planDag.planAttempts.entries[]`), never the snapshot body,
+ * operator fence reasons or quarantine payloads. `fencedAt`/`terminalReceiptId`/`quarantineCount` are additive counts/receipt refs.
+ */
+export type PlanAttemptMetadata = Pick<PlanAttemptRecord, 'attemptId' | 'missionId' | 'role' | 'missionKind' | 'owner' | 'state' | 'planRevision' | 'inputDigest' | 'terminalOutcome' | 'terminalAt' | 'terminalDetail'> & {
+  fencedAt?: number
+  terminalReceiptId?: string
+  quarantineCount?: number
+}
 
 /** #445: bounded role-filtered authoritative attempt metadata page; paging never trims the ledger. */
 export interface PlanAttemptPage {

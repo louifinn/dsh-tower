@@ -318,6 +318,8 @@ export function appendEvidenceRunEvidence(state, mission, receipt, binding, deta
 export function appendMergeAuthorizationEvidence(state, mission, input) {
   const worker = latestWorkerPlanAttempt(state?.plan, mission?.id)
   if (!worker) return null
+  // #448: a fenced attempt can never authorize merge/landing.
+  if (worker.state === 'fenced') return null
   if (!attemptMatchesCurrentPlanNode(state, worker)) return null
   const reviewedCommit = isNonEmptyString(input?.reviewedCommit) ? String(input.reviewedCommit).slice(0, 80) : ''
   if (!reviewedCommit || reviewedCommit === 'unknown') return null
@@ -344,6 +346,9 @@ export function appendMergeAuthorizationEvidence(state, mission, input) {
 export function acceptanceBindingForState(state, mission) {
   const worker = latestWorkerPlanAttempt(state?.plan, mission?.id)
   if (!worker) return null
+  if (worker.state === 'fenced') {
+    throw new TowerToolError('invalid-transition', `worker attempt ${worker.attemptId} on ${mission?.id} is fenced; human acceptance cannot be bound to fenced work`, { details: { reason: 'plan-attempt-fenced', attemptId: worker.attemptId, submission: 'acceptance' } })
+  }
   return { planRevision: worker.planRevision, inputDigest: worker.inputDigest, attemptId: worker.attemptId }
 }
 
@@ -395,8 +400,20 @@ export function reviewSubmissionBinding(state, mission, caller) {
   const worker = latestWorkerPlanAttempt(state?.plan, mission?.id)
   const reviewerAttempt = findPlanAttemptForActor(state?.plan, mission.id, caller, { role: 'reviewer' })
   if (reviewerAttempt) {
+    // #448: stale subject/attempt errors keep their existing precedence; a
+    // fenced reviewer or a fenced worker subject can never bind a new verdict,
+    // and an already-terminal reviewer attempt is arbitrated before binding.
     const problem = reviewerSubjectProblem(state?.plan, mission, reviewerAttempt, worker)
     if (problem) throw new TowerToolError('invalid-transition', problem)
+    if (reviewerAttempt.state === 'fenced') {
+      throw new TowerToolError('invalid-transition', `reviewer attempt ${reviewerAttempt.attemptId} is fenced; its verdict is late output and cannot bind review or evidence for ${mission.id}`, { details: { reason: 'plan-attempt-fenced', attemptId: reviewerAttempt.attemptId, submission: 'review-verdict' } })
+    }
+    if (worker?.state === 'fenced') {
+      throw new TowerToolError('invalid-transition', `worker attempt ${worker.attemptId} on ${mission.id} is fenced; a review verdict about fenced work is refused and cannot bind review or evidence`, { details: { reason: 'plan-attempt-fenced', attemptId: worker.attemptId, submission: 'review-verdict' } })
+    }
+    if (reviewerAttempt.state === 'terminal') {
+      throw new TowerToolError('invalid-transition', `reviewer attempt ${reviewerAttempt.attemptId} already recorded terminal outcome ${String(reviewerAttempt.terminalOutcome)}; a second verdict cannot bind review or evidence for ${mission.id}`, { details: { reason: 'plan-attempt-terminal', attemptId: reviewerAttempt.attemptId, submission: 'review-verdict' } })
+    }
     return {
       planRevision: /** @type {Record<string, any>} */ (worker).planRevision,
       inputDigest: /** @type {Record<string, any>} */ (worker).inputDigest,
@@ -428,16 +445,36 @@ export function evidenceRunBindingForState(state, mission, actor) {
     ? { ...actor, ...(isNonEmptyString(actor.name) ? {} : isNonEmptyString(actor.by) ? { name: actor.by } : {}) }
     : actor
   const acting = findPlanAttemptForActor(state?.plan, mission.id, actingActor)
-  if (isWorkerRole(acting?.role)) return { planRevision: acting.planRevision, inputDigest: acting.inputDigest, attemptId: acting.attemptId }
+  // #448: fenced/terminal attempts cannot add authoritative evidence. Reviewer
+  // subject errors keep precedence for stale reviewers; fenced work stays
+  // dirty until #449 confirmed-stop recovery, never repaired by late receipts.
+  // #448: only fenced or replaced (stale) attempts are refused here. A current
+  // worker that already completed may still record its own post-completion
+  // evidence run (existing #445 visibility behaviour); it can never bind to a
+  // successor or to fenced work.
+  const replaced = (attempt) => attempt.state === 'terminal' && planAttemptLog(state?.plan).some((entry) => entry && entry.missionId === attempt.missionId && entry.role === attempt.role && entry.seq > attempt.seq)
+  if (isWorkerRole(acting?.role)) {
+    if (acting.state === 'fenced') throw new TowerToolError('invalid-transition', `worker attempt ${acting.attemptId} on ${mission.id} is fenced; late evidence is refused and cannot change authoritative evidence or the worktree gate`, { details: { reason: 'plan-attempt-fenced', attemptId: acting.attemptId, submission: 'evidence' } })
+    if (replaced(acting)) throw new TowerToolError('invalid-transition', `worker attempt ${acting.attemptId} on ${mission.id} was replaced by a newer attempt; stale evidence is refused and cannot change authoritative evidence`, { details: { reason: 'plan-attempt-stale', attemptId: acting.attemptId, submission: 'evidence' } })
+    return { planRevision: acting.planRevision, inputDigest: acting.inputDigest, attemptId: acting.attemptId }
+  }
   if (isReviewerRole(acting?.role)) {
     const problem = reviewerSubjectProblem(state?.plan, mission, acting, worker)
     if (problem) throw new TowerToolError('invalid-transition', problem)
+    if (acting.state === 'fenced' || worker?.state === 'fenced') {
+      const target = acting.state === 'fenced' ? acting : worker
+      throw new TowerToolError('invalid-transition', `attempt ${target?.attemptId} on ${mission.id} is fenced; late reviewer evidence is refused and cannot change authoritative evidence`, { details: { reason: 'plan-attempt-fenced', attemptId: target?.attemptId, submission: 'evidence' } })
+    }
+    if (replaced(acting)) throw new TowerToolError('invalid-transition', `reviewer attempt ${acting.attemptId} on ${mission.id} was replaced by a newer attempt; stale evidence is refused and cannot change authoritative evidence`, { details: { reason: 'plan-attempt-stale', attemptId: acting.attemptId, submission: 'evidence' } })
     return {
       planRevision: worker.planRevision,
       inputDigest: worker.inputDigest,
       attemptId: worker.attemptId,
       producerAttemptId: acting.attemptId,
     }
+  }
+  if (worker.state === 'fenced') {
+    throw new TowerToolError('invalid-transition', `worker attempt ${worker.attemptId} on ${mission.id} is fenced; no authoritative evidence can be attached while its mutation rights are revoked`, { details: { reason: 'plan-attempt-fenced', attemptId: worker.attemptId, submission: 'evidence' } })
   }
   return { planRevision: worker.planRevision, inputDigest: worker.inputDigest, attemptId: worker.attemptId }
 }

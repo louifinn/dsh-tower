@@ -42,10 +42,11 @@ function makeRepo() {
   return { root, repo }
 }
 
-function makeCtx() {
+function makeCtx(options = {}) {
   const tools = new Map()
   let childSeq = 0
   const activations = []
+  const heldResolvers = []
   const subagents = {
     list: () => ['spawn'],
     startActivation: async (input) => {
@@ -54,7 +55,12 @@ function makeCtx() {
       activations.push({ ...input, childId })
       return {
         childId,
-        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }),
+        // #448: a live manual-owned attempt stays active until its worker
+        // reports completion through the protocol; the full schema walk below
+        // needs that live window to drive task tools before tower_complete.
+        result: options.holdActivation === true
+          ? new Promise((resolve) => { heldResolvers.push(resolve) })
+          : Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }),
       }
     },
     sendMessage: async () => {},
@@ -95,12 +101,12 @@ function makeCtx() {
       callback(ctx)
     },
   }
-  return { ctx, tools, activations }
+  return { ctx, tools, activations, finishActivation: () => { for (const resolve of heldResolvers.splice(0)) resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }) } }
 }
 
 test('every tool output satisfies its declared schema across a full mission', async () => {
   const { root, repo } = makeRepo()
-  const { ctx, tools, activations } = makeCtx()
+  const { ctx, tools, activations, finishActivation } = makeCtx({ holdActivation: true })
   // #408/#418: isolate this schema walk from the default-on debounced cleanup
   // round with the supported ordinary-host cleanup-off seam: no partial runtime
   // object is injected and no background state writer competes with teardown.
@@ -155,6 +161,10 @@ test('every tool output satisfies its declared schema across a full mission', as
 
     const completed = await call('tower_complete', { repoRoot: repo, missionId, report: 'done' }, workerExec)
     assert.equal(completed.mission.status, 'completed')
+    // The accepted completion ends the real Host turn; release the fake
+    // activation so the roster settles inactive before teardown.
+    finishActivation()
+    await new Promise((resolve) => setTimeout(resolve, 30))
 
     // #207: `agent` narrows both views to one row plus its bounded activity and
     // never returns the whole table.
@@ -251,6 +261,9 @@ test('every tool output satisfies its declared schema across a full mission', as
       },
       reviewerExec,
     )
+    // The accepted reviewer verdict ends that Host turn too.
+    finishActivation()
+    await new Promise((resolve) => setTimeout(resolve, 30))
     await call('tower_inspect', { repoRoot: repo, view: 'status', missionId })
     const merged = await call('tower_merge', { repoRoot: repo, missionId })
     assert.equal(merged.ok, true)

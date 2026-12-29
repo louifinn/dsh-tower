@@ -83,7 +83,7 @@ function fakeSubagents() {
       activations.push(input)
       return {
         childId: `child-${seq}`,
-        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }),
+        result: new Promise(() => {}), // #448: keep the manual plan attempt live until the worker reports through the protocol
       }
     },
     async sendMessage() {},

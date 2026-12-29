@@ -29,6 +29,7 @@ import {
   planAttemptLog,
   planAttemptSnapshotDigest,
 } from './attempts.js'
+import { planAttemptStartedExecution } from './terminals.js'
 
 const RUNTIME_REF_UNKNOWN = 'unknown'
 const ACTOR_MAX = 120
@@ -68,14 +69,37 @@ export function isPlanBearingMission(state, missionId) {
   return planNodeForMission(state?.plan, missionId) !== null
 }
 
-/** @param {any} plan @param {string} missionId @returns {Record<string, any> | null} */
+/**
+ * The node's current non-terminal attempt: `active` or `fenced`. A fenced
+ * attempt (#448) still occupies its node and shared worker slot until #449's
+ * confirmed-stop/replacement rules resolve it; only `terminal` releases the
+ * node. Callers that only want writable attempts must check `state === 'active'`.
+ * @param {any} plan @param {string} missionId @returns {Record<string, any> | null}
+ */
 export function activePlanAttemptForNode(plan, missionId) {
   const log = planAttemptLog(plan)
   for (let index = log.length - 1; index >= 0; index -= 1) {
     const attempt = log[index]
-    if (attempt && attempt.missionId === missionId && attempt.state === 'active') return attempt
+    if (attempt && attempt.missionId === missionId && (attempt.state === 'active' || attempt.state === 'fenced')) return attempt
   }
   return null
+}
+
+/**
+ * A started manual attempt that ended failed/interrupted/cancelled remains
+ * visibly owned and parked for an explicit operator choice (#450). Pre-delivery
+ * failures (failed wake/spawn reservations that never started execution) are
+ * not holds and stay retryable.
+ * @param {any} plan @param {string} missionId
+ * @returns {Record<string, any> | null}
+ */
+export function unresolvedManualPlanHold(plan, missionId) {
+  if (!isObject(plan) || !nonEmpty(missionId)) return null
+  const latest = latestPlanAttempt(plan, missionId)
+  if (!latest || latest.owner !== 'manual' || latest.state !== 'terminal') return null
+  if (!['failed', 'interrupted', 'cancelled'].includes(String(latest.terminalOutcome))) return null
+  if (!planAttemptStartedExecution(latest)) return null
+  return latest
 }
 
 /** @param {any} attempt @returns {Record<string, any>} */
@@ -231,7 +255,9 @@ export function liveWorkerCapacityUsage(state, options = {}) {
   const budgetRows = allLiveRows.filter((row) => row.missionId !== options.excludeMissionId && missionFor(row.missionId) && roleUsesBudget(missionFor(row.missionId), row.role))
   let usage = budgetRows.length
   for (const attempt of planAttemptLog(state?.plan)) {
-    if (!attempt || attempt.state !== 'active' || attempt.missionId === options.excludeMissionId) continue
+    // A fenced attempt still occupies its shared slot until an authoritative
+    // confirmed stop (#449); fencing is authority revocation, not proof of stop.
+    if (!attempt || attempt.state === 'terminal' || attempt.missionId === options.excludeMissionId) continue
     const mission = missionFor(attempt.missionId)
     if (!mission || !roleUsesBudget(mission, attempt.role)) continue
     if (attemptOnLiveRoster(state, attempt, budgetRows)) continue
@@ -260,8 +286,9 @@ export function liveWorkerCapacityUsage(state, options = {}) {
 export function schedulerClaimOwnershipBlocker(state, plan, pending, mission, config) {
   const active = activePlanAttemptForNode(plan, mission.id)
   const roleLaunch = pending.kind === 'spawn-worker' || pending.kind === 'spawn-reviewer'
-  const owns = Boolean(active && active.owner === 'scheduler' && active.actionId === pending.actionId && roleLaunch)
-  if (active && !owns) return active.owner === 'manual' ? 'manual-owned' : 'attempt-active'
+  const owns = Boolean(active && active.state === 'active' && active.owner === 'scheduler' && active.actionId === pending.actionId && roleLaunch)
+  if (active && !owns) return active.state === 'fenced' ? 'attempt-fenced' : active.owner === 'manual' ? 'manual-owned' : 'attempt-active'
+  if (unresolvedManualPlanHold(plan, mission.id)) return 'manual-attempt-held'
   if (roleLaunch && !owns && liveWorkerCapacityUsage(state, { excludePendingActionId: pending.actionId }) >= configuredLiveWorkerLimit(config)) return 'worker-limit'
   return null
 }
@@ -272,7 +299,7 @@ export function countUnrosteredManualLiveAttempts(state) {
   const liveRows = liveRosterRows(state)
   let count = 0
   for (const attempt of planAttemptLog(state?.plan)) {
-    if (!attempt || attempt.state !== 'active' || attempt.owner !== 'manual') continue
+    if (!attempt || attempt.state === 'terminal' || attempt.owner !== 'manual') continue
     const mission = missions.find((entry) => entry && entry.id === attempt.missionId)
     if (!mission || !roleUsesBudget(mission, attempt.role)) continue
     if (attemptOnLiveRoster(state, attempt, liveRows)) continue
@@ -427,6 +454,13 @@ export function checkManualPlanAttemptEligibility(state, input) {
     )
   }
   const active = activePlanAttemptForNode(plan, missionId)
+  if (active && active.state === 'fenced') {
+    throw new TowerToolError(
+      'invalid-transition',
+      `plan node ${missionId} has ${active.owner}-owned attempt ${active.attemptId} in a durable fenced/terminating state; fencing revoked its mutation rights and replacement stays refused until #449 confirmed-stop evidence resolves it; no duplicate manual attempt was created`,
+      { details: { reason: 'plan-attempt-fenced', missionId, attemptId: active.attemptId, owner: active.owner, state: 'fenced' } },
+    )
+  }
   if (active) {
     throw new TowerToolError(
       'invalid-transition',
@@ -699,6 +733,13 @@ export function transferLivePlanAttemptInState(state, input) {
   }
   const attempt = activePlanAttemptForNode(plan, missionId)
   if (!attempt) return null
+  if (attempt.state === 'fenced') {
+    throw new TowerToolError(
+      'invalid-transition',
+      `plan node ${missionId} attempt ${attempt.attemptId} is fenced (terminating/draining); a fenced attempt can never be transferred or made writable again, and replacement/confirmed-stop recovery belongs to #449; no ownership, attempt or worker changed`,
+      { details: { reason: 'plan-attempt-fenced', missionId, attemptId: attempt.attemptId, owner: attempt.owner, state: 'fenced' } },
+    )
+  }
   if (input?.role !== undefined && String(input.role) !== attempt.role) {
     throw new TowerToolError(
       'invalid-transition',

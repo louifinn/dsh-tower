@@ -19,7 +19,7 @@ import {
 } from './state.js'
 import { planReviewGate } from './review.js'
 import { boundSchedulerActionBlocker, evaluateReviewEvidence } from './evidence.js'
-import { activePlanAttemptForNode, countUnrosteredManualLiveAttempts, schedulerClaimOwnershipBlocker } from './ownership.js'
+import { activePlanAttemptForNode, countUnrosteredManualLiveAttempts, schedulerClaimOwnershipBlocker, unresolvedManualPlanHold } from './ownership.js'
 import { LIVE_ROSTER, latestRosterRow, raiseAttention, boundList, dependencySatisfied, activeSchedulerHold, livenessEntry, normalizeLivenessObservation, mergeJobBlockReason, nodeMeta } from './reconcile.js'
 export { dependencySatisfied } from './reconcile.js'
 const GATE_BLOCKED_FAILURE = 'gate-blocked'
@@ -317,7 +317,7 @@ export function evaluateScheduler(draft, options) {
       if (deferred && deferred.deferredAt !== undefined && deferred.claimedAt === undefined) actions.push({ actionId: deferred.actionId, kind: deferred.kind, missionId: deferred.missionId, role: deferred.role, planRevision: deferred.planRevision })
       continue
     }
-    if (activePlanAttemptForNode(plan, mission.id)) continue
+    const liveAttempt = activePlanAttemptForNode(plan, mission.id); if (liveAttempt) { if (liveAttempt.state === 'fenced') { block(mission.id, 'terminating', `plan attempt ${liveAttempt.attemptId} is fenced since ${liveAttempt.fence?.at ?? 'unknown'}; mutation rights are revoked and the node stays terminating until #449 confirmed-stop recovery resolves it`); raiseAttention(scheduler, { key: `terminating:${mission.id}:${liveAttempt.attemptId}`, kind: 'plan-attempt-terminating', missionId: mission.id, reason: `attempt ${liveAttempt.attemptId} was fenced at ${liveAttempt.fence?.at ?? 'unknown'} and no confirmed stop is recorded yet; replacement is blocked`, planRevision, at: now }, ctx, attention) } continue } const manualHold = unresolvedManualPlanHold(plan, mission.id); if (manualHold) { block(mission.id, 'manual-attempt-held', `manual ${manualHold.role} attempt ${manualHold.attemptId} ended ${String(manualHold.terminalOutcome)} and remains owned by its operator until an explicit return-for-retry or release-without-retry choice`); raiseAttention(scheduler, { key: `manual-attempt-held:${mission.id}:${manualHold.attemptId}`, kind: 'manual-attempt-held', missionId: mission.id, reason: `manual attempt ${manualHold.attemptId} ended ${String(manualHold.terminalOutcome)}; node is parked for explicit operator choice and is never retried automatically`, planRevision, at: now }, ctx, attention); continue } // #448: explicit #450 choice required
     if (mission.status === 'active') {
       // In progress (immutable) without a live tracked run: surface, never duplicate.
       block(mission.id, 'in-progress-unowned', 'mission is active but has no live roster worker; reconcile or resume it, the scheduler never spawns a second worker for an active mission')

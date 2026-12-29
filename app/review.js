@@ -8,6 +8,23 @@ import { prepareWidenRequest } from './mission.js'
 import { appendStateMessage } from '../domain/collab/messages.js'
 import { appendReviewVerdictEvidence, reviewSubmissionBinding } from '../domain/plan/evidence.js'
 import { settlePlanAttemptInState } from '../domain/plan/attempts.js'
+import { appendQuarantineAndPersist, evaluateReviewRawRetryInState, evaluateReviewSubmissionInState, recordPlanAttemptQuarantine, reviewRawRequestDigest, reviewRequestDigest } from './plan-terminals.js'
+
+/** #448: identical duplicate verdict returns the recorded receipt/review only. */
+function duplicateReviewResult(prepared, mission, guard) {
+  const review = guard.review ?? null
+  return {
+    review,
+    branchTip: prepared.tip,
+    missionStatus: mission.status,
+    round: review?.round ?? prepared.round,
+    appended: false,
+    reviewerRounds: prepared.reviewerRounds,
+    duplicate: true,
+    receipt: guard.receipt,
+    planAttemptReceipt: guard.receipt,
+  }
+}
 import { describeRequestedScope, recordWidenRequest, widenRequestTowerMessage } from '../domain/missions/widen.js'
 import {
   assertReviewableMission,
@@ -78,9 +95,78 @@ async function prepareReview(tower, input) {
   if (!['completed', 'active'].includes(mission.status)) {
     fail(`mission ${mission.id} is ${mission.status}; only a completed mission can be reviewed`)
   }
+
+  const branch = mission.worktree?.branch
+  const countReviewerRounds = () => (Array.isArray(state.reviews) ? state.reviews : [])
+    .filter((entry) => entry && entry.branch === branch && entry.reviewer === reviewerName).length
+
+  // #448/F367-2: an exact raw repeat of the accepted verdict is arbitrated
+  // from the raw-request digest recorded on the terminal reviewer receipt,
+  // before state-dependent normalization (new finding-id assignment, closure
+  // validation), widen-request validation, checkout/branch checks or the
+  // per-reviewer round cap. Only the identical raw submission matches; every
+  // other submission proceeds to normal validation and normalized arbitration.
+  const rawSubmission = {
+    missionId: mission.id,
+    status: input.status,
+    merge: input.merge,
+    findings: input.findings,
+    checks: input.checks,
+    notes: input.notes,
+    decision: input.decision,
+    request: input.request,
+  }
+  const rawRequestDigest = reviewRawRequestDigest(rawSubmission)
+  const rawRetryGuard = evaluateReviewRawRetryInState(state, mission, caller, rawRequestDigest)
+  if (rawRetryGuard.action === 'duplicate') {
+    return {
+      stateRevision: state.revision,
+      missionId: mission.id,
+      tip: rawRetryGuard.review?.reviewedCommit ?? null,
+      branch: branch ?? null,
+      reviewerName,
+      reviewerRole,
+      reviewerRounds: countReviewerRounds(),
+      round: rawRetryGuard.review?.round ?? 0,
+      duplicatePlanReview: rawRetryGuard,
+      binding: null,
+    }
+  }
+
   // #282: finding ids are Tower-assigned per mission, so the pure validator
   // needs the mission id and the rounds already recorded for the closure rule.
   const verdict = normalizeReviewVerdict(input, { missionId: mission.id, reviews: state.reviews })
+
+  await tower.assertWorktree(mission.worktree)
+  const tip = await reviewCommitFor(tower, { mission, caller, reviewerRole })
+  const planSubmission = { missionId: mission.id, status: verdict.status, merge: verdict.merge, findings: verdict.findings, checks: verdict.checks, decision: verdict.decision, notes: verdict.notes, request: input.request, tip }
+
+  // #448/F367-2: normalized arbitration also precedes widen validation,
+  // admission and the round cap. An identical retry echoing Tower-assigned
+  // finding ids returns its recorded receipt without writing; fenced or
+  // conflicting verdicts are quarantined on the old attempt only.
+  const planReviewGuard = evaluateReviewSubmissionInState(state, mission, caller, { ...planSubmission, reviewerName, reviewerRole, rawRequestDigest })
+  if (planReviewGuard.action === 'duplicate') {
+    return {
+      stateRevision: state.revision,
+      missionId: mission.id,
+      tip,
+      branch,
+      reviewerName,
+      reviewerRole,
+      reviewerRounds: countReviewerRounds(),
+      round: planReviewGuard.review?.round ?? 0,
+      duplicatePlanReview: planReviewGuard,
+      binding: null,
+    }
+  }
+  if (planReviewGuard.action === 'reject') {
+    if (planReviewGuard.quarantine) {
+      try { await recordPlanAttemptQuarantine(tower, planReviewGuard.quarantine) } catch { /* refusal stands even if quarantine cannot be appended */ }
+    }
+    throw planReviewGuard.error
+  }
+
   // #251: a reviewer may name a widen need alongside its verdict. The request
   // is validated here (shape, tracked paths) before the verdict write; the
   // verdict itself still lands in the same call and the request stays pending.
@@ -92,9 +178,6 @@ async function prepareReview(tower, input) {
     widenRequest = await prepareWidenRequest(tower, input.request, 'tower_review request')
   }
 
-  await tower.assertWorktree(mission.worktree)
-  const tip = await reviewCommitFor(tower, { mission, caller, reviewerRole })
-  const branch = mission.worktree.branch
   // #108: a later route may append to the round that returned the mission to
   // active, but only for the tip that round reviewed.
   const admission = reviewAdmission({ mission, reviews: state.reviews, branch, tip })
@@ -105,12 +188,13 @@ async function prepareReview(tower, input) {
     maxRoundsPerReviewer: tower.config.review.maxRoundsPerReviewer,
     round: admission.round,
   })
-
   const binding = reviewSubmissionBinding(state, mission, caller)
   return {
     stateRevision: state.revision,
     missionId: mission.id,
     binding,
+    requestDigest: reviewRequestDigest(planSubmission),
+    rawRequestDigest,
     branch,
     tip,
     status: verdict.status,
@@ -144,6 +228,11 @@ export async function submitReview(tower, input) {
   // revalidation, and write; every git call happens in prepareReview.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const prepared = await prepareReview(tower, input)
+    if (prepared.duplicatePlanReview) {
+      const preparedState = await tower.load({ persist: false })
+      const preparedMission = preparedState.missions.find((entry) => entry.id === prepared.missionId)
+      return duplicateReviewResult(prepared, preparedMission, prepared.duplicatePlanReview)
+    }
     try {
       const result = await tower.withStateLock(async (_paths, held) => {
         const state = await tower.load()
@@ -153,6 +242,17 @@ export async function submitReview(tower, input) {
         const mission = state.missions.find((entry) => entry.id === input.missionId)
         if (!mission) fail(`unknown mission "${input.missionId}"`)
 
+        // #448: re-arbitrate under the state lock; a fence that landed after
+        // preparation refuses and quarantines only, never writing a review.
+        const lockCaller = (state.roster ?? []).find((entry) => entry && entry.agentId === input.agentId)
+        const lockSubmission = { missionId: mission.id, status: prepared.status, merge: prepared.merge, findings: prepared.findings, checks: prepared.checks, decision: prepared.decision, notes: prepared.notes, request: input.request, tip: prepared.tip, rawRequestDigest: prepared.rawRequestDigest }
+        const lockReviewGuard = evaluateReviewSubmissionInState(state, mission, lockCaller, { ...lockSubmission, reviewerName: prepared.reviewerName, reviewerRole: prepared.reviewerRole })
+        if (lockReviewGuard.action === 'duplicate') return duplicateReviewResult(prepared, mission, lockReviewGuard)
+        if (lockReviewGuard.action === 'reject') {
+          if (lockReviewGuard.quarantine) await appendQuarantineAndPersist(tower, state, held, { ...lockReviewGuard.quarantine, at: Date.now() })
+          throw lockReviewGuard.error
+        }
+        let reviewerSettlement = null
         const now = Date.now()
         const seq = (state.reviewSeq ?? 0) + 1
         state.reviewSeq = seq
@@ -184,11 +284,17 @@ export async function submitReview(tower, input) {
           // producing scheduler reviewer attempt in the same durable write.
           appendReviewVerdictEvidence(state, review)
           if (typeof prepared.binding.reviewerAttemptId === 'string' && prepared.binding.reviewerAttemptId.length > 0) {
-            settlePlanAttemptInState(state, {
+            reviewerSettlement = settlePlanAttemptInState(state, {
               attemptId: prepared.binding.reviewerAttemptId,
               outcome: 'completed',
               at: now,
               detail: `reviewer verdict ${prepared.status}/${prepared.merge} recorded for worker attempt ${prepared.binding.attemptId}`,
+              terminalActor: prepared.reviewerName,
+              terminalRole: prepared.reviewerRole,
+              requestDigest: prepared.requestDigest,
+              rawRequestDigest: prepared.rawRequestDigest,
+              evidenceRefs: [`review:${review.id}`, `worker:${prepared.binding.attemptId}`],
+              ref: `review:${review.id}`,
             })
           }
         }
@@ -244,6 +350,7 @@ export async function submitReview(tower, input) {
           appended: prepared.appended,
           reviewerRounds: prepared.reviewerRounds + 1,
           ...(widenRequest !== null ? { request: widenRequest } : {}),
+          ...(reviewerSettlement?.receipt ? { planAttemptReceipt: reviewerSettlement.receipt } : {}),
         }
       })
       // The verdict is recorded, so the reviewer's evidence checkout has served

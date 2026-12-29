@@ -53,7 +53,7 @@ function makeCtx() {
       childSeq += 1
       return {
         childId: `child-${childSeq}`,
-        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }),
+        result: new Promise(() => {}), // #448: keep the manual plan attempt live until the worker reports through the protocol
       }
     },
     sendMessage: async () => {},
@@ -349,7 +349,7 @@ test('a verify runId is citable by tower_complete checks and a bogus one is refu
     // Reopen the completed mission and complete it again citing the reviewer's
     // run: normalizeChecks resolves runId against the recorded testRuns, so the
     // citation is a proof the run exists, not free text.
-    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId: fixture.missionId, status: 'active' })
+    await reopenLegacyProtocol(fixture)
     await fixture.call(
       'tower_complete',
       {
@@ -385,7 +385,7 @@ test('a verify runId is citable by tower_complete checks and a bogus one is refu
     // verdict row carries the checks the reviewer cited.
     assert.deepEqual(review.review.checks, [runId])
 
-    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId: fixture.missionId, status: 'active' })
+    await reopenLegacyProtocol(fixture)
     await assert.rejects(
       () =>
         fixture.call(
@@ -661,7 +661,7 @@ test('#325: a failing test is named in the recorded receipt and its summary, not
 test('#252: the owning worker records a verification receipt, cites it on tower_complete, and preflight clears the warning', async () => {
   const fixture = await makeVerificationFixture()
   try {
-    const reopen = () => fixture.call('tower_mission', { repoRoot: fixture.repo, missionId: fixture.missionId, status: 'active' })
+    const reopen = () => reopenLegacyProtocol(fixture)
     // N = 1 before the worker records a receipt: the completion claims the
     // command, but no test run at the tip corroborates it yet.
     await reopen()
@@ -774,7 +774,7 @@ test('#252: a reviewer receipt at the old tip does not satisfy a claim about the
     assert.equal(reviewed.checks[0].tip, oldTip)
     assert.equal(reviewed.checks[0].by, fixture.reviewer.name)
     assert.equal(reviewed.checks[0].role, 'reviewer')
-    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId: fixture.missionId, status: 'active' })
+    await reopenLegacyProtocol(fixture)
     await fixture.call(
       'tower_complete',
       {
@@ -872,7 +872,7 @@ test('#396: a briefing-following worker completes with verify.run runIds and pre
     assert.ok(briefing.includes(`tower.verify.record({missionId:"${missionId}",name:"<declared check name>"`), 'the briefing also states the outside-run route')
 
     const head = git(fixture.worktree, ['rev-parse', 'HEAD'])
-    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId, status: 'active' })
+    await reopenLegacyProtocol(fixture)
 
     // First attempt: a shell command claimed directly in the completion report.
     // No verify.run (and no test.run) executed, so no receipt exists.
@@ -894,7 +894,7 @@ test('#396: a briefing-following worker completes with verify.run runIds and pre
 
     // Second attempt, following the briefing: the worker runs the whitelist at
     // the final tip, takes the runId from the receipt and cites it on completion.
-    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId, status: 'active' })
+    await reopenLegacyProtocol(fixture)
     const followed = await workerScript(
       fixture,
       `const verified = await tower.verify.run({ missionId: ${JSON.stringify(missionId)}, checks: [{ kind: 'tests', files: ['tests/pass.test.mjs'] }], async: false }); if (!verified.ok) return JSON.stringify({ stage: 'verify', ok: false, output: verified.output }); const receipt = verified.fields.checks[0]; await tower.inbox.list({}); await tower.inbox.ack({}); const completed = await tower.mission.complete({ missionId: ${JSON.stringify(missionId)}, report: 'verified at the final tip with a tip-bound receipt', checks: [{ name: 'unit tests', runId: receipt.runId }], async: false }); return JSON.stringify({ stage: 'complete', ok: completed.ok, completeOutput: completed.output, runId: receipt.runId, status: receipt.status, tip: receipt.tip, by: receipt.by, role: receipt.role })`,
@@ -943,7 +943,7 @@ test('#396: verify.record outside runs need a declared name and clear checks-unv
     const head = git(fixture.worktree, ['rev-parse', 'HEAD'])
     const oldCommit = git(fixture.worktree, ['rev-parse', 'HEAD~1'])
     assert.match(oldCommit, /^[0-9a-f]{40}$/)
-    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId, status: 'active' })
+    await reopenLegacyProtocol(fixture)
     // The completion report declares the outside check name; only its citation
     // is missing, which is exactly what verify.record exists to corroborate.
     const declared = await workerScript(
@@ -1024,3 +1024,34 @@ test('#396: verify.record outside runs need a declared name and clear checks-unv
     removeTemp(fixture.root)
   }
 })
+
+/**
+ * #448 test-fixture adapter for historical protocol tests that "reopen" the
+ * same completed mission through the legacy status tool and complete again as
+ * the same worker. Production now keeps the terminal record immutable and
+ * requires a new owning attempt; these protocol tests only exercise evidence
+ * citation, so model a fresh writable cycle on the same fixture worker.
+ */
+async function reopenLegacyProtocol(fixture) {
+  const tower = await Tower.open(fixture.repo)
+  await tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    state.missions.find((entry) => entry.id === fixture.missionId).status = 'active'
+    for (const attempt of state.plan?.attemptLog ?? []) {
+      if (attempt.missionId !== fixture.missionId || attempt.role !== 'worker' || attempt.state !== 'terminal') continue
+      attempt.state = 'active'
+      attempt.terminalOutcome = 'unknown'
+      attempt.terminalAt = 'unknown'
+      delete attempt.terminalDetail
+      delete attempt.terminalCode
+      delete attempt.terminalReceipt
+      delete attempt.quarantine
+      attempt.ownershipHistory = (attempt.ownershipHistory ?? []).filter((action) => action.action !== 'release')
+      attempt.owner = attempt.ownershipHistory.at(-1)?.owner ?? attempt.owner
+      attempt.dispatchOutcome = 'accepted'
+    }
+    state.revision = (state.revision ?? 0) + 1
+    state.updatedAt = Date.now()
+    await tower.writeState(state, held)
+  })
+}

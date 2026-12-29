@@ -77,6 +77,7 @@ app/plan-attempt-links.js
 app/plan-control.js
 app/plan-ownership.js
 app/plan-review.js
+app/plan-terminals.js
 app/plan.js
 app/provision.js
 app/read.js
@@ -286,6 +287,8 @@ domain/missions/review.js
 domain/missions/tasks.js
 domain/missions/widen.js
 domain/perf.js
+domain/plan/attempt-constants.js
+domain/plan/attempt-views.js
 domain/plan/attempts.js
 domain/plan/edit.js
 domain/plan/evidence-validation.js
@@ -296,6 +299,7 @@ domain/plan/review.js
 domain/plan/revisions.js
 domain/plan/scheduler.js
 domain/plan/state.js
+domain/plan/terminals.js
 domain/planning.js
 domain/read/doctor.js
 domain/read/enrichedMissions.js

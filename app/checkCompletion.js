@@ -25,6 +25,7 @@ import { redProofCitationProblem } from '../domain/evidence-red.js'
 import { unverifiedCheckWarnings } from '../domain/gate.js'
 import { onlyRecordedDependencyLinkUntracked } from './dependency-links.js'
 import { settlePlanAttemptForCompletionInState } from '../domain/plan/attempts.js'
+import { appendQuarantineAndPersist, completionRequestDigest, duplicateCompletionResult, evaluateWorkerCompletionInState, recordPlanAttemptQuarantine } from './plan-terminals.js'
 
 export { normalizeChecks }
 
@@ -174,6 +175,20 @@ export async function checkCompletion(tower, input, options = {}) {
   const mission = state.missions.find((entry) => entry.id === input.missionId)
   if (!mission) {
     throw new TowerToolError('invalid-argument', `unknown mission "${input.missionId}"`)
+  }
+  // #448: fenced/terminal plan attempts arbitrate completion before any
+  // repository-controlled check or state write. Duplicate accepted reports
+  // return the recorded receipt; late or conflicting reports are refused and
+  // quarantined on the old attempt only.
+  const planGuard = evaluateWorkerCompletionInState(state, mission, { ...input, missionId: mission.id })
+  if (planGuard.action === 'duplicate') {
+    return { state, mission, worker: planGuard.worker, duplicate: true, receipt: planGuard.receipt }
+  }
+  if (planGuard.action === 'reject') {
+    if (planGuard.quarantine) {
+      try { await recordPlanAttemptQuarantine(tower, planGuard.quarantine) } catch { /* refusal stands even if quarantine cannot be appended */ }
+    }
+    throw planGuard.error
   }
   const worker = assertCompletionRequest({
     mission,
@@ -387,6 +402,15 @@ async function commitCompletion(tower, input, prepared, options = {}) {
     }
     const mission = state.missions.find((entry) => entry.id === input.missionId)
     if (!mission) throw new TowerToolError('mission-not-found', `unknown mission "${input.missionId}"`)
+    // #448: re-arbitrate under the state lock. A fence that won after
+    // preparation refuses completion with quarantine history only; an accepted
+    // duplicate returns its existing receipt with zero writes/audit/evidence.
+    const completionGuard = evaluateWorkerCompletionInState(state, mission, { ...input, missionId: mission.id })
+    if (completionGuard.action === 'duplicate') return duplicateCompletionResult(state, mission, completionGuard.receipt, completionGuard.worker)
+    if (completionGuard.action === 'reject') {
+      if (completionGuard.quarantine) await appendQuarantineAndPersist(tower, state, held, { ...completionGuard.quarantine, at: Date.now() })
+      throw completionGuard.error
+    }
     const commits = prepared.commits
     const checks = normalizeCompletionChecks(input.checks, { mission, missions: state.missions })
     // Re-resolve under the lock: a finding may have been closed since admission.
@@ -419,12 +443,20 @@ async function commitCompletion(tower, input, prepared, options = {}) {
       resolves: resolves.declared,
     })
     const applied = applyCompletion({ mission, report: storedReport, now, result: input.result })
-    // #445: accepted completion settles the linked durable scheduler worker
-    // attempt in the same state transaction, retaining its id/frozen revision.
+    // #445/#448: accepted completion settles the linked durable worker attempt
+    // in the same state transaction, retaining its id/frozen revision. Only the
+    // current owning unfenced attempt can reach here; a manual-owned completion
+    // atomically releases manual ownership back to the scheduler in this write.
     settlePlanAttemptForCompletionInState(state, mission, {
+      ...(completionGuard.bound ? { attemptId: completionGuard.bound.attemptId } : {}),
       agentId: worker?.agentId ?? input.agentId ?? '',
       at: now,
       detail: `worker attempt completed mission ${mission.id} (${String(mission.kind ?? 'build')})`,
+      terminalActor: worker?.name ?? String(input.agentId ?? 'worker'),
+      terminalRole: 'worker',
+      requestDigest: completionRequestDigest({ ...input, missionId: mission.id }),
+      evidenceRefs: [`completion:${mission.id}`, `commits:${commits}`, ...(typeof prepared.tip === 'string' && prepared.tip.length > 0 ? [`tip:${prepared.tip}`] : [])],
+      ref: 'tower_complete',
     })
     // #295: the completion closes the turn it was produced in, inside this same
     // state write, so the commit, the report and the turn that produced them
@@ -478,6 +510,9 @@ async function commitCompletion(tower, input, prepared, options = {}) {
     // #342: completion reports the same advisory warning codes preflight gives,
     // resolved against the tip the branch will be read at.
     const warnings = unverifiedCheckWarnings(mission, prepared.tip ?? null)
+    // First accepted completion keeps the historical response shape; the
+    // durable attempt carries the receipt (returned on idempotent duplicates
+    // and in refusal details). Existing output-byte contracts stay intact.
     return { mission: fullMission(mission), commits, unread: 0, warnings, ...(resolves.declared.length > 0 ? { resolves } : {}) }
   }
   // #260/F298-1: an explicit signal (the background job runtime's linked turn
@@ -495,6 +530,9 @@ export async function complete(tower, input, options = {}) {
   let result
   for (let attempt = 1; ; attempt += 1) {
     const prepared = await tower.checkCompletion(input, options)
+    // #448: an identical repeat of an accepted completion returns the existing
+    // receipt with no second write, audit row, evidence, review or action.
+    if (prepared.duplicate === true) return duplicateCompletionResult(prepared.state, prepared.mission, prepared.receipt, prepared.worker)
     try {
       result = await commitCompletion(tower, input, prepared, options)
       break
@@ -509,7 +547,7 @@ export async function complete(tower, input, options = {}) {
   // sandbox is advisory: a failed cleanup is reported, never rolled back into
   // the mission state or allowed to fail the completion.
   let sandboxCleanup = null
-  if (result.mission.sandbox) {
+  if (result.duplicate !== true && result.mission.sandbox) {
     const sandbox = result.mission.sandbox
     try {
       sandboxCleanup = await cleanupSandbox(tower, input.missionId)

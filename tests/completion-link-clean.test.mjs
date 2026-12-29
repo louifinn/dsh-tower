@@ -64,7 +64,9 @@ function makeCtx() {
       activations.push({ ...input, childId })
       return {
         childId,
-        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }),
+        // #448: the manual-owned plan attempt stays active until its worker
+        // reports through tower_complete; the fake Host turn stays open.
+        result: new Promise(() => {}),
       }
     },
     sendMessage: async () => {},
@@ -185,7 +187,10 @@ test('#395: completion is clean for an intact recorded node_modules link alone, 
     await call(tools, 'tower_init', { repoRoot: repo })
     await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Recorded dependency link', scope: ['README.md'] }] })
     const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot })
-    await settleSpawnOutcome(repo)
+    // #448: the fake Host turn stays open (result never resolves) so the
+    // manual-owned plan attempt remains the live, mutably-owned attempt while
+    // this test exercises completion admission and then the real completion.
+    void settleSpawnOutcome
 
     assert.equal(activations.length, 1, 'the spawned worker owns mission M1')
     const worktree = report.worktree.path
