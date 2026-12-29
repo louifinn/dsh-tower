@@ -14,6 +14,7 @@ import {
   recoveryObservationFromLiveness,
   recoveryRecordError,
 } from '../domain/plan/recovery.js'
+import { cancelUnlaunchedPlanAttemptInState } from '../domain/plan/unlaunched.js'
 
 const ACTIVE = {
   attemptId: 'plan-attempt-1-M1-worker',
@@ -137,7 +138,11 @@ test('#451 pure derivation states are explicit for scheduler live/unknown, manua
   assert.equal(view.M1.blocked, false)
   assert.equal(view.M1.attention, true)
   assert.equal(view.M1.liveConfirmed, false)
-  assert.match(view.M1.nextAction, /agent\.interrupt|agent\.confirmStop|returnForRetry|releaseWithoutRetry/i)
+  // F370-3: manual-owned unknown guidance names only legal actions: the
+  // scheduler-to-manual takeover verb is refused for an already-manual attempt.
+  assert.match(view.M1.nextAction, /agent\.interrupt.*agent\.confirmStop/i)
+  assert.match(view.M1.nextAction, /returnForRetry|releaseWithoutRetry|releaseOwnership/i)
+  assert.doesNotMatch(view.M1.nextAction, /takeover/i)
 
   state.plan.attemptLog[0].recovery = undefined
   delete state.plan.attemptLog[0].recovery
@@ -146,6 +151,10 @@ test('#451 pure derivation states are explicit for scheduler live/unknown, manua
   assert.equal(view.M1.status, 'owner-preserved-unknown')
   assert.equal(view.M1.unknown, true)
   assert.equal(view.M1.observation.reason, 'no-observation-recorded')
+  // F370-3: an identity-less manual attempt cannot bind interrupt/confirmStop;
+  // the guidance states the limitation instead of advertising unusable verbs.
+  assert.match(view.M1.nextAction, /identity|owner|preserved/i)
+  assert.doesNotMatch(view.M1.nextAction, /agent\.takeover|takeover|agent\.interrupt|agent\.confirmStop|returnForRetry|releaseWithoutRetry/i)
 
   const pendingOnly = baseState(structuredClone(ACTIVE))
   pendingOnly.plan.attemptLog = []
@@ -203,6 +212,99 @@ test('#451 terminal release choices are projected from durable history without r
   pendingState.scheduler.pending = [{ actionId: 'act-x', kind: 'spawn-worker', missionId: 'M1', role: 'worker', planRevision: 1, createdAt: 1 }]
   assert.deepEqual(derivePlanRecovery(pendingState, { operator: false, actor: { role: 'worker', name: 'worker-M1-1' } }), {})
   assert.equal(derivePlanRecovery(pendingState, { operator: true, actor: { role: 'tower', name: 't' } }).M1.status, 'pending-no-attempt')
+})
+
+test('#451 F370-2 fenced confirmed attempts project recorded #450 release choices and their scheduler eligibility/barrier accurately', () => {
+  for (const [action, blocked, eligible] of [['release-without-retry', true, false], ['release-ownership', true, false], ['return-for-retry', false, true]]) {
+    const confirmed = {
+      ...structuredClone(ACTIVE),
+      state: 'fenced',
+      owner: 'scheduler',
+      fence: { at: 15, previousOwner: 'manual', actor: 'operator', role: 'tower', ref: 'f', cancellation: { requested: true, at: 15, ref: 'f' } },
+      cancellation: { hostOutcome: 'pending' },
+      confirmedStop: { source: PLAN_RECOVERY_SOURCES[0], observedAt: 16, recordedAt: 16 },
+      ownershipHistory: [
+        { action: 'acquire', owner: 'manual', actor: 'operator', role: 'tower', at: 10, ref: 'spawn' },
+        { action, owner: 'scheduler', previousOwner: 'manual', actor: 'operator', role: 'tower', at: 17, ref: 'choice', reason: 'release choice', previousState: 'fenced', state: 'fenced', previousMissionStatus: 'paused', missionStatus: 'paused' },
+      ],
+    }
+    const view = derivePlanRecovery(baseState(confirmed)).M1
+    assert.equal(view.status, 'fenced-confirmed', action)
+    assert.equal(view.confirmed, true, action)
+    assert.equal(view.ownership, false, `${action}: a released fenced attempt is not ownership`)
+    assert.equal(view.ownershipChoice, action, action)
+    assert.equal(view.schedulerEligible, eligible, action)
+    assert.equal(view.blocked, blocked, action)
+    assert.equal(view.attention, blocked, action)
+    assert.equal(view.autoRetry, false, action)
+    if (eligible) assert.match(view.nextAction, /normal scheduler|fresh attempt|policy|eligible/i, action)
+    else assert.match(view.nextAction, /no.*retry|planning|abandon/i, action)
+  }
+})
+
+test('#451 F370-1/F370-3 never-launched evidence distinguishes proven scheduler orphans from identity-less attempts that may have requested activation', () => {
+  const orphan = {
+    ...structuredClone(ACTIVE),
+    runtimeRefs: { operationalAttemptId: 'unknown', rosterName: 'unknown', agentId: 'unknown', sessionId: 'unknown', turnId: 'unknown', requestToken: ACTIVE.actionId },
+    dispatchOutcome: 'unknown',
+  }
+  const orphanState = baseState(orphan)
+  orphanState.roster = []
+  orphanState.attempts = []
+  let view = derivePlanRecovery(orphanState).M1
+  assert.equal(view.status, 'blocked-attention')
+  assert.equal(view.neverLaunchedProof, 'no-operational-attempt')
+  assert.deepEqual(view.operatorAction, { method: 'agent.cancelUnlaunchedAttempt', args: { attemptId: ACTIVE.attemptId } })
+  assert.match(view.nextAction, /agent\.cancelUnlaunchedAttempt/)
+  assert.doesNotMatch(view.nextAction, /agent\.takeover|agent\.interrupt|confirmStop/)
+
+  // A durably started operational attempt with no roster reservation row also
+  // proves the spawn flow never reached the Host activation step.
+  const operational = { attemptId: 'op-1', requestId: ACTIVE.actionId, planAttemptId: ACTIVE.attemptId, missionId: 'M1', rosterName: 'worker-M1-1', state: 'started', agentId: null }
+  const staged = {
+    ...orphan,
+    dispatchOutcome: 'accepted',
+    runtimeRefs: { ...orphan.runtimeRefs, operationalAttemptId: 'op-1', rosterName: 'worker-M1-1' },
+  }
+  const stagedState = baseState(structuredClone(staged))
+  stagedState.roster = []
+  stagedState.attempts = [operational]
+  view = derivePlanRecovery(stagedState).M1
+  assert.equal(view.neverLaunchedProof, 'operational-attempt-without-reservation')
+  assert.equal(view.operatorAction.method, 'agent.cancelUnlaunchedAttempt')
+  assert.doesNotMatch(view.nextAction, /agent\.takeover|agent\.interrupt|confirmStop/)
+
+  // Once a reservation row exists the Host activation may have been requested:
+  // no cancellation verb or generic takeover/confirmStop advice is advertised.
+  const reservedState = baseState(staged)
+  reservedState.attempts = [operational]
+  reservedState.roster = [{ name: 'worker-M1-1', missionId: 'M1', role: 'worker', state: 'reserved', parentSessionId: 'agent-tower' }]
+  view = derivePlanRecovery(reservedState).M1
+  assert.equal(view.status, 'blocked-attention')
+  assert.equal(view.neverLaunchedProof, undefined)
+  assert.equal(view.operatorAction, undefined)
+  assert.match(view.nextAction, /identity|bound|preserved/i)
+  assert.doesNotMatch(view.nextAction, /agent\.takeover|agent\.interrupt|confirmStop|agent\.cancelUnlaunchedAttempt/)
+
+  // Scheduler-owned unknown liveness with a known bound identity may still use
+  // the legal operator verbs; the identity-less manual case may not.
+  const bound = baseState(structuredClone(ACTIVE))
+  bound.plan.attemptLog[0].recovery = { outcome: 'unknown', reason: 'catalog-activity-inactive', source: PLAN_RECOVERY_SOURCES[0], observedAt: 70, recordedAt: 70 }
+  view = derivePlanRecovery(bound).M1
+  assert.equal(view.status, 'blocked-attention')
+  assert.match(view.nextAction, /agent\.takeover|agent\.interrupt/)
+  const manualBound = baseState(structuredClone(ACTIVE))
+  manualBound.plan.attemptLog[0].owner = 'manual'
+  manualBound.plan.attemptLog[0].recovery = { outcome: 'unknown', reason: 'catalog-activity-inactive', source: PLAN_RECOVERY_SOURCES[0], observedAt: 70, recordedAt: 70 }
+  view = derivePlanRecovery(manualBound).M1
+  assert.equal(view.status, 'owner-preserved-unknown')
+  assert.doesNotMatch(view.nextAction, /takeover/i)
+  assert.match(view.nextAction, /agent\.interrupt.*agent\.confirmStop/i)
+  manualBound.roster = []
+  view = derivePlanRecovery(manualBound).M1
+  assert.equal(view.status, 'owner-preserved-unknown')
+  assert.match(view.nextAction, /identity|owner|preserved/i)
+  assert.doesNotMatch(view.nextAction, /takeover|agent\.interrupt|agent\.confirmStop|returnForRetry|releaseOwnership/i)
 })
 
 test('#451 observation normalization and identity binding: only explicit live is live, invalid/unknown/absent is explicit unknown and records stay bounded', () => {
@@ -275,4 +377,73 @@ test('#451 observation overlay updates active attempts only on outcome transitio
   const terminalSnapshot = JSON.stringify(state.plan.attemptLog[0])
   applyPlanAttemptRecoveryObservationInState(state, liveObs, 60)
   assert.equal(JSON.stringify(state.plan.attemptLog[0]), terminalSnapshot)
+  // Reviewer note: an unknown streak keeps the freshest bounded reason/source
+  // instead of sticking on the first stale reason; identical repeats still no-op.
+  const streakState = baseState(structuredClone(ACTIVE))
+  const unavailable = normalizeRecoveryObservation({ status: 'unavailable', source: PLAN_RECOVERY_SOURCES[0], observedAt: 40, checkedAt: 40, attempts: {} })
+  const absent = normalizeRecoveryObservation({ status: 'available', source: PLAN_RECOVERY_SOURCES[0], observedAt: 45, checkedAt: 45, attempts: { [ACTIVE.attemptId]: { outcome: 'unknown', reason: 'catalog-agent-absent' } } })
+  let streak = reconcilePlanAttemptRecoveryInState(streakState, { now: 40, observation: unavailable })
+  assert.equal(streak.changed, true)
+  assert.equal(streakState.plan.attemptLog[0].recovery.reason, 'observation-unavailable')
+  streak = reconcilePlanAttemptRecoveryInState(streakState, { now: 46, observation: { ...unavailable, observedAt: 46, checkedAt: 46 } })
+  assert.equal(streak.changed, false, 'identical unknown reason/source is an idempotent no-op')
+  streak = reconcilePlanAttemptRecoveryInState(streakState, { now: 47, observation: absent })
+  assert.equal(streak.changed, true, 'a fresher unknown reason replaces the stale streak reason')
+  assert.equal(streakState.plan.attemptLog[0].recovery.outcome, 'unknown')
+  assert.equal(streakState.plan.attemptLog[0].recovery.reason, 'catalog-agent-absent')
+  assert.equal(streakState.plan.attemptLog[0].recovery.recordedAt, 47)
+})
+
+test('#451 F370-1 pure cancel transition resolves only proven-never-launched scheduler claims and fails closed on activation-possible or unauthorized calls', () => {
+  const orphan = {
+    ...structuredClone(ACTIVE),
+    runtimeRefs: { operationalAttemptId: 'unknown', rosterName: 'unknown', agentId: 'unknown', sessionId: 'unknown', turnId: 'unknown', requestToken: ACTIVE.actionId },
+    dispatchOutcome: 'unknown',
+  }
+  const operational = { attemptId: 'op-1', requestId: ACTIVE.actionId, planAttemptId: ACTIVE.attemptId, missionId: 'M1', rosterName: 'worker-M1-1', state: 'started', agentId: null }
+  const staged = {
+    ...orphan,
+    dispatchOutcome: 'accepted',
+    runtimeRefs: { ...orphan.runtimeRefs, operationalAttemptId: 'op-1', rosterName: 'worker-M1-1' },
+  }
+  const stagedState = baseState(structuredClone(staged))
+  stagedState.roster = []
+  stagedState.attempts = [operational]
+  const beforeUnauthorized = JSON.stringify(stagedState)
+  assert.throws(
+    () => cancelUnlaunchedPlanAttemptInState(stagedState, { attemptId: ACTIVE.attemptId, actor: { name: 'worker-M1-1', role: 'worker' }, reason: 'self service cancel', ref: 'domain-unauth', at: 90 }),
+    (error) => error.code === 'not-authorized' && error.details?.reason === 'plan-ownership-unauthorized',
+  )
+  assert.equal(JSON.stringify(stagedState), beforeUnauthorized, 'unauthorized cancel mutates nothing')
+  const cancelled = cancelUnlaunchedPlanAttemptInState(stagedState, { attemptId: ACTIVE.attemptId, actor: { name: 'tower', role: 'tower' }, reason: 'proven never launched after beginAttempt before reservation', ref: 'domain-cancel-1', at: 90 })
+  assert.equal(cancelled.changed, true)
+  assert.equal(cancelled.duplicate, false)
+  assert.equal(cancelled.action, 'cancel-unlaunched')
+  assert.equal(cancelled.proof, 'operational-attempt-without-reservation')
+  assert.equal(cancelled.schedulerEligible, true)
+  const attempt = stagedState.plan.attemptLog[0]
+  assert.equal(attempt.state, 'terminal')
+  assert.equal(attempt.terminalOutcome, 'cancelled')
+  assert.equal(attempt.owner, 'scheduler')
+  assert.equal(attempt.terminalReceipt.actor, 'tower')
+  assert.equal(attempt.ownershipHistory.at(-1).action, 'cancel-unlaunched')
+  assert.equal(attempt.ownershipHistory.at(-1).proof, 'operational-attempt-without-reservation')
+  assert.equal(attempt.ownershipHistory.at(-1).reason, 'proven never launched after beginAttempt before reservation')
+  assert.equal(stagedState.scheduler.attempts.some((row) => row.state === 'cancelled'), false, 'no unrelated scheduler row touched')
+  const snapshot = JSON.stringify(stagedState)
+  const duplicate = cancelUnlaunchedPlanAttemptInState(stagedState, { attemptId: ACTIVE.attemptId, actor: { name: 'tower', role: 'tower' }, reason: 'repeat', ref: 'domain-cancel-2', at: 91 })
+  assert.equal(duplicate.duplicate, true)
+  assert.equal(duplicate.changed, false)
+  assert.equal(duplicate.receiptId, cancelled.receiptId)
+  assert.equal(JSON.stringify(stagedState), snapshot, 'duplicate cancel is a pure no-op')
+  // Activation-possible reservation: proof fails closed and nothing changes.
+  const reservedState = baseState(structuredClone(staged))
+  reservedState.attempts = [operational]
+  reservedState.roster = [{ name: 'worker-M1-1', missionId: 'M1', role: 'worker', state: 'reserved', parentSessionId: 'agent-tower' }]
+  const beforeReserved = JSON.stringify(reservedState)
+  assert.throws(
+    () => cancelUnlaunchedPlanAttemptInState(reservedState, { attemptId: ACTIVE.attemptId, actor: { name: 'tower', role: 'tower' }, reason: 'try to cancel activation-possible', ref: 'domain-reserved', at: 92 }),
+    (error) => error.code === 'invalid-transition' && error.details?.reason === 'plan-attempt-not-proven-unlaunched' && error.details?.proof === 'roster-reservation-present',
+  )
+  assert.equal(JSON.stringify(reservedState), beforeReserved, 'unproven cancel mutates nothing')
 })

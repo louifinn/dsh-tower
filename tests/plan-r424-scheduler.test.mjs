@@ -424,9 +424,22 @@ test('F326-4/#451 unknown/unavailable/absent liveness stays unverified and never
   const unknownRevision = state.revision
   t = await tickScheduler(tower, { now: now += 100, liveness: { status: 'unreadable', reason: 'agents-list-threw', agents: {} } })
   state = await tower.load()
-  assert.equal(t.changed, false, 'repeat unknown observation makes no state write')
-  assert.equal(state.revision, unknownRevision)
+  // #451 F370-1 note: an ongoing unknown streak keeps the freshest bounded
+  // reason/source instead of pinning the first stale reason; it still never
+  // duplicates attention, fabricates death or respawns.
+  assert.equal(t.changed, true, 'a different unknown reason refreshes the bounded overlay')
+  assert.equal(state.revision, unknownRevision + 1)
+  assert.equal(state.plan.attemptLog.find((entry) => entry.missionId === 'M1').recovery.outcome, 'unknown')
+  assert.equal(state.plan.attemptLog.find((entry) => entry.missionId === 'M1').recovery.reason, 'liveness-unreadable')
+  assert.equal(state.scheduler.running.length, 1)
+  assert.equal(state.scheduler.running[0].phase, 'unverified')
+  assert.equal(state.scheduler.needsHuman.filter((n) => n.kind === 'worker-liveness-unknown' && n.missionId === 'M1').length, 1)
+  assert.equal(state.missions[0].status, 'active')
   assert.equal(rt.spawned.length, 1, 'unknown liveness never causes respawn')
+  t = await tickScheduler(tower, { now: now += 100, liveness: { status: 'unreadable', reason: 'agents-list-threw', agents: {} } })
+  state = await tower.load()
+  assert.equal(t.changed, false, 'identical unknown observation makes no state write')
+  assert.equal(state.revision, unknownRevision + 1)
   // Observation recovers: same tracked run becomes verified live again and the alert resolves.
   t = await tickScheduler(tower, { now: now += 100, liveness: { status: 'available', agents: { [agentId]: { state: 'live', status: 'running' } } } })
   state = await tower.load()

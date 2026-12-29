@@ -16,7 +16,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-restart-recovery-h
 process.env.DSH_HOME = home
 
 const { makeTransferHarness, execForAgent, planMissions } = await import('./helpers/ownership-transfer-harness.mjs')
-const { callFacade, waitFor, workerRow, git } = await import('./helpers/manual-ownership-harness.mjs')
+const { callFacade, facadeRejects, waitFor, workerRow, git } = await import('./helpers/manual-ownership-harness.mjs')
 const { validateState } = await import('../domain/state.js')
 const { runtimeState } = await import('../host/tool-runtime.js')
 const { Tower } = await import('../host/tower.js')
@@ -174,7 +174,12 @@ test('#451 reopen without a fresh Host observation retains durable owners and re
     assert.equal(recovery.attention, true)
     assert.equal(recovery.observation.outcome, null)
     assert.equal(recovery.observation.reason, 'no-observation-recorded')
-    assert.match(recovery.nextAction, /owner preserved|explicit operator|interrupt|confirmStop/i)
+    // F370-3: this attempt has no recorded runtime identity, so interrupt and
+    // confirmStop cannot bind; the guidance states the identity-less limitation
+    // and never recommends takeover of an already manual-owned attempt. The
+    // identity-bound manual guidance is covered in plan-recovery-domain tests.
+    assert.match(recovery.nextAction, /identity|owner|preserved/i)
+    assert.doesNotMatch(recovery.nextAction, /takeover|agent\.interrupt|agent\.confirmStop|returnForRetry|releaseWithoutRetry/i)
     assert.equal(harness.subagents.activations.length, 1, 'reopen never launches another worker')
     assert.equal((await facadeStatus(harness)).recovery.M1.owner, 'manual')
     // The explicit entry is idempotent on the reopened object too.
@@ -656,6 +661,13 @@ test('#451 a recorded durable scheduler attempt with no runtime identity stays e
     assert.equal(recovery.attemptId, attempt.attemptId)
     assert.equal(recovery.observation.reason, 'runtime-identity-unknown')
     assert.notEqual(recovery.label, 'dead')
+    // F370-1: this is a proven never-launched claim. The derivation exposes the
+    // exact operator-only resolution (no Host launch can exist) and does not
+    // advertise generic takeover/interrupt+confirmStop verbs that cannot bind.
+    assert.equal(recovery.neverLaunchedProof, 'no-operational-attempt')
+    assert.deepEqual(recovery.operatorAction, { method: 'agent.cancelUnlaunchedAttempt', args: { attemptId: attempt.attemptId } })
+    assert.match(recovery.nextAction, /agent\.cancelUnlaunchedAttempt/)
+    assert.doesNotMatch(recovery.nextAction, /agent\.takeover|agent\.interrupt|confirmStop/)
     // Reopen again and repeat ticks: no duplicate death, attempt, launch or audit.
     const secondReopen = await reopen(harness)
     assert.equal(recoveryOf(secondReopen.status).status, 'blocked-attention')
@@ -671,6 +683,182 @@ test('#451 a recorded durable scheduler attempt with no runtime identity stays e
     assert.equal(harness.subagents.activations.length, 0)
     assert.doesNotThrow(() => validateState(structuredClone(after)))
     assert.ok(preclaim)
+  })
+})
+
+test('#451 F370-1 a proven never-launched scheduler claim is resolved only by the explicit tower-only cancelUnlaunchedAttempt verb, idempotently, after which normal policy mints a fresh attempt', async () => {
+  await withHarness(async (harness) => {
+    const clock = installClock(harness)
+    await planOne(harness)
+    await harness.tick({ now: 1000, executeActions: false })
+    const pending = (await harness.tower.load({ persist: false })).scheduler.pending[0]
+    const { claimScheduledAction } = await import('../app/scheduler.js')
+    const claim = await claimScheduledAction(harness.tower, pending, { now: 1000 })
+    assert.equal(claim.ok, true, JSON.stringify(claim))
+    const claimed = await harness.tower.load({ persist: false })
+    const attempt = claimed.plan.attemptLog[0]
+    assert.equal(attempt.state, 'active')
+    assert.equal(attempt.owner, 'scheduler')
+    assert.equal(attempt.runtimeRefs.agentId, 'unknown')
+    assert.equal(attempt.dispatchOutcome, 'unknown')
+    assert.equal((claimed.attempts ?? []).some((row) => row && (row.requestId === attempt.actionId || row.planAttemptId === attempt.attemptId)), false, 'no operational attempt was ever written')
+    const reopened = await reopen(harness)
+    harness.tower = reopened.tower
+    const blockedTick = await harness.tick({ now: 50_000, executeActions: false })
+    assert.equal(blockedTick.changed, true)
+    assert.equal(harness.subagents.activations.length, 0, 'click-free recovery never launches a replacement')
+    let state = await reopened.tower.load({ persist: false })
+    const blockedRecovery = recoveryOf(await facadeStatus(harness))
+    assert.equal(blockedRecovery.status, 'blocked-attention')
+    assert.equal(blockedRecovery.neverLaunchedProof, 'no-operational-attempt')
+    assert.equal(blockedRecovery.operatorAction.method, 'agent.cancelUnlaunchedAttempt')
+    assert.equal(blockedRecovery.operatorAction.args.attemptId, attempt.attemptId)
+    // Operator-only: a non-tower actor cannot resolve the orphan (ACL refusal writes nothing).
+    await editState(reopened.tower, (draft) => {
+      draft.roster = [...(draft.roster ?? []), { name: 'worker-other', agentId: 'agent-other-worker', sessionId: 'agent-other-worker', parentSessionId: 'owner-1', missionId: 'M1', role: 'worker', state: 'active', reservedAt: clock.now(), spawnedAt: clock.now() }]
+    })
+    const beforeUnauth = await reopened.tower.load({ persist: false })
+    const rowsBeforeUnauth = activityRows(harness)
+    const unauth = await facadeRejects(harness.tools, `tower.agent.cancelUnlaunchedAttempt(${JSON.stringify({ attemptId: attempt.attemptId, reason: 'worker tries to release a scheduler claim', callRef: 'recovery-cancel-unauth' })})`, execForAgent(harness, 'agent-other-worker'))
+    assert.equal(unauth.ok, false, unauth.output)
+    assert.match(String(unauth.output), /not-authorized|authorised Tower|authorized Tower/i)
+    const afterUnauth = await reopened.tower.load({ persist: false })
+    assert.deepEqual(afterUnauth.plan.attemptLog, beforeUnauth.plan.attemptLog)
+    assert.equal(afterUnauth.revision, beforeUnauth.revision)
+    assert.equal(activityRows(harness), rowsBeforeUnauth)
+    await editState(reopened.tower, (draft) => {
+      draft.roster = (draft.roster ?? []).filter((row) => row.agentId !== 'agent-other-worker')
+    })
+    state = await reopened.tower.load({ persist: false })
+    const callRef = 'recovery-cancel-1'
+    const reason = 'confirmed durable claim never reached any Host launch; release the orphan'
+    const cancelled = await callFacade(harness.tools, `tower.agent.cancelUnlaunchedAttempt(${JSON.stringify({ attemptId: attempt.attemptId, reason, callRef })})`, harness.exec)
+    assert.equal(cancelled.ok, true, cancelled.output)
+    assert.equal(cancelled.fields.action, 'cancel-unlaunched')
+    assert.equal(cancelled.fields.kind, 'plan-attempt-cancel-unlaunched')
+    assert.equal(cancelled.fields.changed, true)
+    assert.equal(cancelled.fields.duplicate, false)
+    assert.equal(cancelled.fields.schedulerEligible, true)
+    assert.equal(cancelled.fields.proof, 'no-operational-attempt')
+    assert.equal(cancelled.fields.owner, 'scheduler')
+    assert.equal(cancelled.fields.actor, 'tower')
+    assert.equal(cancelled.fields.role, 'tower')
+    state = await reopened.tower.load({ persist: false })
+    const resolved = state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(resolved.state, 'terminal')
+    assert.equal(resolved.terminalOutcome, 'cancelled')
+    assert.equal(resolved.owner, 'scheduler')
+    assert.equal(resolved.dispatchOutcome, 'unknown', 'no fabricated launch or dispatch success')
+    assert.equal(Number.isFinite(resolved.terminalAt), true)
+    assert.equal(resolved.terminalReceipt.attemptId, attempt.attemptId)
+    assert.equal(resolved.terminalReceipt.outcome, 'cancelled')
+    assert.equal(resolved.terminalReceipt.actor, 'tower')
+    assert.equal(resolved.terminalReceipt.role, 'tower')
+    assert.equal(resolved.ownershipHistory.length, 2)
+    assert.equal(resolved.ownershipHistory[0].action, 'acquire')
+    assert.equal(resolved.ownershipHistory[1].action, 'cancel-unlaunched')
+    assert.equal(resolved.ownershipHistory[1].previousOwner, 'scheduler')
+    assert.equal(resolved.ownershipHistory[1].owner, 'scheduler')
+    assert.equal(resolved.ownershipHistory[1].actor, 'tower')
+    assert.equal(resolved.ownershipHistory[1].role, 'tower')
+    assert.equal(resolved.ownershipHistory[1].ref, callRef)
+    assert.equal(resolved.ownershipHistory[1].reason, reason)
+    assert.equal(resolved.ownershipHistory[1].at, resolved.terminalAt)
+    assert.equal(state.plan.attemptLog.length, 1, 'cancellation itself never mints a replacement attempt')
+    assert.equal(state.scheduler.pending.length, 0, 'claimed orphan marker is retired')
+    assert.equal(state.scheduler.running.some((run) => run.planAttemptId === attempt.attemptId || run.actionId === attempt.actionId), false, 'derived scheduler run cleared')
+    assert.equal(state.scheduler.attempts.find((row) => row && row.attemptId === attempt.actionId)?.state, 'cancelled')
+    assert.equal(harness.subagents.activations.length, 0, 'cancellation never called the Host')
+    // Fresh reopen renders terminal history plus the recorded resolution; the
+    // same call after a lost response replays the receipt with zero writes.
+    const reopenedAgain = await reopen(harness)
+    assert.deepEqual(reopenedAgain.state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId), resolved)
+    let recovery = recoveryOf(reopenedAgain.status)
+    assert.equal(recovery.status, 'terminal')
+    assert.equal(recovery.terminalOutcome, 'cancelled')
+    assert.equal(recovery.terminalReceiptId, resolved.terminalReceipt.receiptId)
+    assert.equal(recovery.resolution, 'cancel-unlaunched')
+    assert.equal(recovery.schedulerEligible, true)
+    assert.equal(recovery.blocked, false)
+    assert.equal(recovery.attention, false)
+    assert.equal(recovery.autoRetry, false)
+    assert.match(recovery.nextAction, /normal scheduler|fresh attempt|policy/i)
+    assert.equal(recovery.operatorAction, undefined)
+    harness.tower = reopenedAgain.tower
+    const revisionAfterCancel = reopenedAgain.state.revision
+    const rowsAfterCancel = activityRows(harness)
+    const duplicate = await callFacade(harness.tools, `tower.agent.cancelUnlaunchedAttempt(${JSON.stringify({ attemptId: attempt.attemptId, reason, callRef })})`, harness.exec)
+    assert.equal(duplicate.ok, true, duplicate.output)
+    assert.equal(duplicate.fields.duplicate, true)
+    assert.equal(duplicate.fields.changed, false)
+    assert.equal(duplicate.fields.receiptId, cancelled.fields.receiptId)
+    const afterDuplicate = await harness.tower.load({ persist: false })
+    assert.equal(afterDuplicate.revision, revisionAfterCancel)
+    assert.equal(activityRows(harness), rowsAfterCancel)
+    assert.deepEqual(afterDuplicate.plan.attemptLog[0], resolved)
+    assert.equal(harness.subagents.activations.length, 0)
+    // Normal scheduler policy (fresh tower object) now mints a brand-new attempt
+    // with a fresh id/action; the operator cancellation is not a parallel retry.
+    harness.subagents.setHold(true)
+    const freshTick = await harness.tick({ now: 150_000 })
+    assert.ok(freshTick.actions.some((entry) => entry.missionId === 'M1' && entry.kind === 'spawn-worker'), JSON.stringify(freshTick))
+    assert.deepEqual(freshTick.executed?.map((entry) => entry.ok), [true], JSON.stringify(freshTick.executed))
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.plan.attemptLog.length, 2)
+    assert.deepEqual(state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId), resolved, 'cancelled orphan stays immutable terminal history')
+    const fresh = state.plan.attemptLog.find((entry) => entry.attemptId !== attempt.attemptId)
+    assert.ok(fresh && fresh.attemptId !== attempt.attemptId && fresh.actionId !== attempt.actionId)
+    assert.equal(fresh.owner, 'scheduler')
+    assert.equal(fresh.state, 'active')
+    assert.equal(harness.subagents.activations.length, 1, 'only ordinary scheduler policy launched the fresh attempt')
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+  })
+})
+
+test('#451 F370-1 cancelUnlaunchedAttempt refuses identity-recorded, manual-owned, missing and terminal attempts without any mutation', async () => {
+  await withHarness(async (harness) => {
+    const clock = installClock(harness)
+    await planOne(harness)
+    // A normally launched scheduler attempt has a recorded runtime identity:
+    // it is not a proven never-launched claim and cannot be cancelled here.
+    const launched = await launchScheduled(harness, harness.tick, clock.now() + 1000)
+    let before = await harness.tower.load({ persist: false })
+    const refusedLive = await callFacade(harness.tools, `tower.agent.cancelUnlaunchedAttempt(${JSON.stringify({ attemptId: launched.attempt.attemptId, reason: 'cannot cancel an identity-bound attempt', callRef: 'recovery-cancel-live' })})`, harness.exec)
+    assert.equal(refusedLive.ok, false, refusedLive.output)
+    let after = await harness.tower.load({ persist: false })
+    assert.deepEqual(after.plan.attemptLog, before.plan.attemptLog)
+    assert.equal(after.revision, before.revision)
+    assert.equal(after.plan.attemptLog[0].state, 'active')
+    assert.equal(after.plan.attemptLog[0].owner, 'scheduler')
+    assert.equal(harness.subagents.activations.length, 1)
+    // Missing attempt id is a stable refusal with no state change.
+    const refusedMissing = await callFacade(harness.tools, `tower.agent.cancelUnlaunchedAttempt(${JSON.stringify({ attemptId: 'plan-attempt-999-M1-worker', reason: 'missing attempt', callRef: 'recovery-cancel-missing' })})`, harness.exec)
+    assert.equal(refusedMissing.ok, false, refusedMissing.output)
+    after = await harness.tower.load({ persist: false })
+    assert.equal(after.revision, before.revision)
+    // A manual-owned active attempt with no runtime identity is never released
+    // through this scheduler-claim recovery verb (#450 owns manual holds).
+    const manual = await withHarness(async (other) => {
+      installClock(other)
+      await planOne(other)
+      const spawned = await spawnManual(other)
+      await editState(other.tower, (draft) => {
+        const entry = draft.plan.attemptLog.find((row) => row.attemptId === spawned.attempt.attemptId)
+        for (const key of Object.keys(entry.runtimeRefs)) entry.runtimeRefs[key] = 'unknown'
+        draft.roster = (draft.roster ?? []).filter((row) => row.missionId !== 'M1')
+      })
+      const snapshot = await other.tower.load({ persist: false })
+      const refusedManual = await callFacade(other.tools, `tower.agent.cancelUnlaunchedAttempt(${JSON.stringify({ attemptId: spawned.attempt.attemptId, reason: 'manual attempt has no scheduler claim', callRef: 'recovery-cancel-manual' })})`, other.exec)
+      assert.equal(refusedManual.ok, false, refusedManual.output)
+      assert.match(String(refusedManual.output), /manual|scheduler-owned|not.*scheduler|proven/i)
+      const unchanged = await other.tower.load({ persist: false })
+      assert.deepEqual(unchanged.plan.attemptLog, snapshot.plan.attemptLog)
+      assert.equal(unchanged.revision, snapshot.revision)
+      assert.equal(other.subagents.activations.length, 1)
+      return true
+    })
+    assert.equal(manual, true)
+    assert.ok(before.revision > 0)
   })
 })
 
@@ -703,6 +891,10 @@ test('#451 a recorded durable manual attempt with no runtime identity is explici
     assert.equal(recovery.observation.reason, 'runtime-identity-unknown')
     assert.equal(recovery.unknown, true)
     assert.equal(recovery.ownerPreserved, true)
+    // F370-3: identity-less manual attempts cannot bind interrupt/confirmStop;
+    // the guidance states the limitation and never advertises takeover.
+    assert.match(recovery.nextAction, /identity|owner|preserved/i)
+    assert.doesNotMatch(recovery.nextAction, /takeover|agent\.interrupt|agent\.confirmStop|returnForRetry|releaseWithoutRetry/i)
     assert.doesNotThrow(() => validateState(structuredClone(state)))
   })
 })
@@ -1024,6 +1216,102 @@ test('#451 returnForRetry persists the audited return across reopen and only ord
     assert.equal(state.plan.attemptLog.length, 2)
     assert.doesNotThrow(() => validateState(structuredClone(state)))
   })
+})
+
+test('#451 F370-2 confirmed fenced manual attempts keep #450 release choices across reopen/ticks with matching recovery eligibility, barrier and next action', async () => {
+  const variants = [
+    { method: 'returnForRetry', action: 'return-for-retry', blocked: false, eligible: true },
+    { method: 'releaseWithoutRetry', action: 'release-without-retry', blocked: true, eligible: false },
+    { method: 'releaseOwnership', action: 'release-ownership', blocked: true, eligible: false },
+  ]
+  for (const variant of variants) {
+    await withHarness(async (harness) => {
+      const clock = installClock(harness)
+      await planOne(harness)
+      const manual = await spawnManual(harness)
+      const stopped = await interruptAsTower(harness, manual.row, `fence for ${variant.action} recovery`)
+      assert.equal(stopped.ok, true, stopped.output)
+      harness.subagents.setActivity(manual.row.agentId, 'inactive')
+      clock.advance(1000)
+      const confirmed = await confirmStop(harness, manual.attempt.attemptId)
+      assert.equal(confirmed.ok, true, confirmed.output)
+      assert.equal(confirmed.fields.confirmed, true)
+      const fencedConfirmed = structuredClone((await harness.tower.load({ persist: false })).plan.attemptLog.find((entry) => entry.attemptId === manual.attempt.attemptId))
+      assert.equal(fencedConfirmed.state, 'fenced')
+      assert.ok(fencedConfirmed.confirmedStop)
+      // Before any #450 choice the confirmed fence is replacement-only.
+      let recovery = recoveryOf((await reopen(harness)).status)
+      assert.equal(recovery.status, 'fenced-confirmed', variant.action)
+      assert.equal(recovery.blocked, true, variant.action)
+      assert.equal(recovery.attention, true, variant.action)
+      assert.equal(recovery.ownershipChoice, undefined, variant.action)
+      assert.equal(recovery.schedulerEligible, undefined, variant.action)
+      assert.match(recovery.nextAction, /replacement|agent\.spawn|agent\.takeover/i, variant.action)
+      // The operator records the explicit #450 choice on the confirmed fence.
+      const chosenAt = clock.now()
+      const chosen = await choice(harness, variant.method, { attemptId: manual.attempt.attemptId, reason: `operator ${variant.action} on a confirmed fenced attempt`, callRef: `recovery-fenced-${variant.action}` })
+      assert.equal(chosen.ok, true, chosen.output)
+      assert.equal(chosen.fields.action, variant.action)
+      assert.equal(chosen.fields.state, 'fenced')
+      assert.equal(chosen.fields.previousOwner, 'manual')
+      assert.equal(chosen.fields.owner, 'scheduler')
+      assert.equal(chosen.fields.schedulerEligible, variant.eligible)
+      let state = await harness.tower.load({ persist: false })
+      const recorded = structuredClone(state.plan.attemptLog.find((entry) => entry.attemptId === manual.attempt.attemptId))
+      assert.equal(recorded.state, 'fenced', `${variant.action}: choice never unfences or terminalizes`)
+      assert.equal(recorded.terminalOutcome, 'unknown', variant.action)
+      assert.equal(recorded.terminalReceipt, undefined, variant.action)
+      assert.equal(recorded.owner, 'scheduler', variant.action)
+      assert.deepEqual(recorded.confirmedStop, fencedConfirmed.confirmedStop, `${variant.action}: confirmation evidence unchanged`)
+      assert.equal(recorded.ownershipHistory.at(-1).action, variant.action)
+      assert.equal(recorded.ownershipHistory.at(-1).at, chosenAt)
+      assert.equal(recorded.ownershipHistory.length, 2, variant.action)
+      assert.equal(state.plan.attemptLog.length, 1, `${variant.action}: choice itself mints no replacement`)
+      assert.equal(harness.subagents.activations.length, 1, `${variant.action}: choice itself launches nothing`)
+      // Fresh reopen before any tick keeps the durable choice and projects it.
+      const reopened = await reopen(harness)
+      assert.deepEqual(reopened.state.plan.attemptLog.find((entry) => entry.attemptId === manual.attempt.attemptId), recorded)
+      recovery = recoveryOf(reopened.status)
+      assert.equal(recovery.status, 'fenced-confirmed', variant.action)
+      assert.equal(recovery.label, 'fenced/confirmed', variant.action)
+      assert.equal(recovery.confirmed, true, variant.action)
+      assert.equal(recovery.ownership, false, variant.action)
+      assert.equal(recovery.owner, 'scheduler', variant.action)
+      assert.equal(recovery.terminalOutcome, undefined, variant.action)
+      assert.equal(recovery.ownershipChoice, variant.action)
+      assert.equal(recovery.schedulerEligible, variant.eligible)
+      assert.equal(recovery.blocked, variant.blocked)
+      assert.equal(recovery.attention, variant.blocked)
+      assert.equal(recovery.autoRetry, false)
+      if (variant.eligible) assert.match(recovery.nextAction, /normal scheduler|fresh attempt|policy|eligible/i, variant.action)
+      else assert.match(recovery.nextAction, /no.*retry|planning|abandon/i, variant.action)
+      // Ticks after reopen: return-for-retry makes only ordinary scheduler
+      // policy eligible (it may automatically mint a fresh attempt under the
+      // normal gates, at most once); release choices stay barriered forever.
+      harness.tower = reopened.tower
+      const firstTick = await harness.tick({ now: clock.now() + 1000 })
+      await harness.tick({ now: clock.now() + 2000 })
+      state = await harness.tower.load({ persist: false })
+      assert.deepEqual(state.plan.attemptLog.find((entry) => entry.attemptId === manual.attempt.attemptId), recorded, `${variant.action}: fenced history immutable across ticks`)
+      if (variant.eligible) {
+        assert.ok(firstTick.actions.some((entry) => entry.missionId === 'M1' && entry.kind === 'spawn-worker'), JSON.stringify(firstTick))
+        assert.deepEqual(firstTick.executed?.map((entry) => entry.ok), [true], JSON.stringify(firstTick.executed))
+        assert.equal(state.plan.attemptLog.length, 2, 'return-for-retry on confirmed fence enables normal fresh scheduling only, never repeated')
+        const fresh = state.plan.attemptLog.find((entry) => entry.attemptId !== manual.attempt.attemptId)
+        assert.notEqual(fresh.attemptId, manual.attempt.attemptId)
+        assert.equal(fresh.owner, 'scheduler')
+        assert.equal(fresh.state, 'active')
+        assert.deepEqual(state.plan.attemptLog.find((entry) => entry.attemptId === manual.attempt.attemptId), recorded, 'returned-confirmed attempt remains immutable fenced history')
+        assert.equal(harness.subagents.activations.length, 2, 'exactly one fresh normal-policy launch')
+      } else {
+        assert.deepEqual(firstTick.actions, [], `${variant.action}: ticks never auto-launch after a release barrier`)
+        assert.equal(state.plan.attemptLog.length, 1, `${variant.action}: barrier bars replacement across ticks/reopen`)
+        assert.equal(harness.subagents.activations.length, 1)
+        assert.equal(state.scheduler.blocked.find((entry) => entry.missionId === 'M1')?.reason, variant.action === 'release-without-retry' ? 'released-without-retry' : 'ownership-released')
+      }
+      assert.doesNotThrow(() => validateState(structuredClone(state)))
+    })
+  }
 })
 
 // ---------------------------------------------------------------------------

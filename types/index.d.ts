@@ -2002,15 +2002,44 @@ export interface PlanAttemptOwnershipChoiceAction {
 }
 
 /**
- * #445/#446/#447/#448/#450: one ordered ownership action. The durable history is
+ * #451 F370-1: append-only audited tower-operator recovery action on a proven
+ * never-launched scheduler claim (`agent.cancelUnlaunchedAttempt`). It is valid
+ * only as the last ownership action of a terminal `cancelled` attempt whose
+ * prior state was active and scheduler-owned: ownership stays `scheduler`
+ * (previousOwner and owner both `scheduler`), the node lifecycle is unchanged,
+ * `actor`/`role` are the authorised tower operator, `ref`/`reason` are required
+ * bounded call reference/operator reason and `proof` names the durable write
+ * order evidence (`no-operational-attempt` or
+ * `operational-attempt-without-reservation`). It never appears on manual-owned
+ * or fenced history and the action itself launches nothing.
+ */
+export interface PlanAttemptCancelUnlaunchedAction {
+  action: 'cancel-unlaunched'
+  owner: 'scheduler'
+  previousOwner: 'scheduler'
+  actor: string
+  role: string
+  at: number
+  ref: string
+  reason: string
+  proof: PlanAttemptUnlaunchedProof
+}
+
+/** #451 F370-1: durable proof that no Host launch was ever requested for a scheduler claim. */
+export type PlanAttemptUnlaunchedProof = 'no-operational-attempt' | 'operational-attempt-without-reservation'
+
+/**
+ * #445/#446/#447/#448/#450/#451: one ordered ownership action. The durable history is
  * append-only; the first action is always `acquire`, later entries preserve all
  * earlier ones. `transfer` changes scheduler -> manual in place; `release`
  * returns manual -> scheduler only with an accepted completed terminal record;
  * a #450 explicit operator choice (`return-for-retry`, `release-without-retry`
  * or `release-ownership`) releases a held manual claim to the scheduler and is
  * the only action allowed after a terminal failure or on a confirmed fence.
+ * `cancel-unlaunched` (#451) cancels a proven never-launched scheduler claim as
+ * terminal `cancelled` without transferring ownership or calling the Host.
  */
-export type PlanAttemptOwnershipAction = PlanAttemptAcquireAction | PlanAttemptTransferAction | PlanAttemptReleaseAction | PlanAttemptOwnershipChoiceAction
+export type PlanAttemptOwnershipAction = PlanAttemptAcquireAction | PlanAttemptTransferAction | PlanAttemptReleaseAction | PlanAttemptOwnershipChoiceAction | PlanAttemptCancelUnlaunchedAction
 
 /**
  * #448: durable Host cancellation request intent stored with the fence BEFORE
@@ -2190,6 +2219,39 @@ export interface PlanAttemptOwnershipChoiceReceipt {
 }
 
 /**
+ * #451 F370-1: bounded receipt returned by `agent.cancelUnlaunchedAttempt`,
+ * including the stable duplicate replay (`duplicate: true`, `changed: false`).
+ * The attempt becomes `terminal` / `cancelled` under its scheduler owner with a
+ * first-wins terminal receipt; no Host call or launch is performed. The action
+ * is not a #450 manual release: normal scheduler policy may later decide a
+ * fresh attempt (new id) under existing gates, or the operator may hold/edit.
+ */
+export interface PlanAttemptUnlaunchedCancelReceipt {
+  receiptId: string
+  kind: 'plan-attempt-cancel-unlaunched'
+  action: 'cancel-unlaunched'
+  attemptId: string
+  missionId: string
+  attemptRole: PlanAttemptRole
+  state: 'terminal'
+  terminalOutcome: 'cancelled'
+  previousState: 'active'
+  owner: 'scheduler'
+  previousOwner: 'scheduler'
+  proof: PlanAttemptUnlaunchedProof
+  actor: string
+  role: string
+  at: number
+  ref: string
+  reason: string
+  duplicate: boolean
+  changed: boolean
+  schedulerEligible: true
+  terminalReceiptId: string
+  summary: string
+}
+
+/**
  * #449: derived operator read projection for one node whose latest non-terminal
  * attempt is fenced (`mission.planDag.stopGates` / `mission.schedulerStatus`).
  * Unconfirmed: `status: "unconfirmed"`, `condition: "terminating/draining"`,
@@ -2309,12 +2371,14 @@ export type PlanRecoverySource = 'host.subagent-catalog.listDescendants' | 'host
 
 /**
  * #451: additive in-place recovery observation overlay on a durable attempt
- * record (`attempt.recovery`). Only active attempts are updated, and only on an
- * outcome transition (`unknown` -> `live` or `live` -> `unknown`); repeated
- * identical observations are no-ops. The record contains bounded identifiers
- * and clock instants only — never raw prompts, output, transcripts or secrets.
- * `observedAt` is the clock instant of the fresh Host observation and
- * `recordedAt` the state-transaction instant; `recordedAt >= observedAt`.
+ * record (`attempt.recovery`). Only active attempts are updated, and only when
+ * the observed outcome, bounded reason or source changes (`unknown` -> `live`,
+ * `live` -> `unknown`, or a fresher unknown reason replacing a stale streak
+ * reason); repeated identical outcome/reason/source observations are no-ops.
+ * The record contains bounded identifiers and clock instants only — never raw
+ * prompts, output, transcripts or secrets. `observedAt` is the clock instant of
+ * the fresh Host observation and `recordedAt` the state-transaction instant;
+ * `recordedAt >= observedAt`.
  */
 export interface PlanAttemptRecoveryObservation {
   outcome: PlanRecoveryOutcome
@@ -2391,9 +2455,27 @@ export interface PlanRecoveryState {
   confirmed?: boolean
   stopStatus?: 'confirmed-stopped' | 'terminating-unconfirmed'
   condition?: 'stopped' | 'terminating/draining'
-  /** #450 explicit release choice preserved on terminal history. */
+  /** #450 explicit release choice preserved on terminal history OR on a confirmed fenced manual attempt (F370-2). */
   ownershipChoice?: PlanAttemptOwnershipChoice
+  /**
+   * #450/#451: present when an operator release/return choice is recorded (and
+   * on a terminal `cancel-unlaunched` history). True for `return-for-retry` and
+   * for `cancel-unlaunched` (normal scheduler policy decides a fresh attempt
+   * under existing gates); false for `release-without-retry`/`release-ownership`
+   * durable barriers. Absent when no choice/resolution is recorded.
+   */
   schedulerEligible?: boolean
+  /** #451 F370-1: operator recovery resolution recorded on terminal history. */
+  resolution?: 'cancel-unlaunched'
+  /**
+   * #451 F370-1: exact tower-only operator action that may resolve an active
+   * proven never-launched scheduler claim. Present only with
+   * `neverLaunchedProof`; absent on identity-recorded, reserved/activation-
+   * possible, manual-owned, fenced or terminal entries.
+   */
+  operatorAction?: { method: 'agent.cancelUnlaunchedAttempt'; args: { attemptId: string } }
+  /** #451 F370-1: durable proof for `operatorAction` on a blocked/attention scheduler claim. */
+  neverLaunchedProof?: PlanAttemptUnlaunchedProof
   observation: PlanRecoveryObservationSummary
   pendingIntent?: {
     actionId: string
@@ -2474,7 +2556,7 @@ export type PlanAttemptMetadata = Pick<PlanAttemptRecord, 'attemptId' | 'mission
   confirmedStoppedAt?: number
   confirmedStopSource?: PlanAttemptConfirmedStopRecord['source']
   confirmedStopOutcome?: PlanAttemptConfirmedStopRecord['outcome']
-  /** #450: explicit operator choice recorded on a held manual attempt (no operator narrative exposed here). */
+  /** #450: explicit operator choice recorded on a held manual attempt (terminal or confirmed fenced manual attempt; no operator narrative exposed here). */
   ownershipChoice?: PlanAttemptOwnershipChoice
   ownershipChoiceAt?: number
   /** #451: bounded last-observation overlay (outcome/reason/time only; never raw Host content). */

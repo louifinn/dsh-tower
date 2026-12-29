@@ -32,8 +32,10 @@ export const PLAN_RECOVERY_STATUSES = Object.freeze([
 export const PLAN_RECOVERY_REASON_MAX = 80
 export const PLAN_RECOVERY_RECORD_KEYS = Object.freeze(['outcome', 'reason', 'source', 'observedAt', 'recordedAt'])
 export const PLAN_RECOVERY_OBSERVATION_KEYS = Object.freeze(['status', 'source', 'reason', 'observedAt', 'checkedAt', 'attempts'])
-export const PLAN_RECOVERY_MANUAL_NEXT_ACTION = 'operator: agent.takeover or agent.interrupt+confirmStop then valid #450 choice or fresh replacement'
+export const PLAN_RECOVERY_MANUAL_NEXT_ACTION = 'operator: agent.interrupt on the bound roster identity then agent.confirmStop from fresh authoritative Host evidence, then a valid #450 choice (returnForRetry/releaseWithoutRetry/releaseOwnership) or fresh authorised replacement'
+export const PLAN_RECOVERY_MANUAL_IDENTITY_LESS_NEXT_ACTION = 'operator: no bound runtime/roster identity is recorded, so the attempt cannot be fenced or confirmed from Host evidence; the durable manual owner and attempt id stay preserved with attention — never duplicate, auto-retry or release an active attempt'
 export const PLAN_RECOVERY_SCHEDULER_NEXT_ACTION = 'blocked: operator agent.takeover or agent.interrupt+confirmStop then fresh replacement'
+export const PLAN_RECOVERY_SCHEDULER_IDENTITY_LESS_NEXT_ACTION = 'blocked: no bindable runtime/roster identity is recorded — the attempt is preserved with attention but cannot be safely fenced, confirmed or taken over from Host evidence; never duplicate, auto-retry or fabricate a launch'
 
 const RUNTIME_REF_UNKNOWN = 'unknown'
 const REASON_PATTERN = /^[a-z0-9][a-z0-9-]{0,79}$/
@@ -271,6 +273,77 @@ export function evaluatePlanAttemptRecoveryObservation(attempt, observation) {
 }
 
 /**
+ * Exact durable proof for #451 F370-1: an active scheduler-owned attempt whose
+ * Host launch was provably never requested. Two windows are provable from the
+ * durable write order without any clock, roster or catalog guess:
+ * - `no-operational-attempt`: no operational attempt row, roster reservation or
+ *   runtime binding exists for this claim. The spawn flow durably writes the
+ *   operational attempt (`state.attempts`) BEFORE `reserveRoster` and BEFORE
+ *   any Host `startActivation`, so nothing could have been launched.
+ * - `operational-attempt-without-reservation`: the linked operational attempt is
+ *   still `started`, has no child id and no roster row (any state) exists for
+ *   its dispatch name. `reserveRoster` is durably written before any Host
+ *   activation call, and reaping a reservation ends the operational attempt.
+ * A recorded runtime agent/token, an ended operational attempt or any roster
+ * reservation makes the proof fail closed: activation may have been requested.
+ * @param {Record<string, any>} state
+ * @param {Record<string, any>} attempt
+ * @returns {{ proven: true, proof: 'no-operational-attempt' | 'operational-attempt-without-reservation' } | { proven: false, reason: string }}
+ */
+export function planAttemptNeverLaunchedEvidence(state, attempt) {
+  if (!isPlainObject(attempt)) return { proven: false, reason: 'attempt-invalid' }
+  if (attempt.state !== 'active') return { proven: false, reason: 'attempt-not-active' }
+  if (attempt.owner !== 'scheduler') return { proven: false, reason: 'attempt-not-scheduler-owned' }
+  const refs = isPlainObject(attempt.runtimeRefs) ? attempt.runtimeRefs : {}
+  if (knownRef(refs.agentId)) return { proven: false, reason: 'runtime-identity-recorded' }
+  if (isPlainObject(attempt.recovery) && attempt.recovery.outcome === 'live') return { proven: false, reason: 'observation-live' }
+  const operationalRows = (Array.isArray(state?.attempts) ? state.attempts : []).filter((row) => isPlainObject(row) && (
+    row.planAttemptId === attempt.attemptId ||
+    (nonEmpty(attempt.actionId) && row.requestId === attempt.actionId) ||
+    (knownRef(refs.operationalAttemptId) && row.attemptId === refs.operationalAttemptId)
+  ))
+  const roster = Array.isArray(state?.roster) ? state.roster : []
+  const rosterRows = roster.filter((row) => isPlainObject(row) && row.missionId === attempt.missionId && row.role === attempt.role)
+  if (operationalRows.length === 0) {
+    const identityUnknown = ['operationalAttemptId', 'rosterName', 'agentId', 'sessionId', 'turnId'].every((key) => !knownRef(refs[key]))
+    if (attempt.dispatchOutcome !== 'unknown' || !identityUnknown) return { proven: false, reason: 'runtime-binding-recorded' }
+    if (rosterRows.some((row) => row.planAttemptId === attempt.attemptId)) return { proven: false, reason: 'roster-reservation-present' }
+    return { proven: true, proof: 'no-operational-attempt' }
+  }
+  if (operationalRows.length > 1) return { proven: false, reason: 'operational-attempt-ambiguous' }
+  const operational = operationalRows[0]
+  if (operational.state !== 'started' || operational.endedAt !== undefined || nonEmpty(operational.agentId)) {
+    return { proven: false, reason: 'operational-attempt-ended-or-bound' }
+  }
+  if (operational.planAttemptId !== attempt.attemptId || refs.operationalAttemptId !== operational.attemptId) {
+    return { proven: false, reason: 'operational-attempt-unlinked' }
+  }
+  const dispatchName = knownRef(refs.rosterName) ? String(refs.rosterName) : (nonEmpty(operational.rosterName) ? String(operational.rosterName) : null)
+  if (!dispatchName) return { proven: false, reason: 'dispatch-name-missing' }
+  if (rosterRows.some((row) => row.planAttemptId === attempt.attemptId || row.name === dispatchName)) {
+    return { proven: false, reason: 'roster-reservation-present' }
+  }
+  return { proven: true, proof: 'operational-attempt-without-reservation' }
+}
+
+/**
+ * Whether one active attempt has the fully bound runtime/roster identity that
+ * `agent.interrupt` fencing and `agent.confirmStop` evidence require. Missing
+ * or mismatched identity never advertises those verbs as resolving actions.
+ * @param {Record<string, any>} state
+ * @param {Record<string, any>} attempt
+ * @returns {boolean}
+ */
+export function planAttemptHasBoundRosterIdentity(state, attempt) {
+  const refs = isPlainObject(attempt?.runtimeRefs) ? attempt.runtimeRefs : {}
+  if (!knownRef(refs.agentId)) return false
+  const rows = (Array.isArray(state?.roster) ? state.roster : []).filter((row) => isPlainObject(row) && row.missionId === attempt.missionId && row.role === attempt.role)
+  const stamped = rows.filter((row) => nonEmpty(row.planAttemptId))
+  const candidates = stamped.length > 0 ? stamped.filter((row) => row.planAttemptId === attempt.attemptId) : rows
+  return candidates.some((row) => row.agentId === refs.agentId && (!knownRef(refs.rosterName) || row.name === refs.rosterName))
+}
+
+/**
  * Whether an active scheduler attempt is a still-deferred cold-owner launch
  * whose claim was released before any Host call. The explicit pending marker
  * owns the wait; it is not an observed-gone execution or a duplicate.
@@ -288,12 +361,13 @@ export function planAttemptHasDeferredLaunch(state, attempt) {
 
 /**
  * Write the fresh observation onto active durable attempts that are not
- * deferred cold-owner launches. The overlay is updated on an outcome
- * transition only (`unknown` -> `live`, `live` -> `unknown`); repeated
- * observations with the same outcome are idempotent no-ops with no state
- * write, audit row or launch. Fenced/terminal records are never touched.
- * Returns `{ changed, activity }`; pure and wall-clock independent (the caller
- * supplies the clock instant `now`).
+ * deferred cold-owner launches. The overlay is updated only when the observed
+ * outcome, bounded reason or source changes (`unknown` -> `live`, `live` ->
+ * `unknown`, or a fresher unknown reason/source replacing a stale streak
+ * reason); repeated identical outcome/reason/source observations are
+ * idempotent no-ops with no state write, audit row or launch. Fenced/terminal
+ * records are never touched. Returns `{ changed, activity }`; pure and
+ * wall-clock independent (the caller supplies the clock instant `now`).
  * @param {Record<string, any>} state
  * @param {unknown} observation
  * @param {number} now
@@ -309,12 +383,17 @@ export function applyPlanAttemptRecoveryObservationInState(state, observation, n
     if (planAttemptHasDeferredLaunch(state, attempt)) continue
     const evaluated = evaluatePlanAttemptRecoveryObservation(attempt, observation)
     const existing = isPlainObject(attempt.recovery) ? attempt.recovery : null
-    if (existing && existing.outcome === evaluated.outcome) continue
+    const nextReason = reasonToken(evaluated.reason, evaluated.outcome === 'live' ? 'catalog-activity-running' : 'observation-unknown')
+    const nextSource = knownSource(evaluated.source) ?? PLAN_RECOVERY_SOURCE_CATALOG
+    // Idempotent on outcome+reason+source: an identical repeat writes nothing,
+    // while a fresher unknown reason inside an ongoing unknown streak replaces
+    // a stale reason instead of pinning the first observation forever.
+    if (existing && existing.outcome === evaluated.outcome && existing.reason === nextReason && existing.source === nextSource) continue
     const observedAt = evaluated.observedAt <= nowAt ? evaluated.observedAt : nowAt
     attempt.recovery = {
       outcome: evaluated.outcome,
-      reason: reasonToken(evaluated.reason, evaluated.outcome === 'live' ? 'catalog-activity-running' : 'observation-unknown'),
-      source: knownSource(evaluated.source) ?? PLAN_RECOVERY_SOURCE_CATALOG,
+      reason: nextReason,
+      source: nextSource,
       observedAt,
       recordedAt: nowAt,
     }
@@ -416,10 +495,18 @@ function ownershipChoiceOf(attempt) {
   return null
 }
 
-/** @param {Record<string, any>} attempt @param {Record<string, any>[]} pendingSpawns @returns {Record<string, any>} */
-function activeRecoveryEntry(attempt, pendingSpawns) {
-  const refs = isPlainObject(attempt.runtimeRefs) ? attempt.runtimeRefs : {}
-  const agentIdKnown = knownRef(refs.agentId)
+/** @param {Record<string, any>} attempt @returns {Record<string, any> | null} */
+function unlaunchedCancelOf(attempt) {
+  const history = Array.isArray(attempt?.ownershipHistory) ? attempt.ownershipHistory : []
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const action = history[index]
+    if (action && action.action === 'cancel-unlaunched') return action
+  }
+  return null
+}
+
+/** @param {Record<string, any>} state @param {Record<string, any>} attempt @param {Record<string, any>[]} pendingSpawns @returns {Record<string, any>} */
+function activeRecoveryEntry(state, attempt, pendingSpawns) {
   const deferred = planAttemptHasDeferredLaunch({ scheduler: { pending: pendingSpawns } }, attempt)
   const base = {
     attemptId: attempt.attemptId,
@@ -463,7 +550,21 @@ function activeRecoveryEntry(attempt, pendingSpawns) {
       label: 'owner preserved / liveness unknown',
       attention: true,
       observation,
-      nextAction: PLAN_RECOVERY_MANUAL_NEXT_ACTION,
+      nextAction: planAttemptHasBoundRosterIdentity(state, attempt) ? PLAN_RECOVERY_MANUAL_NEXT_ACTION : PLAN_RECOVERY_MANUAL_IDENTITY_LESS_NEXT_ACTION,
+    }
+  }
+  const neverLaunched = planAttemptNeverLaunchedEvidence(state, attempt)
+  if (neverLaunched.proven) {
+    return {
+      ...base,
+      status: 'blocked-attention',
+      label: 'blocked/attention',
+      blocked: true,
+      attention: true,
+      observation,
+      neverLaunchedProof: neverLaunched.proof,
+      operatorAction: { method: 'agent.cancelUnlaunchedAttempt', args: { attemptId: attempt.attemptId } },
+      nextAction: `blocked: proven never-launched scheduler claim (${neverLaunched.proof}); only an authorised operator may run agent.cancelUnlaunchedAttempt({ attemptId: "${attempt.attemptId}" }) to cancel it as terminal, after which normal scheduler policy may decide a fresh attempt; no Host launch exists and no duplicate is allowed`,
     }
   }
   return {
@@ -473,13 +574,14 @@ function activeRecoveryEntry(attempt, pendingSpawns) {
     blocked: true,
     attention: true,
     observation,
-    nextAction: PLAN_RECOVERY_SCHEDULER_NEXT_ACTION,
+    nextAction: planAttemptHasBoundRosterIdentity(state, attempt) ? PLAN_RECOVERY_SCHEDULER_NEXT_ACTION : PLAN_RECOVERY_SCHEDULER_IDENTITY_LESS_NEXT_ACTION,
   }
 }
 
 /** @param {Record<string, any>} attempt @returns {Record<string, any>} */
 function fencedRecoveryEntry(attempt) {
   const confirmed = isPlainObject(attempt.confirmedStop)
+  const choice = confirmed ? ownershipChoiceOf(attempt) : null
   const base = {
     attemptId: attempt.attemptId,
     role: attempt.role,
@@ -497,6 +599,25 @@ function fencedRecoveryEntry(attempt) {
     observation: confirmed ? { outcome: null, reason: 'confirmed-stop-evidence', observedAt: attempt.confirmedStop.observedAt } : { outcome: null, reason: 'awaiting-confirmed-stop' },
   }
   if (confirmed) {
+    if (choice) {
+      // #450 F370-2: a confirmed fenced manual attempt may carry one explicit
+      // release choice. Mirror terminalRecoveryEntry and schedulerPlanAttemptGate:
+      // return-for-retry makes only ordinary scheduler policy eligible (fresh
+      // attempt id under existing gates); release choices stay barriered.
+      const retry = choice.action === 'return-for-retry'
+      return {
+        ...base,
+        status: 'fenced-confirmed',
+        label: 'fenced/confirmed',
+        blocked: !retry,
+        attention: !retry,
+        ownershipChoice: choice.action,
+        schedulerEligible: retry,
+        nextAction: retry
+          ? 'normal scheduler policy decides a fresh attempt under existing gates; no bypass launch'
+          : 'no retry: explicit release is final for this attempt; later planning/abandon only',
+      }
+    }
     return {
       ...base,
       status: 'fenced-confirmed',
@@ -515,6 +636,7 @@ function fencedRecoveryEntry(attempt) {
 /** @param {Record<string, any>} attempt @returns {Record<string, any>} */
 function terminalRecoveryEntry(attempt) {
   const choice = ownershipChoiceOf(attempt)
+  const unlaunched = choice ? null : unlaunchedCancelOf(attempt)
   const releasedWithoutRetry = Boolean(choice && choice.action !== 'return-for-retry')
   const receiptId = isPlainObject(attempt.terminalReceipt) && nonEmpty(attempt.terminalReceipt.receiptId)
     ? attempt.terminalReceipt.receiptId
@@ -532,14 +654,17 @@ function terminalRecoveryEntry(attempt) {
     attention: releasedWithoutRetry,
     autoRetry: false,
     ...(choice ? { ownershipChoice: choice.action, schedulerEligible: choice.action === 'return-for-retry' } : {}),
-    observation: { outcome: null, reason: choice ? `ownership-choice-${choice.action}` : 'terminal-immutable' },
+    ...(unlaunched ? { resolution: 'cancel-unlaunched', schedulerEligible: true } : {}),
+    observation: { outcome: null, reason: choice ? `ownership-choice-${choice.action}` : unlaunched ? 'operator-cancel-unlaunched' : 'terminal-immutable' },
     status: 'terminal',
     label: 'terminal history',
     nextAction: choice
       ? (choice.action === 'return-for-retry'
         ? 'normal scheduler policy decides a fresh attempt under existing gates; no bypass launch'
         : 'no retry: explicit release is final for this attempt; later planning/abandon only')
-      : 'none: terminal history/receipt immutable; later liveness or duplicate reports are ignored',
+      : unlaunched
+        ? 'normal scheduler policy decides a fresh attempt under existing gates; operator-cancelled claim was proven never launched; no bypass launch'
+        : 'none: terminal history/receipt immutable; later liveness or duplicate reports are ignored',
   }
 }
 
@@ -610,7 +735,7 @@ export function derivePlanRecovery(state, options = {}) {
     }
     /** @type {Record<string, any> | null} */
     let entry = null
-    if (latest && latest.state === 'active') entry = activeRecoveryEntry(latest, pendingSpawns)
+    if (latest && latest.state === 'active') entry = activeRecoveryEntry(state, latest, pendingSpawns)
     else if (latest && latest.state === 'fenced') entry = fencedRecoveryEntry(latest)
     else if (latest && latest.state === 'terminal') entry = terminalRecoveryEntry(latest)
     else if (pendingWithoutAttempt) entry = pendingNoAttemptEntry(pendingWithoutAttempt)

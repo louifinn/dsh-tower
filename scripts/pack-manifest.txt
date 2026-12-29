@@ -79,6 +79,7 @@ app/plan-control.js
 app/plan-ownership.js
 app/plan-review.js
 app/plan-terminals.js
+app/plan-unlaunched.js
 app/plan.js
 app/provision.js
 app/read.js
@@ -305,6 +306,7 @@ domain/plan/revisions.js
 domain/plan/scheduler.js
 domain/plan/state.js
 domain/plan/terminals.js
+domain/plan/unlaunched.js
 domain/planning.js
 domain/read/doctor.js
 domain/read/enrichedMissions.js
