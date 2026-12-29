@@ -655,3 +655,192 @@ test('#448 a fenced reviewer attempt cannot bind a late verdict to review accept
     assert.doesNotThrow(() => validateState(structuredClone(state)))
   })
 })
+
+test('#448 rework F367-1 accepted survey completion carrying result retries identically in sync mode with the recorded receipt and zero writes', async () => {
+  await withHarness(CONFIG, async (harness) => {
+    harness.services.agentPresets.list = async () => ['tower-worker', 'tower-reviewer', 'tower-survey', 'tower-survey-sandbox'].map((id) => ({ id }))
+    await planMissions(harness, [{ title: 'Survey completion retry sync', kind: 'survey', tasks: ['read the sources'] }])
+    const { attempt, workerExec } = await spawnManual(harness)
+    const task = await markTaskDone(harness, workerExec)
+    assert.equal(task.ok, true, task.output)
+    const payload = { missionId: 'M1', report: 'survey done', result: { notes: 'found sources', paths: ['src/a.js'] }, checks: [], async: false }
+    const first = await callFacade(harness.tools, `tower.mission.complete(${JSON.stringify(payload)})`, workerExec)
+    assert.equal(first.ok, true, first.output)
+    let state = await harness.tower.load({ persist: false })
+    let completed = state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(state.missions[0].kind, 'survey')
+    assert.equal(state.missions[0].status, 'completed')
+    assert.deepEqual(state.missions[0].result, { notes: 'found sources', paths: ['src/a.js'] })
+    assert.equal(completed.state, 'terminal')
+    assert.equal(completed.terminalOutcome, 'completed')
+    assert.equal(completed.quarantine, undefined)
+    const afterFirst = await evidenceState(harness)
+
+    const retry = await callFacade(harness.tools, `tower.mission.complete(${JSON.stringify(payload)})`, workerExec)
+    assert.equal(retry.ok, true, retry.output)
+    assert.equal(retry.fields.duplicate, true, 'identical survey completion with result is a duplicate, not a conflict')
+    assert.deepEqual(retry.fields.planAttemptReceipt, completed.terminalReceipt, 'duplicate returns the recorded terminal receipt')
+    assert.deepEqual(retry.fields.receipt, completed.terminalReceipt)
+    assert.equal(retry.fields.commits, first.fields.commits)
+    const afterRetry = await evidenceState(harness)
+    state = afterRetry.state
+    completed = state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(afterRetry.revision, afterFirst.revision, 'duplicate survey completion writes no state/revision')
+    assert.equal(afterRetry.activityRows, afterFirst.activityRows, 'duplicate creates no second activity/audit row')
+    assert.equal(afterRetry.evidenceLog, afterFirst.evidenceLog, 'duplicate adds no evidence')
+    assert.equal(afterRetry.reports, afterFirst.reports)
+    assert.equal(state.plan.attemptLog.length, 1, 'duplicate creates no second attempt')
+    assert.equal(completed.quarantine, undefined, 'identical survey retry appends no conflicting-terminal quarantine')
+    assert.deepEqual(state.missions[0].result, { notes: 'found sources', paths: ['src/a.js'] }, 'accepted survey result is unchanged')
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+  })
+})
+
+test('#448 rework F367-1 accepted survey completion carrying result retries identically in async mode with the recorded receipt and no job, quarantine, evidence or revision change', async () => {
+  await withHarness(CONFIG, async (harness) => {
+    harness.services.agentPresets.list = async () => ['tower-worker', 'tower-reviewer', 'tower-survey', 'tower-survey-sandbox'].map((id) => ({ id }))
+    await planMissions(harness, [{ title: 'Survey completion retry async', kind: 'survey', tasks: ['read the sources'] }])
+    const { attempt, workerExec } = await spawnManual(harness)
+    const task = await markTaskDone(harness, workerExec)
+    assert.equal(task.ok, true, task.output)
+    const payload = { missionId: 'M1', report: 'survey done', result: { notes: 'found sources', paths: ['src/a.js'] }, checks: [], async: true }
+    const accepted = await callFacade(harness.tools, `tower.mission.complete(${JSON.stringify(payload)})`, workerExec)
+    assert.equal(accepted.ok, true, accepted.output)
+    const settled = await waitFor(async () => {
+      const state = await harness.tower.load({ persist: false })
+      const job = (state.jobs ?? []).find((entry) => entry && entry.kind === 'complete' && entry.missionId === 'M1')
+      return job && ['completed', 'failed', 'cancelled'].includes(job.status) ? { state, job } : null
+    }, { label: 'async survey completion job settles' })
+    assert.equal(settled.job.status, 'completed', JSON.stringify(settled.job))
+    let state = settled.state
+    let completed = state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(state.missions[0].kind, 'survey')
+    assert.equal(state.missions[0].status, 'completed')
+    assert.deepEqual(state.missions[0].result, { notes: 'found sources', paths: ['src/a.js'] })
+    assert.equal(completed.state, 'terminal')
+    assert.equal(completed.terminalOutcome, 'completed')
+    assert.equal(completed.quarantine, undefined)
+    const afterFirst = await evidenceState(harness)
+    const jobsAfterFirst = afterFirst.state.jobs.length
+
+    const retry = await callFacade(harness.tools, `tower.mission.complete(${JSON.stringify(payload)})`, workerExec)
+    assert.equal(retry.ok, true, retry.output)
+    assert.equal(retry.fields.duplicate, true, 'identical async survey admission returns the duplicate receipt')
+    assert.deepEqual(retry.fields.planAttemptReceipt, completed.terminalReceipt, 'duplicate returns the recorded terminal receipt')
+    assert.deepEqual(retry.fields.receipt, completed.terminalReceipt)
+    const afterRetry = await evidenceState(harness)
+    state = afterRetry.state
+    completed = state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(afterRetry.revision, afterFirst.revision, 'duplicate async survey completion writes no state/revision')
+    assert.equal(afterRetry.activityRows, afterFirst.activityRows, 'duplicate creates no second activity/audit row')
+    assert.equal(afterRetry.evidenceLog, afterFirst.evidenceLog, 'duplicate adds no evidence')
+    assert.equal(afterRetry.reports, afterFirst.reports)
+    assert.equal(state.jobs.length, jobsAfterFirst, 'duplicate async admission creates no second job row')
+    assert.equal(state.plan.attemptLog.length, 1)
+    assert.equal(completed.quarantine, undefined, 'identical async survey retry appends no conflicting-terminal quarantine')
+    assert.deepEqual(state.missions[0].result, { notes: 'found sources', paths: ['src/a.js'] })
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+  })
+})
+
+test('#448 rework F367-2 a non-clean reviewer verdict with a new finding retries identically raw and with the assigned id: same receipt/review and zero writes; different or bogus submissions still refuse', async () => {
+  await withHarness(GATED_CONFIG, async (harness) => {
+    await planMissions(harness, [{ title: 'Reviewer non-clean terminal retry', scope: ['src/a.js'], tasks: ['a'] }])
+    const { workerExec } = await spawnManual(harness)
+    const task = await markTaskDone(harness, workerExec)
+    assert.equal(task.ok, true, task.output)
+    await commitWork(harness)
+    const completed = await completeAs(harness, workerExec, 'manual completion for non-clean reviewer retry')
+    assert.equal(completed.ok, true, completed.output)
+    const tick = await harness.tick({ now: 7200 })
+    assert.deepEqual(tick.actions.map((entry) => `${entry.missionId}:${entry.kind}`), ['M1:spawn-reviewer'])
+    let state = await harness.tower.load({ persist: false })
+    const reviewerAttempt = state.plan.attemptLog.find((entry) => entry.role === 'reviewer')
+    const reviewerRow = state.roster.find((entry) => entry.agentId === reviewerAttempt.runtimeRefs.agentId)
+    const reviewerExec = execForAgent(harness, reviewerRow.agentId)
+    const verdict = {
+      missionId: 'M1',
+      status: 'p1-1items',
+      merge: 'hold',
+      findings: [{ severity: 'p1', file: 'src/a.js', line: 1, requirement: 'must be fixed', status: 'open' }],
+      checks: [],
+      decision: 'found one issue',
+    }
+    const first = await callFacade(harness.tools, `tower.review.submit(${JSON.stringify(verdict)})`, reviewerExec)
+    assert.equal(first.ok, true, first.output)
+    state = await harness.tower.load({ persist: false })
+    const reviewed = state.plan.attemptLog.find((entry) => entry.attemptId === reviewerAttempt.attemptId)
+    assert.equal(reviewed.state, 'terminal')
+    assert.equal(reviewed.terminalOutcome, 'completed')
+    assert.equal(state.reviews.length, 1)
+    const review = state.reviews[0]
+    assert.equal(review.status, 'p1-1items')
+    assert.equal(review.findings.length, 1)
+    assert.equal(review.findings[0].id, 'F1-1', 'Tower assigned the finding id on acceptance')
+    assert.equal(state.missions[0].status, 'active', 'a non-clean verdict returned the mission to active')
+    assert.equal(first.fields.planAttemptReceipt.receiptId, reviewed.terminalReceipt.receiptId)
+    const afterFirst = await evidenceState(harness)
+    const quarantineAfterFirst = JSON.stringify(reviewed.quarantine ?? null)
+
+    const rawRetry = await callFacade(harness.tools, `tower.review.submit(${JSON.stringify(verdict)})`, reviewerExec)
+    assert.equal(rawRetry.ok, true, rawRetry.output)
+    assert.equal(rawRetry.fields.duplicate, true, 'raw identical retry without the assigned id is a duplicate')
+    assert.deepEqual(rawRetry.fields.planAttemptReceipt, reviewed.terminalReceipt, 'duplicate returns the recorded reviewer receipt')
+    assert.deepEqual(rawRetry.fields.receipt, reviewed.terminalReceipt)
+    assert.deepEqual(rawRetry.fields.review, review, 'duplicate returns the recorded review row')
+    assert.equal(rawRetry.fields.appended, false)
+    const afterRaw = await evidenceState(harness)
+    assert.equal(afterRaw.revision, afterFirst.revision, 'raw duplicate verdict writes no state/revision')
+    assert.equal(afterRaw.activityRows, afterFirst.activityRows, 'raw duplicate emits no second audit/activity row')
+    assert.equal(afterRaw.evidenceLog, afterFirst.evidenceLog, 'raw duplicate adds no evidence/verdict record')
+    assert.equal(afterRaw.evidenceSeq, afterFirst.evidenceSeq)
+    assert.equal(afterRaw.reviews, afterFirst.reviews, 'raw duplicate appends no second review row')
+    assert.equal(afterRaw.state.plan.attemptLog.length, 2)
+    assert.equal(JSON.stringify(afterRaw.state.plan.attemptLog.find((entry) => entry.attemptId === reviewerAttempt.attemptId).quarantine ?? null), quarantineAfterFirst, 'raw duplicate adds no quarantine')
+
+    const echoed = { ...verdict, findings: [{ ...review.findings[0] }] }
+    assert.equal(echoed.findings[0].id, 'F1-1')
+    const echoRetry = await callFacade(harness.tools, `tower.review.submit(${JSON.stringify(echoed)})`, reviewerExec)
+    assert.equal(echoRetry.ok, true, echoRetry.output)
+    assert.equal(echoRetry.fields.duplicate, true, 'retry echoing the assigned finding id is a duplicate')
+    assert.deepEqual(echoRetry.fields.planAttemptReceipt, reviewed.terminalReceipt)
+    assert.deepEqual(echoRetry.fields.receipt, reviewed.terminalReceipt)
+    assert.deepEqual(echoRetry.fields.review, review)
+    const afterEcho = await evidenceState(harness)
+    assert.equal(afterEcho.revision, afterFirst.revision, 'echoed-id duplicate writes no state/revision')
+    assert.equal(afterEcho.activityRows, afterFirst.activityRows)
+    assert.equal(afterEcho.evidenceLog, afterFirst.evidenceLog)
+    assert.equal(afterEcho.reviews, afterFirst.reviews)
+    assert.equal(JSON.stringify(afterEcho.state.plan.attemptLog.find((entry) => entry.attemptId === reviewerAttempt.attemptId).quarantine ?? null), quarantineAfterFirst)
+
+    // Validation is not bypassed for genuinely different submissions: an id
+    // that was never assigned is still refused, and a conflicting verdict on
+    // the terminal reviewer attempt is still refused and quarantined only.
+    const bogus = { ...verdict, findings: [{ ...review.findings[0], id: 'F1-99' }] }
+    const bogusRetry = await callFacade(harness.tools, `tower.review.submit(${JSON.stringify(bogus)})`, reviewerExec)
+    assert.equal(bogusRetry.ok, false, bogusRetry.output)
+    assert.equal(bogusRetry.fields.code, 'invalid-argument')
+    assert.match(String(bogusRetry.output), /never assigned/)
+    const afterBogus = await evidenceState(harness)
+    assert.equal(afterBogus.revision, afterFirst.revision, 'refused bogus id writes nothing')
+    assert.equal(afterBogus.reviews, afterFirst.reviews)
+    assert.equal(afterBogus.evidenceLog, afterFirst.evidenceLog)
+
+    const conflicting = { ...verdict, findings: [{ ...review.findings[0] }], decision: 'a genuinely different second verdict' }
+    const conflict = await callFacade(harness.tools, `tower.review.submit(${JSON.stringify(conflicting)})`, reviewerExec)
+    assert.equal(conflict.ok, false, conflict.output)
+    assert.equal(conflict.fields.code, 'invalid-transition')
+    assert.equal(conflict.fields.details.reason, 'plan-attempt-terminal')
+    assert.equal(conflict.fields.details.quarantined, true)
+    state = await harness.tower.load({ persist: false })
+    const afterConflict = state.plan.attemptLog.find((entry) => entry.attemptId === reviewerAttempt.attemptId)
+    assert.equal(state.revision, afterFirst.revision + 1, 'conflict wrote immutable quarantine history only')
+    assert.equal(afterConflict.terminalOutcome, 'completed')
+    assert.deepEqual(afterConflict.terminalReceipt, reviewed.terminalReceipt)
+    assert.equal(afterConflict.quarantine.length, 1)
+    assert.equal(afterConflict.quarantine[0].kind, 'conflicting-terminal')
+    assert.equal(JSON.stringify(state.reviews), afterFirst.reviews)
+    assert.equal(JSON.stringify(state.plan.evidenceLog ?? []), afterFirst.evidenceLog)
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+  })
+})
