@@ -635,6 +635,18 @@ in lowercase hex, independent of key insertion order, timestamp, actor or
 revision number. The existing 16-hex `plan.digest` FNV fingerprint is unchanged
 and is not this digest.
 
+Snapshot validation enforces only the structural types that canonicalization
+and the existing state/plan-input contract guarantee; it adds no hidden length
+caps on plan content (`id`, `context`, `reviewExemptionReason`, `title`, task
+text or similar fields). Every accepted edit re-snapshots all missions,
+including untouched legacy records, so a tighter snapshot-only cap would make
+already-valid state fail closed as `state-corrupt`. Content bounds that the
+real contract enforces (for example `context` truncation in plan/retask input
+normalization, the shape/review-policy/task-status enums, `priority` 0–9 and
+the plan node/edge limits) stay where they are. Bounds on revision metadata
+(`actor`, `role`, `reason`) and annotation notes apply when the record is
+appended and are mirrored by the record validator.
+
 ### Calls and responses
 
 The authorized surface is the existing `mission.planDag` read; no new method,

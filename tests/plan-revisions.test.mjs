@@ -125,6 +125,18 @@ async function mutateState(repo, mutate) {
   return tower
 }
 
+// Rework F363-1: test-side persistence mutation for the in-memory harness.
+async function mutatePlanState(tower, mutate) {
+  await tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    mutate(state)
+    state.revision = (Number.isInteger(state.revision) ? state.revision : 0) + 1
+    state.updatedAt = Date.now()
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+  })
+}
+
 const EXPECTED_NODE_KEYS_BUILD = ['context', 'deferred', 'deps', 'id', 'kind', 'landing', 'priority', 'references', 'reviewExemptionReason', 'reviewPolicy', 'scope', 'tasks', 'title']
 const EXPECTED_NODE_KEYS_ARTIFACT = ['artifacts', 'context', 'deferred', 'deps', 'id', 'kind', 'priority', 'references', 'reviewExemptionReason', 'reviewPolicy', 'scope', 'tasks', 'title']
 const EXPECTED_NODE_KEYS_SURVEY = ['context', 'deferred', 'deps', 'id', 'kind', 'priority', 'readCommit', 'readDirty', 'references', 'reviewExemptionReason', 'reviewPolicy', 'scope', 'tasks', 'title']
@@ -734,6 +746,122 @@ test('execution attempts, roster rows and runtime observations never append revi
   const view = await readPlanDag(tower, { includeGraph: false })
   assert.equal(view.planRevisions.total, 1)
   assert.deepEqual(view.planRevisions.entries.map((entry) => entry.revision), [1])
+})
+
+// Rework F363-1: plan input accepts and trims any-length reviewExemptionReason
+// (contracts/tool-inputs/missions.js is unbounded Type.String; domain/missions/plan.js
+// only trims+checks non-empty; state schema/semantics do not cap it). The snapshot
+// validator must not impose a tighter hidden bound than the real plan contract.
+const LONG_REVIEW_REASON = `operator-approved exemption — ${'verified justification; '.repeat(60)}`.trim()
+const LONG_LEGACY_CONTEXT = `legacy context line\n${'preserved detail; '.repeat(320)}`.trim()
+
+test('regression F363-1: plan creation with reviewPolicy none and a >1000-char reviewExemptionReason commits, validates and replays its canonical snapshot', async () => {
+  assert.equal(LONG_REVIEW_REASON.length > 1000, true, 'fixture exceeds the former hidden 1000-character snapshot bound')
+  const { tower } = await createPlanTower({ gates: { allowReviewExemption: true } })
+  await tower.plan({
+    missions: [
+      { title: 'Long exemption', scope: ['src/a.js'], tasks: ['a'], reviewPolicy: 'none', reviewExemptionReason: LONG_REVIEW_REASON },
+    ],
+  })
+  const state = await tower.load({ persist: false })
+  assert.equal(state.plan.revision, 1)
+  assert.equal(state.plan.revisionLog.length, 1)
+  assert.equal(state.missions.find((mission) => mission.id === 'M1').reviewExemptionReason, LONG_REVIEW_REASON, 'the accepted plan content is preserved verbatim, not truncated')
+  assert.doesNotThrow(() => validateState(structuredClone(state)), 'the committed state with its appended revision snapshot validates')
+  const record = state.plan.revisionLog[0]
+  assert.equal(record.revision, 1)
+  assert.equal(record.previousRevision, 0)
+  assert.equal(record.digest, digestOf(record.snapshot), 'digest is SHA-256 over canonical JSON including the full exemption reason')
+  assert.equal(record.snapshot.nodes.find((node) => node.id === 'M1').reviewExemptionReason, LONG_REVIEW_REASON)
+  assert.equal(record.operations[0].missions[0].reviewExemptionReason, LONG_REVIEW_REASON)
+  const replay = await readPlanDag(tower, { revision: 1, includeGraph: false })
+  assert.equal(replay.planReplay.available, true)
+  assert.equal(replay.planReplay.digest, record.digest)
+  assert.deepEqual(replay.planReplay.snapshot, record.snapshot)
+  assert.equal(replay.planReplay.snapshot.nodes.find((node) => node.id === 'M1').reviewExemptionReason, LONG_REVIEW_REASON)
+})
+
+test('regression F363-1: a legacy schema-v5 plan with a >1000-char reviewExemptionReason stays readable and its next accepted hot edit appends a valid snapshot', async () => {
+  assert.equal(LONG_REVIEW_REASON.length > 1000, true, 'fixture exceeds the former hidden 1000-character snapshot bound')
+  const { tower } = await createPlanTower({ gates: { allowReviewExemption: true } })
+  await tower.plan({
+    missions: [
+      { title: 'Legacy exemption', scope: ['src/a.js'], tasks: ['a'], reviewPolicy: 'none', reviewExemptionReason: 'legacy short reason' },
+    ],
+  })
+  // Rewrite into the rc.5 pre-ledger shape: no revisionLog, revision already advanced,
+  // plus the long exemption reason the existing plan input/state contract accepted.
+  await mutatePlanState(tower, (draft) => {
+    delete draft.plan.revisionLog
+    draft.plan.revision = 3
+    draft.plan.editSeq = 3
+    const mission = draft.missions.find((entry) => entry.id === 'M1')
+    mission.notes = ['legacy note kept']
+    mission.reviewExemptionReason = LONG_REVIEW_REASON
+  })
+  const legacy = await tower.load({ persist: false })
+  assert.equal(Object.hasOwn(legacy.plan, 'revisionLog'), false)
+  assert.equal(legacy.missions.find((mission) => mission.id === 'M1').reviewExemptionReason, LONG_REVIEW_REASON)
+  assert.doesNotThrow(() => validateState(structuredClone(legacy)), 'the pre-ledger schema-v5 state remains valid and readable')
+  const before = await readPlanDag(tower, { includeGraph: false, revisionLimit: 10 })
+  assert.equal(before.plan.revision, 3)
+  assert.equal(before.planRevisions.total, 0)
+  assert.deepEqual(before.planRevisions.entries, [])
+  const missing = await readPlanDag(tower, { revision: 3, includeGraph: false })
+  assert.equal(missing.planReplay.available, false)
+  assert.equal(missing.planReplay.reason, 'not-retained')
+
+  const edited = await hotEditPlan(tower, { expectedRevision: 3, operations: [{ op: 'retitle', missionId: 'M1', title: 'Legacy exemption revised' }], note: 'after legacy' })
+  assert.equal(edited.planRevision, 4)
+  const after = await tower.load({ persist: false })
+  assert.equal(after.plan.revision, 4)
+  assert.equal(after.plan.revisionLog.length, 1)
+  assert.doesNotThrow(() => validateState(structuredClone(after)), 'the accepted hot edit + new snapshot is valid state, never state-corrupt')
+  assert.equal(after.missions.find((mission) => mission.id === 'M1').notes.includes('legacy note kept'), true, 'unrelated legacy mission content stays untouched')
+  const record = after.plan.revisionLog[0]
+  assert.equal(record.revision, 4)
+  assert.equal(record.previousRevision, 3)
+  assert.equal(record.reason, 'after legacy')
+  assert.equal(record.digest, digestOf(record.snapshot))
+  const node = record.snapshot.nodes.find((entry) => entry.id === 'M1')
+  assert.equal(node.title, 'Legacy exemption revised')
+  assert.equal(node.reviewExemptionReason, LONG_REVIEW_REASON, 'the untouched legacy exemption reason is snapshotted in full')
+  const replay = await readPlanDag(tower, { revision: 4, includeGraph: false })
+  assert.equal(replay.planReplay.available, true)
+  assert.equal(replay.planReplay.digest, record.digest)
+  assert.deepEqual(replay.planReplay.snapshot, record.snapshot)
+})
+
+test('audit F363-1: legacy state content beyond hidden string caps (mission id and context) remains editable and snapshots without state-corrupt', async () => {
+  // State schema/semantics type mission.id as an uncapped string and do not cap
+  // mission.context; fresh plan/retask inputs truncate context to 4096, but an
+  // accepted legacy state may carry longer content that the next edit snapshots.
+  const legacyId = `M-legacy-${'x'.repeat(160)}`
+  assert.equal(legacyId.length > 128, true, 'fixture exceeds the former hidden id bound')
+  assert.equal(LONG_LEGACY_CONTEXT.length > 4096, true, 'fixture exceeds the retask/plan normalization length')
+  const { tower } = await createPlanTower()
+  await tower.plan({ missions: [{ title: 'Legacy long content', scope: ['src/a.js'], tasks: ['a'] }] })
+  await mutatePlanState(tower, (draft) => {
+    delete draft.plan.revisionLog
+    draft.plan.revision = 2
+    draft.plan.editSeq = 2
+    const mission = draft.missions.find((entry) => entry.id === 'M1')
+    mission.id = legacyId
+    mission.context = LONG_LEGACY_CONTEXT
+  })
+  const legacy = await tower.load({ persist: false })
+  assert.doesNotThrow(() => validateState(structuredClone(legacy)), 'the legacy shape is valid schema-v5 state before the edit')
+  const edited = await hotEditPlan(tower, { expectedRevision: 2, operations: [{ op: 'retitle', missionId: legacyId, title: 'Legacy long content revised' }] })
+  assert.equal(edited.planRevision, 3)
+  const after = await tower.load({ persist: false })
+  assert.doesNotThrow(() => validateState(structuredClone(after)))
+  const record = after.plan.revisionLog[0]
+  assert.equal(record.revision, 3)
+  assert.equal(record.previousRevision, 2)
+  assert.equal(record.digest, digestOf(record.snapshot))
+  const node = record.snapshot.nodes.find((entry) => entry.id === legacyId)
+  assert.ok(node, 'the legacy mission id is snapshotted, not rejected or dropped')
+  assert.equal(node.context, LONG_LEGACY_CONTEXT, 'the complete legacy context is preserved in the replayable snapshot')
 })
 
 // hotEditPlan is imported for the atomic persistence test above.

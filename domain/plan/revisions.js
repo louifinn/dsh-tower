@@ -414,7 +414,10 @@ function tasksError(tasks, label) {
     const extra = unexpectedKey(task, TASK_KEYS)
     if (extra !== null) return `${where} has unexpected field ${extra}`
     if (typeof task.text !== 'string' || task.text.length === 0) return `${where}.text is not a non-empty string`
-    if (typeof task.status !== 'string' || task.status.length === 0 || task.status.length > 40) return `${where}.status is invalid`
+    // The state contract restricts task status to TASK_STATUSES; canonicalPlanNode
+    // only uses status strings, so the snapshot validator checks that shape and
+    // never adds its own numeric cap that could reject accepted legacy content.
+    if (typeof task.status !== 'string' || task.status.length === 0) return `${where}.status is invalid`
   }
   return null
 }
@@ -428,19 +431,32 @@ function stringArrayError(list, label) {
   return null
 }
 
-/** @param {unknown} node @param {string} label @returns {string | null} */
+/**
+ * Validate one canonical snapshot node. Every accepted edit re-snapshots ALL
+ * missions, including untouched legacy records, so this validator mirrors the
+ * actual state/plan-input contract and never adds a hidden tighter length cap:
+ * - id is any non-empty mission id string (state schema types it as String; the
+ *   plan assigns M<n>, but legacy state accepts longer ids);
+ * - kind/reviewPolicy are non-empty strings (state semantics restricts them to
+ *   known shapes / required-clean|none, so valid states are already bounded);
+ * - context, title and reviewExemptionReason are strings (plan input truncates
+ *   fresh context at 4096 and trims its exemption reason but does not cap it;
+ *   legacy state can carry longer accepted content, which must be snapshotted);
+ * - task status is a non-empty string (state semantics restricts it to the task
+ *   status enum); task text is a non-empty string as state semantics requires.
+ * Numeric bounds below (priority 0..9, snapshot node/edge limits) are enforced
+ * by canonicalPlanNode clamping or by the existing plan graph limits.
+ * @param {unknown} node @param {string} label @returns {string | null}
+ */
 function snapshotNodeError(node, label) {
   if (!isPlainObject(node)) return `${label} is not an object`
   const extra = unexpectedKey(node, NODE_KEYS)
   if (extra !== null) return `${label} has unexpected field ${extra}`
-  if (typeof node.id !== 'string' || node.id.length === 0 || node.id.length > 128) return `${label}.id is invalid`
+  if (typeof node.id !== 'string' || node.id.length === 0) return `${label}.id is invalid`
   if (typeof node.title !== 'string') return `${label}.title is not a string`
-  if (typeof node.kind !== 'string' || node.kind.length === 0 || node.kind.length > 40) return `${label}.kind is invalid`
-  /** @type {Array<[string, number]>} */
-  const boundedNodeFields = [['context', 4096], ['reviewPolicy', 80], ['reviewExemptionReason', 1000]]
-  for (const [key, max] of boundedNodeFields) {
-    const problem = boundedStringError(node[key], `${label}.${key}`, max)
-    if (problem) return problem
+  if (typeof node.kind !== 'string' || node.kind.length === 0) return `${label}.kind is invalid`
+  for (const key of ['context', 'reviewPolicy', 'reviewExemptionReason']) {
+    if (typeof node[key] !== 'string') return `${label}.${key} is not a string`
   }
   if (node.reviewPolicy.length === 0) return `${label}.reviewPolicy is empty`
   for (const key of ['scope', 'references', 'deps']) {
