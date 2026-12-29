@@ -15,7 +15,7 @@ import { runVmProgram } from '../adapters/ptc-vm.js'
 
 test('ACL metadata: every ADR method exists once with closed access/roles/ownership and every declared input is validated', () => {
   assert.deepEqual(Object.keys(FACADE_ACL), FACADE_METHOD_NAMES)
-  assert.equal(new Set(FACADE_METHOD_NAMES).size, 65)
+  assert.equal(new Set(FACADE_METHOD_NAMES).size, 66)
   assert.deepEqual(FACADE_ACCESS_CLASSES, ['read', 'write', 'action', 'admin'])
   const namespaceSet = new Set(FACADE_NAMESPACES)
   for (const method of FACADE_METHOD_NAMES) {
@@ -51,7 +51,7 @@ test('ACL metadata: every ADR method exists once with closed access/roles/owners
 
 test('ACL enforcement: role visibility, component gating and stable pre-handler errors', () => {
   const allOn = () => true
-  assert.equal(methodsForRole('tower', allOn).length, 65)
+  assert.equal(methodsForRole('tower', allOn).length, 66)
   assert.equal(methodsForRole('unknown', allOn).length, 0)
   assert.equal(methodsForRole(null, allOn).length, 0)
   assert.deepEqual(methodsForRole('survey', allOn), methodsForRole('survey-sandbox', allOn))
@@ -91,7 +91,12 @@ test('ACL enforcement: role visibility, component gating and stable pre-handler 
   const noTests = (id) => id !== 'tower-tests'
   assert.equal(methodsForRole('tower', noTests).includes('test.run'), false)
   assert.equal(methodsForRole('worker', noTests).includes('test.run'), false)
-  assert.equal(methodsForRole('tower', noTests).length, 64)
+  assert.equal(methodsForRole('tower', noTests).length, 65)
+  // #449: confirmed stop is a tower-only operator action on the existing agent.* namespace.
+  assert.equal(checkFacadeAccess('agent.confirmStop', 'tower').ok, true)
+  for (const role of ['worker', 'reviewer', 'survey', 'survey-sandbox']) {
+    assert.equal(checkFacadeAccess('agent.confirmStop', role).code, 'not-authorized')
+  }
   // #406: repo.cleanup is a pure read for every role through the single ACL matrix.
   const cleanupRow = FACADE_ACL['repo.cleanup']
   assert.equal(cleanupRow.access, 'read')
