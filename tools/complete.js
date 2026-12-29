@@ -112,7 +112,14 @@ export function registerCompleteTool(ctx, deps) {
       // A synchronous call colliding with an active repository-code job for
       // this mission is refused job-active, never queued. With no active job
       // the exact existing synchronous pipeline below runs.
-      await prepareCompletion(tower, args, agentId)
+      const preparedOptions = await prepareCompletion(tower, args, agentId)
+      // #448/F367-1: an identical repeat of an accepted completion returns the
+      // recorded receipt here too, before any discovery or repository work;
+      // admission hashes the same payload (including survey `result`) as commit.
+      if (preparedOptions?.planCompletionDuplicate) {
+        const duplicate = preparedOptions.planCompletionDuplicate
+        return duplicateCompletionResult(duplicate.state, duplicate.mission, duplicate.receipt, duplicate.worker)
+      }
       if (jobs && typeof jobs.assertSyncAllowed === 'function') {
         await jobs.assertSyncAllowed(tower, 'complete', { missionId, tool: 'tower_complete' })
       }

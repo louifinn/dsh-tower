@@ -69,6 +69,30 @@ export function reviewRequestDigest(input) {
 }
 
 /**
+ * F367-2: tip-free digest of the raw, stable reviewer submission fields. A new
+ * finding has no Tower-assigned id in the raw request, so the normalized
+ * request digest only exists after state-dependent finding-id assignment and
+ * closure validation have succeeded. This raw key is recorded on the terminal
+ * reviewer receipt so a byte-identical repeat (even from a non-clean verdict
+ * whose new finding now carries an id, or after the branch tip moved) can be
+ * recognized as the same accepted submission before normalization. It is an
+ * idempotency key only: the raw payload is never persisted.
+ * @param {Record<string, any>} input
+ */
+export function reviewRawRequestDigest(input) {
+  return planRequestDigest({
+    missionId: input?.missionId ?? null,
+    status: input?.status ?? null,
+    merge: input?.merge ?? null,
+    findings: Array.isArray(input?.findings) ? input.findings : null,
+    checks: Array.isArray(input?.checks) ? input.checks : null,
+    decision: input?.decision ?? null,
+    notes: Array.isArray(input?.notes) ? input.notes : null,
+    request: input?.request ?? null,
+  })
+}
+
+/**
  * Resolve the durable worker attempt explicitly bound to the reporting worker
  * row. Stamped rows are authoritative even when their attempt is stale; an
  * unstamped row binds only by exact runtime agent/roster identity.
@@ -289,6 +313,40 @@ export async function recordPlanAttemptCancellationOutcome(tower, input) {
 }
 
 /**
+ * F367-2: early raw-request idempotency guard for a reviewer verdict. Called
+ * before state-dependent normalization (finding-id assignment, closure
+ * validation), widen-request validation, round cap, checkout checks and
+ * admission. Only an exact match of the raw-request digest recorded on the
+ * current reviewer attempt's accepted terminal receipt returns `duplicate`;
+ * every other submission (including a semantically conflicting or malformed
+ * one) proceeds into the normal validation and normalized arbitration.
+ * @param {Record<string, any>} state
+ * @param {Record<string, any>} mission
+ * @param {Record<string, any> | undefined} caller roster row
+ * @param {string} rawRequestDigest digest from reviewRawRequestDigest(raw input)
+ * @returns {{ action: 'proceed' } | { action: 'duplicate', receipt: Record<string, any>, review: Record<string, any> | null }}
+ */
+export function evaluateReviewRawRetryInState(state, mission, caller, rawRequestDigest) {
+  if (!objectOrNull(caller) || !isReviewerRole(caller?.role)) return { action: 'proceed' }
+  if (typeof rawRequestDigest !== 'string' || rawRequestDigest.length === 0) return { action: 'proceed' }
+  const plan = state?.plan
+  const attempts = planAttemptLog(plan).filter((entry) => entry && entry.missionId === mission.id)
+  if (attempts.length === 0) return { action: 'proceed' }
+  const reviewerAttempt = findPlanAttemptForActor(plan, mission.id, caller, { role: 'reviewer' })
+  if (!reviewerAttempt || reviewerAttempt.state !== 'terminal') return { action: 'proceed' }
+  if (hasNewerSameRolePlanAttempt(plan, reviewerAttempt) || reviewerAttempt.terminalOutcome !== 'completed') return { action: 'proceed' }
+  const latestWorker = latestWorkerPlanAttempt(plan, mission.id)
+  const subject = reviewerAttempt.inputSnapshot?.review?.subject
+  // Stale-subject errors keep their established refusal; only a current
+  // subject can be an accepted verdict of this reviewer attempt.
+  if (!latestWorker || !subject || subject.attemptId !== latestWorker.attemptId) return { action: 'proceed' }
+  const receipt = planAttemptTerminalReceipt(reviewerAttempt)
+  if (typeof receipt?.rawRequestDigest !== 'string' || receipt.rawRequestDigest !== rawRequestDigest) return { action: 'proceed' }
+  const review = (Array.isArray(state.reviews) ? state.reviews : []).find((row) => row && row.reviewerAttemptId === reviewerAttempt.attemptId) ?? null
+  return { action: 'duplicate', receipt, review }
+}
+
+/**
  * Pure guard for one reviewer verdict submission (tower_review). Returns
  * `duplicate` only for an identical repeat of the already-recorded verdict of
  * the same current reviewer attempt; conflicting second verdicts and late
@@ -296,7 +354,7 @@ export async function recordPlanAttemptCancellationOutcome(tower, input) {
  * @param {Record<string, any>} state
  * @param {Record<string, any>} mission
  * @param {Record<string, any> | undefined} caller roster row
- * @param {Record<string, any>} submission normalized verdict/digest fields
+ * @param {Record<string, any>} submission normalized verdict/digest fields, optionally `rawRequestDigest`
  * @returns {{ action: 'proceed' } | { action: 'duplicate', receipt: Record<string, any>, review: Record<string, any> | null } | { action: 'reject', error: TowerToolError, quarantine?: { attemptId: string, input: Record<string, any> } }}
  */
 export function evaluateReviewSubmissionInState(state, mission, caller, submission) {
@@ -325,7 +383,12 @@ export function evaluateReviewSubmissionInState(state, mission, caller, submissi
     // only a current subject enters duplicate/conflict arbitration.
     if (!latestWorker || !subject || subject.attemptId !== latestWorker.attemptId) return { action: 'proceed' }
     const receipt = planAttemptTerminalReceipt(reviewerAttempt)
-    if (!hasNewerSameRolePlanAttempt(plan, reviewerAttempt) && reviewerAttempt.terminalOutcome === 'completed' && receipt?.requestDigest === digest) {
+    // F367-2: the normalized digest matches a semantically identical retry
+    // (for example one echoing the assigned finding id); the raw digest matches
+    // the exact accepted raw request, including before normalization could run.
+    const rawDigest = typeof submission?.rawRequestDigest === 'string' ? submission.rawRequestDigest : null
+    const digestMatches = receipt?.requestDigest === digest || (rawDigest !== null && receipt?.rawRequestDigest === rawDigest)
+    if (!hasNewerSameRolePlanAttempt(plan, reviewerAttempt) && reviewerAttempt.terminalOutcome === 'completed' && digestMatches) {
       const review = (Array.isArray(state.reviews) ? state.reviews : []).find((row) => row && row.reviewerAttemptId === reviewerAttempt.attemptId) ?? null
       return { action: 'duplicate', receipt, review }
     }

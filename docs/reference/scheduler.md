@@ -1228,14 +1228,24 @@ No new tool, facade method, config key or persisted schema version is added.
     `terminalDetail`/`terminalCode`;
   - `terminalReceipt`: `{ receiptId: "plan-terminal-<seq>", attemptId,
     missionId, outcome, at, actor, role, planRevision, inputDigest,
-    ownerAtTerminal, evidenceRefs?: string[], requestDigest? }`.
+    ownerAtTerminal, evidenceRefs?: string[], requestDigest?,
+    rawRequestDigest? }`.
     `actor`/`role` name the worker/reviewer/system identity that reported (or
     `scheduler` for system settlement); `evidenceRefs` are bounded metadata
     references such as `completion:<missionId>`, `commits:<n>`, `tip:<sha>`,
     `review:<reviewId>` or `operational:<attemptId>`; `requestDigest` is a
-    SHA-256 idempotency-conflict key over the bounded substantive input, never
-    raw content. The existing mission completion report/review rows remain the
-    payload carriers, bound to the same attempt/revision/digest.
+    SHA-256 idempotency-conflict key over the normalized bounded substantive
+    input, never raw content. Reviewer verdict receipts also record
+    `rawRequestDigest`, the SHA-256 key of the raw stable verdict submission
+    (mission, status, merge, raw findings/checks/notes, decision, optional
+    widen request; tip-free and without Tower-assigned finding ids). It lets an
+    identical raw repeat of an accepted non-clean verdict return the recorded
+    receipt/review before state-dependent finding-id assignment, closure
+    validation or the round cap, and a repeat echoing the assigned finding id
+    still matches through the normalized digest. A genuinely different
+    submission, unknown/unassigned id or conflicting verdict is never treated
+    as a duplicate. The existing mission completion report/review rows remain
+    the payload carriers, bound to the same attempt/revision/digest.
 - A first accepted completion keeps the historical response shape (its
   receipt lives durably on the attempt and in `mission.planDag` replay). An
   identical duplicate completion returns the recorded receipt as
@@ -1245,9 +1255,14 @@ No new tool, facade method, config key or persisted schema version is added.
 - An identical repeat from the same attempt (same outcome and matching request
   digest, no newer same-role replacement attempt) returns the recorded receipt
   with `duplicate: true`, the same `receiptId` and the existing review row for
-  verdict repeats. It performs zero state writes: no revision bump, no new
-  audit/activity row, no second evidence/verdict/review/report, no second
-  attempt/ownership action, no scheduler action, no sandbox cleanup.
+  verdict repeats. Completion idempotency covers the entire accepted payload:
+  admission hashes the same `report`, `result` (including survey results),
+  `checks`, `files` and `resolves` as the commit path, in both synchronous and
+  async admission. Reviewer verdict repeats match either the raw request digest
+  recorded at acceptance or the normalized digest. A duplicate performs zero
+  state writes: no revision bump, no new audit/activity row, no second
+  evidence/verdict/review/report, no quarantine record, no job row and no
+  second attempt/ownership action, no scheduler action, no sandbox cleanup.
 - A conflicting second outcome/digest on a terminal attempt, a late report
   from a fenced attempt, or a submission from a replaced/non-owning attempt is
   refused for live state with a catalogued `invalid-transition` refusal whose

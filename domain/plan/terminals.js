@@ -42,7 +42,7 @@ const OUTCOME_TEXT_MAX = 120
 const FENCE_KEYS = new Set(['action', 'actor', 'role', 'at', 'ref', 'reason', 'previousState', 'previousOwner', 'state', 'owner', 'cancellation'])
 const INTENT_KEYS = new Set(['requested', 'at', 'ref'])
 const CANCELLATION_KEYS = new Set(['intent', 'requested', 'at', 'ref', 'hostOutcome', 'hostRecordedAt', 'hostRef', 'hostCode'])
-const RECEIPT_KEYS = new Set(['receiptId', 'attemptId', 'missionId', 'outcome', 'at', 'actor', 'role', 'planRevision', 'inputDigest', 'ownerAtTerminal', 'evidenceRefs', 'requestDigest'])
+const RECEIPT_KEYS = new Set(['receiptId', 'attemptId', 'missionId', 'outcome', 'at', 'actor', 'role', 'planRevision', 'inputDigest', 'ownerAtTerminal', 'evidenceRefs', 'requestDigest', 'rawRequestDigest'])
 const QUARANTINE_KEYS = new Set(['seq', 'at', 'kind', 'reportedOutcome', 'disposition', 'actor', 'role', 'ref', 'requestDigest', 'detail'])
 
 /** @param {unknown} value @returns {value is Record<string, any>} */
@@ -151,6 +151,7 @@ function receiptError(receipt, attempt, where) {
     if (refProblem) return refProblem
   }
   if (receipt.requestDigest !== undefined && (typeof receipt.requestDigest !== 'string' || !SHA256_HEX.test(receipt.requestDigest))) return `${where}.requestDigest is not a SHA-256 hex digest`
+  if (receipt.rawRequestDigest !== undefined && (typeof receipt.rawRequestDigest !== 'string' || !SHA256_HEX.test(receipt.rawRequestDigest))) return `${where}.rawRequestDigest is not a SHA-256 hex digest`
   return null
 }
 
@@ -432,7 +433,7 @@ function defaultQuarantineKind(outcome, attemptRole) {
  *   history on the old fenced/terminal attempt may be appended (`mutated`).
  * - `missing`: no durable attempt resolved.
  * @param {Record<string, any>} state
- * @param {Record<string, any>} input
+ * @param {Record<string, any>} input may carry `requestDigest` (normalized payload digest) and `rawRequestDigest` (raw submission digest for reviewer idempotency)
  * @returns {{ attempt: Record<string, any> | null, changed: boolean, mutated?: boolean, status: string, receipt?: Record<string, any> | null, record?: Record<string, any> | null }}
  */
 export function arbitratePlanAttemptTerminalInState(state, input) {
@@ -480,7 +481,8 @@ export function arbitratePlanAttemptTerminalInState(state, input) {
     const existing = isPlainObject(attempt.terminalReceipt) ? attempt.terminalReceipt : null
     const sameOutcome = attempt.terminalOutcome === input.outcome
     const storedDigest = existing?.requestDigest
-    const digestOk = !storedDigest || !nonEmpty(input.requestDigest) || storedDigest === input.requestDigest
+    const rawOk = !existing?.rawRequestDigest || !nonEmpty(input.rawRequestDigest) || existing.rawRequestDigest === input.rawRequestDigest
+    const digestOk = (!storedDigest || !nonEmpty(input.requestDigest) || storedDigest === input.requestDigest) && rawOk
     if (sameOutcome && digestOk) return { attempt, changed: false, status: 'duplicate', receipt: planAttemptTerminalReceipt(attempt) }
     const quarantined = appendPlanAttemptQuarantineInState(state, attempt.attemptId, {
       kind: 'conflicting-terminal',
@@ -512,6 +514,7 @@ export function arbitratePlanAttemptTerminalInState(state, input) {
     ownerAtTerminal,
     evidenceRefs,
     ...(typeof input.requestDigest === 'string' && SHA256_HEX.test(input.requestDigest) ? { requestDigest: input.requestDigest } : {}),
+    ...(typeof input.rawRequestDigest === 'string' && SHA256_HEX.test(input.rawRequestDigest) ? { rawRequestDigest: input.rawRequestDigest } : {}),
   }
   attempt.state = 'terminal'
   attempt.terminalOutcome = String(input.outcome)

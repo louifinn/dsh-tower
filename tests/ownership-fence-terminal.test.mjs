@@ -706,11 +706,23 @@ test('#448 rework F367-1 accepted survey completion carrying result retries iden
     const payload = { missionId: 'M1', report: 'survey done', result: { notes: 'found sources', paths: ['src/a.js'] }, checks: [], async: true }
     const accepted = await callFacade(harness.tools, `tower.mission.complete(${JSON.stringify(payload)})`, workerExec)
     assert.equal(accepted.ok, true, accepted.output)
+    const readActivity = () => (fs.existsSync(harness.tower.paths.activity) ? fs.readFileSync(harness.tower.paths.activity, 'utf8') : '')
     const settled = await waitFor(async () => {
       const state = await harness.tower.load({ persist: false })
       const job = (state.jobs ?? []).find((entry) => entry && entry.kind === 'complete' && entry.missionId === 'M1')
-      return job && ['completed', 'failed', 'cancelled'].includes(job.status) ? { state, job } : null
-    }, { label: 'async survey completion job settles' })
+      if (!job || !['completed', 'failed', 'cancelled'].includes(job.status)) return null
+      // The background job settles its row/notice, then appends its durable
+      // activity line and marks notification in follow-up writes; wait until
+      // those first-completion bookkeeping writes are quiet before snapshotting.
+      const activity = readActivity()
+      if (!activity.includes(`${job.id} ${job.kind} ${job.missionId} settled as ${job.status}`)) return null
+      const before = JSON.stringify({ revision: state.revision, notifiedAt: job.notifiedAt ?? null, activity: activity.length })
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      const quiet = await harness.tower.load({ persist: false })
+      const quietJob = (quiet.jobs ?? []).find((entry) => entry && entry.id === job.id)
+      const after = JSON.stringify({ revision: quiet.revision, notifiedAt: quietJob?.notifiedAt ?? null, activity: readActivity().length })
+      return before === after ? { state: quiet, job: quietJob } : null
+    }, { label: 'async survey completion job settles and quiesces' })
     assert.equal(settled.job.status, 'completed', JSON.stringify(settled.job))
     let state = settled.state
     let completed = state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId)

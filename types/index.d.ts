@@ -2017,7 +2017,11 @@ export interface PlanAttemptFenceRecord {
  * outcome, `terminalAt` and node lifecycle. `ownerAtTerminal` records the owner
  * before any same-transaction release (`manual` for a manual completion whose
  * final `owner` is `scheduler`). `evidenceRefs` are bounded metadata references
- * only; `requestDigest` is an idempotency-conflict key, never a raw payload.
+ * only; `requestDigest` is an idempotency-conflict key over the normalized
+ * substantive input and `rawRequestDigest` (reviewer verdicts) is the raw
+ * submission key recorded so an identical repeat is recognized before
+ * state-dependent finding-id assignment and closure validation. Neither is a
+ * raw payload.
  */
 export interface PlanAttemptTerminalReceipt {
   receiptId: string
@@ -2032,6 +2036,7 @@ export interface PlanAttemptTerminalReceipt {
   ownerAtTerminal: PlanAttemptOwner
   evidenceRefs?: string[]
   requestDigest?: string
+  rawRequestDigest?: string
 }
 
 /** #448: bounded kinds of refused late/conflicting/non-owning submissions kept as immutable history. */

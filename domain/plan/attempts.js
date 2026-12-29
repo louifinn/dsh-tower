@@ -306,7 +306,7 @@ export function linkPlanAttemptRuntimeInState(state, input = {}) {
  * record unchanged. Frozen revision/digest/snapshot, owner and runtime refs are
  * retained verbatim.
  * @param {Record<string, any>} state
- * @param {{ attemptId?: string, actionId?: string, missionId?: string, role?: string, outcome: string, at: number, detail?: string, code?: string, dispatchOutcome?: string, latest?: boolean, terminalActor?: string, terminalRole?: string, requestDigest?: string, evidenceRefs?: string[], ref?: string, quarantineKind?: string, quarantineDetail?: string, quarantinedAt?: number }} input
+ * @param {{ attemptId?: string, actionId?: string, missionId?: string, role?: string, outcome: string, at: number, detail?: string, code?: string, dispatchOutcome?: string, latest?: boolean, terminalActor?: string, terminalRole?: string, requestDigest?: string, rawRequestDigest?: string, evidenceRefs?: string[], ref?: string, quarantineKind?: string, quarantineDetail?: string, quarantinedAt?: number }} input
  * @returns {{ attempt: Record<string, any> | null, changed: boolean, mutated?: boolean, status: string, receipt?: Record<string, any> | null, record?: Record<string, any> | null }}
  */
 export function settlePlanAttemptInState(state, input) {
