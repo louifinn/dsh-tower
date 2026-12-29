@@ -578,6 +578,7 @@ export function refundRollbackFacts(refusal, rollback) {
  *   reservationId?: string,
  *   attemptId?: string,
  *   placement?: { created?: boolean, worktree?: any, sandbox?: any, provisioning?: string, worktreeCreated?: boolean, worktreeCreatedAt?: number | null } | null,
+ *   preserveArtifacts?: boolean,
  * }} input
  * @returns {Promise<Record<string, string>>}
  */
@@ -596,6 +597,11 @@ export async function rollbackSpawnWrites(tower, input) {
   const worktree = placement?.worktree ?? null
   if (!worktree?.path) {
     facts.worktree = 'none'
+  } else if (input.preserveArtifacts === true) {
+    // #451 F370-8 R494: after Host activation intent, a child may exist in
+    // this checkout. Rollback releases the reservation only; teardown, not a
+    // speculative unwind, later decides what happens to the artifacts.
+    facts.worktree = `kept at ${worktree.path}: Host activation was requested and the child may exist`
   } else if (placement?.worktreeCreated !== true) {
     // #237 R3 P1: the worktree branch reads the fact minted for the worktree,
     // never `placement.created` — for a reviewer that flag describes the detached
@@ -631,6 +637,8 @@ export async function rollbackSpawnWrites(tower, input) {
   const sandboxPath = typeof sandbox === 'string' ? sandbox : (sandbox?.path ?? sandbox?.id ?? null)
   if (!sandboxPath) {
     facts.sandbox = 'none'
+  } else if (input.preserveArtifacts === true) {
+    facts.sandbox = `kept at ${sandboxPath}: Host activation was requested and the child may exist`
   } else if (placement?.created !== true) {
     facts.sandbox = 'kept: reused by the mission before this pre-flight'
   } else {

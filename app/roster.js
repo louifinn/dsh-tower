@@ -284,10 +284,21 @@ export async function recordRosterObservations(tower, { present = [], absent = [
         // the same write, exactly as in recordAttemptDeath: timeout is an
         // unexpected cause, so an active mission must not survive it silently.
         const endedAttempts = []
+        const preservedAttempts = []
         const reconciled = []
         for (const attempt of Array.isArray(state.attempts) ? state.attempts : []) {
           if (attempt.state !== 'started') continue
           if (!doomedNames.has(`${attempt.missionId ?? ''}\u0000${attempt.rosterName}`)) continue
+          // #451 F370-7 R494: after the durable Host activation-request intent,
+          // releasing a stale reservation proves nothing about the child. Keep
+          // the possibly-live attempt and its plan ownership open; record only
+          // that the outcome is unknown, never a fabricated timeout death.
+          if (attempt.activationRequestedAt !== undefined && attempt.activationRequestedAt !== null) {
+            attempt.lastEvent = 'activation request outcome unknown'
+            attempt.message = 'the reservation expired after Host activation was requested; the child may exist and the attempt remains open'
+            preservedAttempts.push(attempt.attemptId)
+            continue
+          }
           endAttemptInState(
             state,
             attempt,
@@ -315,14 +326,16 @@ export async function recordRosterObservations(tower, { present = [], absent = [
             .map((entry) => `${entry.name} (${entry.missionId ?? '-'})`)
             .join(', ')}${removedCheckouts.length > 0 ? `; removed review checkouts: ${removedCheckouts.join(', ')}` : ''}${
             endedAttempts.length > 0 ? `; attempts ended: ${endedAttempts.join(', ')}` : ''
+          }${
+            preservedAttempts.length > 0 ? `; attempts preserved open (activation request outcome unknown): ${preservedAttempts.join(', ')}` : ''
           }`,
         })
         for (const note of reconciled) {
           await tower.appendActivity({ at, type: 'roster', missionId: note.mission.id, text: note.text })
         }
-        return { reaped, unreaped, attempts: endedAttempts }
+        return { reaped, unreaped, attempts: endedAttempts, preservedAttempts }
       }
-      return { reaped, unreaped, attempts: [] }
+      return { reaped, unreaped, attempts: [], preservedAttempts: [] }
     })
   }
 

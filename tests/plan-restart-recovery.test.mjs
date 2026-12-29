@@ -1372,6 +1372,69 @@ test('#451 F370-5 R495 a refused Host activation after intent leaves the attempt
   })
 })
 
+test('#451 F370-7 R494 reaping a stale reservation after activation intent keeps the possibly-live attempt and plan ownership open', async () => {
+  await withHarness(async (harness) => {
+    const { reapStalledReservations } = await import('../app/roster.js')
+    const { claimScheduledAction } = await import('../app/scheduler.js')
+    installClock(harness)
+    await planOne(harness)
+    await harness.tick({ now: 1000, executeActions: false })
+    const pending = (await harness.tower.load({ persist: false })).scheduler.pending[0]
+    const claim = await claimScheduledAction(harness.tower, pending, { now: 1000 })
+    assert.equal(claim.ok, true, JSON.stringify(claim))
+    const before = await harness.tower.load({ persist: false })
+    const planAttempt = before.plan.attemptLog[0]
+    const operational = await beginAttempt(harness.tower, { missionId: 'M1', rosterName: 'worker-m1', requestId: planAttempt.actionId, lastEvent: 'activation requested' })
+    await reserveRoster(harness.tower, {
+      missionId: 'M1',
+      name: 'worker-m1',
+      role: 'worker',
+      parentSessionId: 'owner-1',
+      cwd: harness.repo,
+      branch: null,
+      expectedCommonDir: harness.tower.commonDir,
+    })
+    // A Host activation may already have been requested; then the process
+    // stopped before the Host returned or the caller recorded a child id.
+    const intent = await recordActivationRequest(harness.tower, { attemptId: operational.attemptId, missionId: 'M1', rosterName: 'worker-m1' })
+    assert.equal(intent.recorded, true)
+    const reaped = await reapStalledReservations(harness.tower, { now: Date.now() + 120_000 })
+    assert.deepEqual(reaped.reaped.map((entry) => entry.name), ['worker-m1'], 'only the stale roster reservation is released')
+    assert.deepEqual(reaped.attempts, [], 'the marked attempt is never ended as a fabricated timeout death')
+    assert.deepEqual(reaped.preservedAttempts, [operational.attemptId], 'the possibly-live attempt is reported preserved')
+    const state = await harness.tower.load({ persist: false })
+    assert.equal(state.roster.some((row) => row.missionId === 'M1' && row.name === 'worker-m1'), false)
+    const open = state.attempts.find((row) => row.attemptId === operational.attemptId)
+    assert.equal(open.state, 'started', 'the operational attempt remains open')
+    assert.equal(open.endedAt ?? null, null)
+    assert.equal(open.agentId ?? null, null)
+    assert.equal(open.cause ?? null, null)
+    assert.equal(open.code ?? null, null)
+    assert.equal(open.activationRequestedAt, intent.activationRequestedAt, 'the intent marker is untouched')
+    assert.match(String(open.lastEvent), /outcome unknown/i)
+    assert.match(String(open.message), /child may exist/i)
+    assert.equal((state.messages ?? []).some((message) => message.kind === 'agent-died'), false, 'no timeout death notice is fabricated')
+    assert.notEqual(state.missions.find((entry) => entry.id === 'M1').status, 'blocked', 'the mission is not blocked as dead')
+    const afterPlan = state.plan.attemptLog.find((entry) => entry.attemptId === planAttempt.attemptId)
+    assert.equal(afterPlan.state, 'active', 'the linked scheduler ownership stays active')
+    assert.equal(afterPlan.owner, 'scheduler')
+    assert.notEqual(afterPlan.terminalOutcome, 'failed')
+    assert.notEqual(afterPlan.terminalOutcome, 'cancelled')
+    const reread = await reapStalledReservations(harness.tower, { now: Date.now() + 180_000 })
+    assert.deepEqual(reread.reaped, [], 'the preserved attempt is never reaped into a death later')
+    assert.deepEqual(reread.attempts ?? [], [])
+    const again = await harness.tower.load({ persist: false })
+    assert.equal(again.attempts.find((row) => row.attemptId === operational.attemptId).state, 'started')
+    assert.equal(again.plan.attemptLog.filter((entry) => entry.state === 'active').length, 1, 'no retry or duplicate ownership is created')
+    // Normal scheduler policy must not mint a fresh attempt for the preserved owner.
+    const tick = await harness.tick({ now: Date.now() + 300_000 })
+    assert.equal(tick.executed?.length ?? 0, 0, 'no automatic retry after releasing the stale reservation')
+    const final = await harness.tower.load({ persist: false })
+    assert.equal(final.plan.attemptLog.length, 1)
+    assert.equal(final.plan.attemptLog[0].state, 'active')
+  })
+})
+
 test('#451 F370-6 duplicate cancelUnlaunchedAttempt replay keeps the identical persisted settlement after the ended operational row is pruned by the real attempt ledger', async () => {
   await withHarness(async (harness) => {
     installClock(harness)
