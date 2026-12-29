@@ -34,6 +34,7 @@ import { isPlainObject, boundPlanText } from '../domain/plan/state.js'
 import { validateState } from '../domain/state.js'
 import { isReviewerRole } from '../domain/roles.js'
 import { flushPendingAutomaticWakes } from './auto-event-wake.js'
+import { observePlanRecoveryViaHost } from './plan-recovery.js'
 import { recordQuestionAnswer } from './human-answer-events.js'
 import { RESOLVED_REPO_ROOT } from './tool-repo.js'
 
@@ -127,6 +128,18 @@ export function createSchedulerRuntime(ctx, options) {
       } else entries[id] = { state: 'unknown', reason: listError ?? 'agents-list-unavailable' }
     }
     return { status: 'available', checkedAt: now(), agents: entries }
+  }
+
+  /**
+   * #451: fresh bounded catalog observation for durable active plan attempts.
+   * Binds only to the durable attempt runtime identity collected by the app
+   * layer; never reads or returns prompts/output/transcripts.
+   * @param {any} tower
+   * @param {any[]} targets
+   * @param {{ now?: number, signal?: AbortSignal | undefined }} [options]
+   */
+  async function observePlanRecovery(tower, targets, options = {}) {
+    return observePlanRecoveryViaHost(ctx, tower, Array.isArray(targets) ? targets : [], { now: Number.isFinite(options?.now) ? Number(options.now) : now(), ...(options?.signal ? { signal: options.signal } : {}) })
   }
 
   /** @param {any} tower @param {any} action */
@@ -671,6 +684,7 @@ export function createSchedulerRuntime(ctx, options) {
     runPlanReviewer,
     onStateCommitted,
     observeAgentLiveness,
+    observePlanRecovery,
   }
 
   return {
@@ -685,6 +699,7 @@ export function createSchedulerRuntime(ctx, options) {
     },
     onStateCommitted,
     observeAgentLiveness,
+    observePlanRecovery,
     maybeOpenPlanReviewDialog,
     /** Explicitly run one coalesced tick now (internal/tests). */
     async tick(tower, tickOptions = {}) {

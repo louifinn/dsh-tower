@@ -445,6 +445,40 @@ rejected 审查发出警告（关闭时不出现，默认 doctor 输出不变）
   facade 参考与更新范围内的操作者文档。#451/#452 及后续恢复/遗留解析不在本
   票实现。
 
+## 重启恢复与未知存活状态（#451）
+
+#451 让重启/崩溃后的恢复**仅**从持久权威记录（计划 attempt 账本中的所有权、围栏、confirmed-stop、终态与显式释放选择历史）加上一次全新的、有界 Host 观测推导。roster/activity 行、派生 `scheduler.running`/`attempts` 占位与进程内存绝不是权威；缺失、空目录、超时、错误、不可读或重启永不被解释为已死亡、已停止或所有权事实。不新增注册的模型工具、配置键、开关、schema 版本或组件，`scripts/surface-baseline.json` 测量值不变。
+
+### 新观测边界
+
+- 调度 tick 通过 Host runtime 适配器 `observePlanRecovery` 使用既有有界 `observeCatalog`/`observeActivity`（`subagents.listDescendants`）与注入时钟获取一次新观测；目标绑定到持久 active attempt 的 `runtimeRefs.agentId`/roster 身份，以及指向该 attempt 的 roster 行 parent session（该派生行缺失时回退到持久 tower agent id）。指向不同 agent 的 roster 行绝不重新绑定 attempt。
+- 仅当绑定的 parent 目录可读、权威（非空子列表）且明确报告该子项 `running` 时归类为 `live`。目录 `inactive`/`unknown`/其它活动、目录缺少该行、空/非权威目录、超时、服务不可用、抛出/不可读、无 runtime 身份或重启均为显式 `unknown` 原因（`catalog-activity-inactive`、`catalog-agent-absent`、`catalog-non-authoritative`、`catalog-unavailable`、`catalog-timeout`、`runtime-identity-unknown` 等）；恢复结果词表中不存在 `dead`/`gone`/`stopped`。仅暴露 registry 观测的 runtime 回退为 `host.agent-registry`，只有显式 `live` 才是 `live`，`absent`/未知/不可用均为 `unknown`。
+- 跨 Host 边界只传有界元数据：结果、有界原因 token、来源、观测/记录时钟与被观测 attempt id；不读取或存储 prompt、模型消息、工具输出、transcript、报告或密钥。对 fenced 身份的自动唤醒仍由 #449 `planWakeAuthorityRefusal` 无条件拒绝。
+- active attempt 仅在同一次原子状态事务中写入增量 `attempt.recovery = { outcome: "live"|"unknown", reason, source, observedAt, recordedAt }`；只在结果切换（`unknown`↔`live`）时写入，重复相同观测为无操作，不增加 state revision、活动/attention 重复或启动。fenced/terminal 记录绝不被恢复流程改写（终态历史不可变；confirmed stop 仍只走 #449 显式确认）。纯读取与 reopen（`Tower.open`/`load`、`mission.planDag`、`mission.schedulerStatus`）不调用 Host、不写入。
+
+### 恢复决策表与合法下一步
+
+与墙钟无关的 `derivePlanRecovery(state, options)` 同时被公开读视图与 tick/reconcile 入口（`reconcilePlanAttemptRecoveryInState`）使用；重启后的全新 Tower 无需写入即可从持久记录呈现恢复状态。条目按 mission id 置于 `mission.planDag.recovery` 与 `mission.schedulerStatus.recovery`（非操作者只看到自己可见 attempt 的条目；仅 pending 的条目不暴露给非操作者）。
+
+| 持久/观测状态 | `recovery[m].status`（标签） | 结果与合法下一步 |
+|---|---|---|
+| 最新 attempt 为 `terminal` | `terminal`（terminal history） | 首写终态结果/回执不可变；后续存活或重复报告被忽略，不重开/不重放。`autoRetry:false`，无自动动作。#450 选择保留并显示为 `ownershipChoice`：`release-without-retry`/`release-ownership` 保持 `blocked:true`、`attention:true`、`schedulerEligible:false`，跨 tick/reopen 绝不重试；`return-for-retry` 显示 `schedulerEligible:true`，之后只有普通调度策略可创建新 attempt。 |
+| `fenced` 且有有效 `confirmedStop` | `fenced-confirmed`（fenced/confirmed） | 永久非拥有/不可变（`ownership:false`、`confirmed:true`、`stopStatus:"confirmed-stopped"`、`condition:"stopped"`），不是完成或终态，绝不自动重试。只有显式授权的全新 `agent.spawn`/`agent.takeover` 才能创建新 id/当前快照/新 runtime 身份的替代 attempt；新 inactive 目录不会自动确认。 |
+| `fenced` 且未确认 | `fenced-terminating`（fenced/terminating/draining） | 保持 terminating，`blocked:true`、`attention:true`、`confirmed:false`、`stopStatus:"terminating-unconfirmed"`。下一步仅在全新权威绑定目录明确报告子项 inactive 后运行 `agent.confirmStop({attemptId})`；超时/回调/错误/缺失/重启/fence 本身绝不确认，替代仍被拒绝。 |
+| scheduler 所有的 active attempt + 新目录 `running` | `live-confirmed`（live confirmed same attempt） | 同一 attempt id/owner/source/冻结快照，不转移、不重复 spawn；调度投影保持一个关联该 attempt 的 `running` 运行项。`liveConfirmed:true`、`unknown:false`、`autoRetry:false`，无需动作。 |
+| scheduler 所有的 active attempt + gone/unknown/不可读/空/非权威观测 | `blocked-attention`（blocked/attention） | 保留持久 owner/id（`owner:"scheduler"`、`unknown:true`、`ownerPreserved:true`、`blocked:true`、`attention:true`、`liveConfirmed:false`），记录观测结果/原因/时间；节点 blocker 为 `liveness-unknown`，attention kind 为 `worker-liveness-unknown`/`reviewer-liveness-unknown`，运行项 phase 为 `unverified`。重复 tick 绝不自动重试、替代、重生或复制。合法下一步为操作者显式决定：`agent.takeover`，或 `agent.interrupt` 后 `agent.confirmStop`，再按需全新 `agent.spawn`/`agent.takeover`。 |
+| 手动所有的 active attempt + 新目录 `running` | `live-confirmed`（live confirmed same attempt） | 保留手动 owner 与同一 attempt id；绝不被 scheduler 认领/收编/复制。`owner:"manual"`、`liveConfirmed:true`、`unknown:false`；正常完成仍按 #448 释放所有权。 |
+| 手动所有的 active attempt + gone/unknown/不可读/空/非权威观测 | `owner-preserved-unknown`（owner preserved / liveness unknown） | 持久手动 owner/id 保留（`owner:"manual"`、`unknown:true`、`ownerPreserved:true`、`attention:true`、`blocked:false`、`liveConfirmed:false`），拥有者保留 attention kind `manual-owner-preserved-liveness-unknown`；不重复 spawn、不被 scheduler 认领，绝不渲染为 dead/gone/not-running。只有全新权威证明或显式授权操作可解决：`agent.takeover`，或 `agent.interrupt` 后 `agent.confirmStop`；之后既有 #450 `agent.returnForRetry`/`agent.releaseWithoutRetry`/`agent.releaseOwnership`（或经授权的新替代）是唯一退回/释放路径；active 仍以 `plan-attempt-active` 拒绝直接释放（没有并行重试路径）。 |
+| 已记录但尚无 runtime 身份的 active attempt（scheduler） | 冷属主延迟启动为 `pending-start`，否则为原因为 `runtime-identity-unknown` 的 `blocked-attention` | claim/start 在 Host 身份产生前已写持久 attempt：绝不伪造死亡、绝不重复、绝不自动重试。deferred cold-owner pending 标记在活 runtime 启动前保持同一 action id/attempt id；孤立的 claimed 标记无活身份时保持 blocked/attention 并保留持久 owner。 |
+| 已记录但尚无 runtime 身份的 active 手动 attempt | 原因为 `runtime-identity-unknown` 的 `owner-preserved-unknown` | 保留同一手动 owner/id；显式观测 unknown；不重复启动。 |
+| 尚无持久 attempt 的 pending scheduler spawn intent | `pending-no-attempt`（pending no attempt） | 不构成所有权（`ownership:false`、`attemptId:null`、`owner:null`、`pendingIntent` 元数据）。reconcile 对过期未开始未认领意图或孤立 claimed 标记只做有界活动清理并丢弃——绝不伪造持久 attempt、死亡行、hold 或节点暂停，也绝不让它像真实 attempt 一样永久阻塞；纯读取在此期间显示该状态。冷属主 deferred 标记仍按原 action id 保持 pending；恢复/正常调度随后按普通门禁全新决策。 |
+
+### 崩溃边界、兼容性与表面预算
+
+- 每个持久化边界——claim、attempt 启动/runtime 绑定、活所有权转移、fence、终态提交、confirmed-stop 确认与显式释放选择——都是单个原子持久事务：崩溃后结果要么已持久完整提交一次（一份回执/历史动作），要么不存在；重复 reopen/tick 绝不产生第二次启动、所有权转移或审计行。转移后同一 active attempt 归 `manual` 所有，新观测绝不把它转回或创建第二 owner。pending merge/非 plan 遗留恢复保持既有行为。
+- `mission.planDag.recovery`/`mission.schedulerStatus.recovery` 条目为紧凑有界对象：`{ status, label, attemptId, role, owner, liveConfirmed, unknown, autoRetry:false, ownership?, ownerPreserved?, blocked?, attention?, terminalOutcome?, terminalReceiptId?, confirmed?, stopStatus?, condition?, ownershipChoice?, schedulerEligible?, observation:{ outcome, reason, observedAt? }, pendingIntent?, nextAction }`。完整观测覆盖记录 `{ outcome, reason, source, observedAt, recordedAt }` 保存在持久 attempt 与操作者回放 `planAttempt.recovery`；`planAttempts.entries[]` 增量暴露有界 `recoveryOutcome`/`recoveryReason`/`recoveryObservedAt`；不泄漏原始 Host 内容或操作者叙事。
+- **表面预算决定（2026-12-30）**：#451 不新增注册的模型工具、配置键、section 或组件，`scripts/surface-baseline.json` 测量值不变；仅增加有界 `attempt.recovery` 覆盖、既有 `mission.planDag`/`mission.schedulerStatus` 的增量 `recovery` 读投影、attempt 元数据/回放增量字段、类型声明、重新生成的 facade 参考与 EN+ZH 操作者文档。#452 遗留解析与 #454 更广的角色分离审计/doctor 工作留待后续任务。
+
 ## 限制、迁移与已知边界
 
 - Host 实机审查者激活路径（`host/scheduler-runtime.js`）使用 `ctx.subagents.startActivation` 且不发送

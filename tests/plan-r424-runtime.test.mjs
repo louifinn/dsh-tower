@@ -8,7 +8,7 @@ import { createPlanTower } from './helpers/plan-harness.mjs'
 import { createSchedulerRuntime } from '../host/scheduler-runtime.js'
 import { tickScheduler } from '../app/scheduler.js'
 import { runPlanReviewRound, resolveHumanPlanDecision } from '../app/plan-review.js'
-import { requestPlanReview } from '../app/plan-control.js'
+import { requestPlanReview, pauseScheduler } from '../app/plan-control.js'
 import { validateState } from '../domain/state.js'
 import { PLAN_REVIEW_OPTIONS, PLAN_REVIEW_QUESTION_ID } from '../domain/plan/review.js'
 
@@ -112,7 +112,7 @@ test('F326-5 fallback timer is armed on attach, re-arms after every firing (incl
   assert.equal(ft.pending.size, 0, 'dispose clears the pending fallback')
 })
 
-test('F326-5 fallback initialized on attach recovers an expired pending intent without any unrelated state write', async () => {
+test('F326-5/#451 fallback initialized on attach recovers an expired never-started pending intent without fabricating an attempt/death or unrelated write', async () => {
   const harness = await createPlanTower({ review: { mode: 'off' }, scheduler: { fallbackIntervalMs: 30000 } })
   const { tower } = harness
   await tower.plan({ missions: [{ title: 'Crash recovery on timer', scope: ['src/a.js'], tasks: ['a'] }] })
@@ -121,6 +121,10 @@ test('F326-5 fallback initialized on attach recovers an expired pending intent w
   assert.equal(queued.actions.length, 1)
   let state = await tower.load()
   assert.equal(state.scheduler.pending.length, 1)
+  // Keep the workflow paused so the fallback tick can be observed cleaning the
+  // expired never-started intent without admitting a fresh action in this
+  // fake-runtime test (whose handlers map is intentionally empty).
+  await pauseScheduler(tower, { reason: 'observe pending cleanup only' })
   const owner = makeAgent('agent-tower', OWNER_ROUTE)
   const ctx = makeCtx({ agents: new Map([['agent-tower', owner]]) })
   const ft = fakeTimers()
@@ -141,13 +145,18 @@ test('F326-5 fallback initialized on attach recovers an expired pending intent w
   assert.equal(immediate.unrefed, true)
   assert.equal([...ft.pending.values()].some((timer) => timer.ms === 30000), true, 'fallback is already re-armed before the tick runs')
   ft.fire(immediate)
-  const recovered = await waitFor(async () => (await tower.load()).missions[0].status === 'paused')
+  const recovered = await waitFor(async () => (await tower.load()).scheduler.pending.length === 0)
   assert.equal(recovered, true)
   state = await tower.load()
   assert.equal(state.scheduler.pending.length, 0)
-  assert.equal(state.scheduler.attempts.find((a) => a.missionId === 'M1').state, 'died')
-  assert.equal(state.scheduler.attempts.find((a) => a.missionId === 'M1').cause, 'crash')
-  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-crash-no-record'), true)
+  // #451: the expired intent never claimed or minted a durable attempt, so it
+  // is discarded as never-started; no death record, pause, hold or fake attempt.
+  assert.equal(state.plan.attemptLog.length, 0)
+  assert.equal(state.missions[0].status, 'planned')
+  assert.equal(state.missions[0].pauseCause, undefined)
+  assert.equal(state.scheduler.attempts.find((a) => a.missionId === 'M1').state, 'cancelled')
+  assert.equal(state.scheduler.attempts.find((a) => a.missionId === 'M1').cause, 'superseded')
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-crash-no-record'), false)
   runtime.dispose()
   assert.equal(ft.pending.size, 0)
 })

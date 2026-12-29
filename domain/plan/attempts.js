@@ -40,6 +40,7 @@ import {
 } from './attempt-constants.js'
 import { arbitratePlanAttemptTerminalInState, planAttemptAuthorityError } from './terminals.js'
 import { planAttemptHasConfirmedStop } from './confirmed-stop.js'
+import { recoveryRecordError } from './recovery.js'
 import { isPlanOwnershipChoiceAction } from './attempt-choices.js'
 import {
   planAttemptPage,
@@ -59,7 +60,7 @@ const ATTEMPT_KEYS = new Set([
   'attemptId', 'seq', 'actionId', 'missionId', 'role', 'missionKind', 'owner', 'source',
   'ownershipHistory', 'state', 'planRevision', 'inputDigest', 'inputSnapshot', 'requestedAt',
   'startedAt', 'terminalOutcome', 'terminalAt', 'terminalDetail', 'terminalCode',
-  'runtimeRefs', 'dispatchOutcome', 'fence', 'cancellation', 'confirmedStop', 'terminalReceipt', 'quarantine',
+  'runtimeRefs', 'dispatchOutcome', 'fence', 'cancellation', 'confirmedStop', 'terminalReceipt', 'quarantine', 'recovery',
 ])
 const OWNERSHIP_ACTION_KEYS = new Set([
   'action', 'owner', 'previousOwner', 'actor', 'role', 'at', 'ref', 'reason',
@@ -616,6 +617,10 @@ function attemptRecordError(attempt, label) {
     if (boundedString(attempt.runtimeRefs[key], PLAN_ATTEMPT_TOKEN_MAX) === null) return `${label}.runtimeRefs.${key} is missing or invalid (use explicit "unknown")`
   }
   if (!PLAN_ATTEMPT_DISPATCH_OUTCOMES.includes(attempt.dispatchOutcome)) return `${label}.dispatchOutcome is invalid`
+  if (attempt.recovery !== undefined) {
+    const recoveryProblem = recoveryRecordError(attempt.recovery, `${label}.recovery`)
+    if (recoveryProblem) return recoveryProblem
+  }
   return null
 }
 

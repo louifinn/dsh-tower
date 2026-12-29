@@ -299,6 +299,7 @@ domain/plan/evidence-validation.js
 domain/plan/evidence.js
 domain/plan/ownership.js
 domain/plan/reconcile.js
+domain/plan/recovery.js
 domain/plan/review.js
 domain/plan/revisions.js
 domain/plan/scheduler.js
@@ -378,6 +379,7 @@ host/model-health.js
 host/model-routing.js
 host/ownership.js
 host/plan-confirm-stop.js
+host/plan-recovery.js
 host/plan-review-human.js
 host/preset-reviewer.js
 host/preset-survey-sandbox.js

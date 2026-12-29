@@ -1683,6 +1683,110 @@ Success returns `{ ok: true, fields: PlanAttemptOwnershipChoiceReceipt }` with
   regenerated facade reference and in-scope operator docs. Recovery/legacy
   resolution (#451/#452) remains for later tickets.
 
+## Restart recovery and unknown liveness (#451)
+
+#451 makes restart/crash recovery derive **only** from durable authoritative
+records — the plan attempt ledger's ownership, fence, confirmed-stop, terminal
+and explicit release-choice history — plus one fresh, bounded Host
+observation. Roster rows, activity rows, derived `scheduler.running`/`attempts`
+placeholders and process memory are never authority; absence/restart is never
+proof of death, stop or ownership. No new registered model tool, config key,
+flag, schema version or component is added.
+
+### Fresh observation boundary
+
+- Scheduler ticks take one fresh recovery observation through the Host runtime
+  adapter (`observePlanRecovery`) built on the existing bounded
+  `observeCatalog`/`observeActivity` seam (`subagents.listDescendants`), using
+  Tower's injected clock/`now`. The targets are the active durable attempts'
+  recorded `runtimeRefs.agentId`/roster identity and the parent session of the
+  roster row pointing at that exact attempt (falling back to the durable tower
+  agent id when that derived row is missing). A roster row naming a different
+  agent never rebinds an attempt.
+- The observation is classified per attempt as `live` only when the bound
+  parent catalog was readable, authoritative (non-empty descendant list) and
+  explicitly reports that exact bound child `running`. Catalog `inactive`,
+  `unknown` or other activity, a missing bound row, an empty or
+  non-authoritative catalog, a timeout, unavailable service, thrown/unreadable
+  catalog, missing runtime identity and process restart are all explicit
+  `unknown` reasons (`catalog-activity-inactive`, `catalog-agent-absent`,
+  `catalog-non-authoritative`, `catalog-unavailable`, `catalog-timeout`,
+  `runtime-identity-unknown`, ...). There is no `dead`/`gone`/`stopped`
+  outcome in the recovery vocabulary. A runtime exposing only the registry
+  observer falls back to `host.agent-registry`, where only an explicit `live`
+  entry is `live` and `absent`/unknown/unavailable is `unknown`.
+- Only bounded metadata crosses the Host boundary: outcome, bounded reason
+  token, source, observation clock instants and the attempt ids. No prompt,
+  model message, tool output, transcript, report or secret is read or stored in
+  the recovery overlay. Observation against a fenced identity never wakes it
+  (the #449 `planWakeAuthorityRefusal` gate is unchanged and remains
+  unconditional for every fenced attempt).
+- On an active attempt, the transition is stored in-place as additive
+  `attempt.recovery = { outcome: "live" | "unknown", reason, source:
+  "host.subagent-catalog.listDescendants" | "host.agent-registry", observedAt,
+  recordedAt }`. It is written only on an outcome transition (`unknown` ->
+  `live`, `live` -> `unknown`); repeated identical observations are no-ops
+  with no state revision bump, audit row, attention duplicate or launch.
+  Fenced and terminal records are never touched (terminal history is
+  immutable; fenced confirmation remains the explicit #449 path). Pure reads
+  and reopening (`Tower.open`/`load`, `mission.planDag`,
+  `mission.schedulerStatus`) never call the Host and never write.
+
+### Recovery decision table and legal next action
+
+The wall-clock-independent derivation `derivePlanRecovery(state, options)` is
+used by the public read views and by the tick/reconcile entry
+(`reconcilePlanAttemptRecoveryInState`), so a fresh Tower instance after a
+restart renders the exact durable state without needing a write. Entries are
+keyed by plan node id in `mission.planDag.recovery` and
+`mission.schedulerStatus.recovery` (non-operators see only entries whose
+attempt is their own visible attempt; pending-only entries are operator-only).
+
+| Durable/observed state | `recovery[m].status` (label) | Derived result and legal next action |
+|---|---|---|
+| Latest attempt `terminal` | `terminal` (`terminal history`) | First-wins terminal outcome/receipt stays immutable; later liveness or duplicate reports are ignored and never reopen/re-apply the attempt. `autoRetry:false`, no automatic action. An explicit #450 choice is shown as `ownershipChoice`: `release-without-retry`/`release-ownership` keep `blocked:true`, `attention:true`, `schedulerEligible:false` and bar retry across ticks/reopen; `return-for-retry` shows `schedulerEligible:true` and only ordinary scheduler policy may later mint a fresh attempt. |
+| Latest attempt `fenced` + valid `confirmedStop` | `fenced-confirmed` (`fenced/confirmed`) | Remains permanently fenced/non-owning (`ownership:false`, `confirmed:true`, `stopStatus:"confirmed-stopped"`, `condition:"stopped"`). Never terminal/completed, never auto-retried. A fresh replacement is only an explicit operator `agent.spawn`/`agent.takeover` with a new attempt id/current snapshot/new runtime identity; a fresh inactive catalog never auto-confirms. |
+| Latest attempt `fenced` + no confirmed stop | `fenced-terminating` (`fenced/terminating/draining`) | Remains terminating with `blocked:true`, `attention:true`, `confirmed:false`, `stopStatus:"terminating-unconfirmed"`. Next action is `agent.confirmStop({ attemptId })` only after a fresh authoritative bound catalog read explicitly reports the child inactive; timeout/callback/error/absence/restart/fence alone never confirm. Replacement stays refused. |
+| Active scheduler-owned attempt + fresh bound catalog `running` | `live-confirmed` (`live confirmed same attempt`) | Same attempt id/owner/source/frozen snapshot, no transfer, no duplicate spawn; one scheduler running projection linked to that attempt with phase `running`. `liveConfirmed:true`, `unknown:false`, `autoRetry:false`; no action required. |
+| Active scheduler-owned attempt + gone/unknown/unreadable/empty/non-authoritative observation | `blocked-attention` (`blocked/attention`) | Durable owner/id preserved (`owner:"scheduler"`, `unknown:true`, `ownerPreserved:true`, `blocked:true`, `attention:true`, `liveConfirmed:false`), observation outcome/reason/time recorded, node blocked with reason `liveness-unknown`, attention kind `worker-liveness-unknown`/`reviewer-liveness-unknown` and tracked run phase `unverified`. Never auto-retried, replaced, respawned or duplicated on repeated ticks. Legal next action: explicit operator decision via `agent.takeover` or `agent.interrupt` then `agent.confirmStop`, then any fresh `agent.spawn`/`agent.takeover` replacement. |
+| Active manual-owned attempt + fresh bound catalog `running` | `live-confirmed` (`live confirmed same attempt`) | Durable manual owner and same attempt id continue; never scheduler-claimed/adopted/duplicated. `owner:"manual"`, `liveConfirmed:true`, `unknown:false`; normal completion releases ownership as #448. |
+| Active manual-owned attempt + gone/unknown/unreadable/empty/non-authoritative observation | `owner-preserved-unknown` (`owner preserved / liveness unknown`) | Durable manual owner/id remains on the record (`owner:"manual"`, `unknown:true`, `ownerPreserved:true`, `attention:true`, `blocked:false`, `liveConfirmed:false`) with owner-preserved attention kind `manual-owner-preserved-liveness-unknown`; no duplicate spawn, no scheduler claim, never rendered dead/gone/not-running. Only fresh authoritative proof or an explicit authorised operator action resolves: `agent.takeover`, or `agent.interrupt` then `agent.confirmStop`, after which existing #450 `agent.returnForRetry`/`agent.releaseWithoutRetry`/`agent.releaseOwnership` (or a fresh authorised replacement) are the only return/release paths; active attempts still refuse direct release with `plan-attempt-active` (no parallel retry path). |
+| Recorded active attempt with no runtime identity yet (scheduler) | `pending-start` for a deferred cold-owner launch, otherwise `blocked-attention` with reason `runtime-identity-unknown` | Claim/start wrote the attempt before any Host identity existed: never fabricated dead, never duplicated, never auto-retried. A deferred cold-owner pending marker keeps its same action id/attempt id until a live launch records the runtime identity; an orphaned claim with no live identity stays blocked/attention with the durable owner preserved. |
+| Recorded active manual attempt with no runtime identity yet | `owner-preserved-unknown` with reason `runtime-identity-unknown` | Same manual owner/id retained; explicit observation unknown; no duplicate launch. |
+| Pending scheduler spawn intent with no durable attempt | `pending-no-attempt` (`pending no attempt`) | Not ownership (`ownership:false`, `attemptId:null`, `owner:null`, `pendingIntent` metadata). Reconcile discards an expired never-started unclaimed intent or an orphaned claimed marker with bounded activity only — it never fabricates a durable attempt, death row, hold or node pause and never leaves it blocking forever; a pure read shows it under its own status meanwhile. A cold-owner deferred marker stays pending under its existing action id. Resume/normal scheduling later makes a fresh decision under normal gates. |
+
+### Crash boundaries, compatibility and surface budget
+
+- Every persistence boundary — claim, attempt start/runtime binding, live
+  ownership transfer, fence, terminal commit, confirmed-stop confirmation and
+  explicit release choice — is one atomic durable transaction: after a crash
+  the outcome is either durably complete once (one receipt/history action) or
+  absent. Repeated reopen/tick never adds a second launch, owner transfer or
+  audit row. A transfer leaves the same active attempt owned by `manual`; fresh
+  observation never transfers it back or creates a second owner. Pending
+  merge/legacy non-plan recovery keeps its existing behavior.
+- `mission.planDag.recovery` / `mission.schedulerStatus.recovery` expose
+  compact bounded entries `{ status, label, attemptId, role, owner,
+  liveConfirmed, unknown, autoRetry:false, ownership?, ownerPreserved?,
+  blocked?, attention?, terminalOutcome?, terminalReceiptId?, confirmed?,
+  stopStatus?, condition?, ownershipChoice?, schedulerEligible?,
+  observation:{ outcome, reason, observedAt? }, pendingIntent?, nextAction }`.
+  `observation.source`/`recordedAt` (and the full `outcome`/`reason`/`source`/
+  `observedAt`/`recordedAt` overlay) remain on the durable attempt and operator
+  replay (`planAttempt.recovery`). `planAttempts.entries[]`
+  add additive bounded `recoveryOutcome`/`recoveryReason`/`recoveryObservedAt`;
+  `planAttempt` replay includes the `recovery` overlay when present.
+  Non-operators receive only their own visible attempt entries and no operator
+  narrative; no raw Host content is projected.
+- **Surface-budget decision (2026-12-30).** #451 adds no registered
+  model-facing tool, config key, section or component and does not change the
+  measured surface baseline. It adds the in-place bounded `attempt.recovery`
+  overlay, the additive `recovery` read projection on existing
+  `mission.planDag`/`mission.schedulerStatus`, additive attempt metadata/replay
+  fields, and updated type declarations/facade reference/EN+ZH operator docs.
+  #452 legacy resolution and #454 broader role-separated audit/doctor work
+  remain later tickets.
+
 ## Limits, migration and known boundaries
 
 - The Host live reviewer activation path (`host/scheduler-runtime.js`) uses

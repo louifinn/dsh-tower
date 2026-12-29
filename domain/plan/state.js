@@ -30,6 +30,7 @@ import {
   planEvidenceLogError,
   planEvidencePage,
 } from './evidence.js'
+import { derivePlanRecovery } from './recovery.js'
 
 export const PLAN_SCHEMA_VERSION = 1
 export const PLAN_MAX_NODES = 200
@@ -665,5 +666,9 @@ export function planReadView(state, options = {}) {
     }),
     gateBindings,
     stopGates: planStopGates(state, { operator, actor }),
+    // #451: wall-clock-independent recovery derivation from durable attempt
+    // ownership/fence/confirmation/terminal/choice records plus the last fresh
+    // observation overlay. Never mutates state or depends on Date.now.
+    recovery: derivePlanRecovery(state, { operator, actor }),
   }
 }

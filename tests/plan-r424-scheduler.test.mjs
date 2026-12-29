@@ -101,7 +101,7 @@ test('F326-1 reviewer spawn failure writes a durable hold; later ticks/unrelated
   assert.equal(state.scheduler.attempts.filter((a) => a.role === 'reviewer' && a.missionId === 'M1').length, 2)
 })
 
-test('F326-1 reviewer death writes a durable hold blocking reviewer respawn and merge; annotate/edit releases it', async () => {
+test('F326-1/#451 reviewer liveness gone/unknown blocks with attention under its durable owner instead of fabricating a reviewer death/hold', async () => {
   const h = await awaitingReview()
   const { tower, rt } = h
   let t = await h.tick()
@@ -112,16 +112,24 @@ test('F326-1 reviewer death writes a durable hold blocking reviewer respawn and 
   await settleFakeWorker(tower, 'reviewer-M1-2', { cause: 'crash', state: 'failed' })
   t = await h.tick()
   state = await tower.load()
-  const hold = state.scheduler.holds.find((entry) => entry.missionId === 'M1')
-  assert.ok(hold)
-  assert.equal(hold.kind, 'reviewer-died')
-  assert.equal(state.scheduler.running.filter((run) => run.role === 'reviewer').length, 0)
-  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'reviewer-died' && n.missionId === 'M1'), true)
+  // #451: absent/ended derived observations never settle a durable active
+  // attempt as died; the same scheduler-owned reviewer attempt stays active,
+  // blocked with attention, and is never auto-respawned or replaced.
+  const reviewerAttempt = state.plan.attemptLog.find((entry) => entry.role === 'reviewer' && entry.missionId === 'M1')
+  assert.ok(reviewerAttempt)
+  assert.equal(reviewerAttempt.state, 'active')
+  assert.equal(reviewerAttempt.owner, 'scheduler')
+  assert.equal(reviewerAttempt.terminalOutcome, 'unknown')
+  assert.equal(reviewerAttempt.recovery.outcome, 'unknown')
+  assert.equal(state.scheduler.holds.some((entry) => entry.missionId === 'M1'), false, 'no reviewer-died hold fabricated from unknown liveness')
+  assert.equal(state.scheduler.running.filter((run) => run.role === 'reviewer').length, 1)
+  assert.equal(state.scheduler.running.find((run) => run.role === 'reviewer')?.phase, 'unverified')
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'reviewer-died' && n.missionId === 'M1'), false)
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'reviewer-liveness-unknown' && n.missionId === 'M1'), true)
+  assert.equal(state.scheduler.blocked.some((entry) => entry.missionId === 'M1' && entry.reason === 'liveness-unknown'), true)
   const tracked = state.scheduler.attempts.find((a) => a.attemptId === firstAction)
-  assert.equal(tracked.state, 'died')
-  assert.equal(tracked.cause, 'crash')
-  assert.equal(tracked.stateAttemptId, state.attempts.find((a) => a.requestId === firstAction).attemptId, 'scheduler attempt links the real durable state attempt')
-  assert.equal(state.events.filter((event) => event.type === 'scheduler.attention').length, 1)
+  assert.notEqual(tracked.state, 'died')
+  assert.equal(state.missions[0].status, 'completed')
   const heldRevision = state.revision
   const reviewerCalls = rt.spawned.filter((a) => a.role === 'reviewer').length
   for (let i = 0; i < 3; i += 1) {
@@ -129,22 +137,23 @@ test('F326-1 reviewer death writes a durable hold blocking reviewer respawn and 
     assert.equal(t.actions.length, 0)
   }
   state = await tower.load()
-  assert.equal(state.revision, heldRevision)
+  assert.equal(state.revision, heldRevision, 'repeated unknown ticks make no unrelated state writes')
   assert.equal(rt.spawned.filter((a) => a.role === 'reviewer').length, reviewerCalls)
-  assert.equal(state.scheduler.attempts.filter((a) => a.role === 'reviewer' && a.missionId === 'M1').length, 1)
-  // An explicit human edit to the held completed mission releases the condition.
+  assert.equal(state.plan.attemptLog.filter((entry) => entry.role === 'reviewer' && entry.missionId === 'M1').length, 1)
+  // An annotation is not an operator ownership decision: it must not clear the
+  // active unknown attempt or auto-spawn a replacement reviewer.
   await hotEditPlan(tower, { expectedRevision: 1, operations: [{ op: 'annotate', missionId: 'M1', note: 'reviewer infrastructure restored; retry' }] })
   state = await tower.load()
-  assert.equal(state.scheduler.holds.length, 0)
   assert.equal(state.missions[0].status, 'completed')
   t = await h.tick()
-  assert.deepEqual(t.actions.map((a) => `${a.missionId}:${a.kind}`), ['M1:spawn-reviewer'])
-  assert.notEqual(t.actions[0].actionId, firstAction)
+  assert.deepEqual(t.actions, [], 'the recorded active reviewer attempt still blocks automatic replacement')
   state = await tower.load()
-  assert.equal(state.scheduler.attempts.filter((a) => a.role === 'reviewer' && a.missionId === 'M1').length, 2)
+  assert.equal(state.plan.attemptLog.find((entry) => entry.attemptId === reviewerAttempt.attemptId).state, 'active')
+  assert.equal(state.plan.attemptLog.filter((entry) => entry.role === 'reviewer' && entry.missionId === 'M1').length, 1)
+  assert.equal(rt.spawned.filter((a) => a.role === 'reviewer').length, reviewerCalls)
 })
 
-test('F326-1 reviewer crash between intent and record writes a hold and is never auto-respawned', async () => {
+test('F326-1/#451 reviewer crash between intent and record keeps the recorded attempt explicitly pending/unknown without a fabricated death/hold or auto-respawn', async () => {
   const h = await awaitingReview()
   const { tower, rt } = h
   const originalSpawn = rt.spawnScheduledAgent.bind(rt)
@@ -153,27 +162,37 @@ test('F326-1 reviewer crash between intent and record writes a hold and is never
   const actionId = t.actions[0].actionId
   let state = await tower.load()
   assert.equal(state.scheduler.pending.length, 1)
+  assert.equal(state.plan.attemptLog.filter((entry) => entry.role === 'reviewer' && entry.missionId === 'M1').length, 1, 'the claim committed its write-ahead durable reviewer attempt')
   t = await h.tick()
-  assert.equal(t.actions.length, 0, 'within grace no duplicate or death fabrication')
+  assert.equal(t.actions.length, 0, 'no duplicate or fabricated death')
   t = await h.tick({ now: h.advance(61_000) })
   state = await tower.load()
-  const hold = state.scheduler.holds.find((entry) => entry.missionId === 'M1')
-  assert.equal(hold?.kind, 'reviewer-crash-no-record')
-  assert.equal(state.scheduler.attempts.find((a) => a.attemptId === actionId).state, 'died')
-  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'reviewer-crash-no-record'), true)
+  const reviewerAttempt = state.plan.attemptLog.find((entry) => entry.role === 'reviewer' && entry.missionId === 'M1')
+  assert.ok(reviewerAttempt)
+  assert.equal(reviewerAttempt.state, 'active')
+  assert.equal(reviewerAttempt.owner, 'scheduler')
+  assert.equal(reviewerAttempt.terminalOutcome, 'unknown')
+  assert.equal(reviewerAttempt.recovery.outcome, 'unknown')
+  assert.equal(reviewerAttempt.recovery.reason, 'runtime-identity-unknown')
   assert.equal(state.scheduler.pending.length, 0)
-  assert.equal(state.scheduler.running.filter((run) => run.role === 'reviewer').length, 0)
+  assert.equal(state.scheduler.holds.some((entry) => entry.missionId === 'M1'), false, 'no reviewer-crash hold fabricated')
+  assert.equal(state.scheduler.attempts.find((a) => a.attemptId === actionId)?.state === 'died', false, 'no scheduler death row fabricated')
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'reviewer-crash-no-record'), false)
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'reviewer-liveness-unknown' && n.missionId === 'M1'), true)
+  assert.equal(state.scheduler.running.filter((run) => run.role === 'reviewer').length, 1)
+  assert.equal(state.scheduler.running.find((run) => run.role === 'reviewer')?.phase, 'unverified')
+  const pendingRevision = state.revision
+  const pendingCalls = rt.spawned.filter((a) => a.role === 'reviewer').length
   for (let i = 0; i < 2; i += 1) {
     t = await h.tick()
     assert.equal(t.actions.length, 0)
   }
   state = await tower.load()
-  assert.equal(state.scheduler.attempts.filter((a) => a.role === 'reviewer' && a.missionId === 'M1').length, 1)
-  await hotEditPlan(tower, { expectedRevision: 1, operations: [{ op: 'resume', missionId: 'M1' }] })
+  assert.equal(state.revision, pendingRevision, 'repeated grace/pending ticks are idempotent')
+  assert.equal(state.plan.attemptLog.filter((entry) => entry.role === 'reviewer' && entry.missionId === 'M1').length, 1)
+  assert.equal(state.plan.attemptLog.find((entry) => entry.attemptId === reviewerAttempt.attemptId).state, 'active')
+  assert.equal(rt.spawned.filter((a) => a.role === 'reviewer').length, pendingCalls)
   rt.spawnScheduledAgent = originalSpawn
-  t = await h.tick()
-  assert.deepEqual(t.actions.map((a) => `${a.missionId}:${a.kind}`), ['M1:spawn-reviewer'])
-  assert.notEqual(t.actions[0].actionId, actionId)
 })
 
 test('F326-6 removing a mission removes it from live dependency targets in the same atomic transaction', async () => {
@@ -337,7 +356,7 @@ test('F326-3 queued merge is superseded when a hot edit invalidates the plan-rev
   assert.deepEqual(t.actions.map((a) => `${a.kind}:p${a.planRevision}`), ['merge:p2'])
 })
 
-test('F326-4 dead worker with a stale active roster row becomes a death record + paused node; verified live is kept', async () => {
+test('F326-4/#451 worker gone/unknown with a stale active roster row becomes blocked/attention under its durable owner; verified live is kept', async () => {
   const harness = await adversarialHarness({ review: { mode: 'off' } })
   const { tower, rt } = harness
   await tower.plan({ missions: [{ title: 'Host liveness', scope: ['src/a.js'], tasks: ['a'] }] })
@@ -362,21 +381,31 @@ test('F326-4 dead worker with a stale active roster row becomes a death record +
   t = await tickScheduler(tower, { now: now += 100 })
   state = await tower.load()
   assert.equal(t.actions.length, 0)
-  assert.equal(state.missions[0].status, 'paused')
-  assert.equal(state.missions[0].pauseCause, 'failure')
-  assert.equal(state.scheduler.running.length, 0)
-  assert.equal(state.scheduler.attempts.find((a) => a.role === 'worker' && a.missionId === 'M1').state, 'died')
-  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-died' && n.missionId === 'M1'), true)
+  // #451: absent/gone liveness is never fabricated into death/pause/retry.
+  const attempt = state.plan.attemptLog.find((entry) => entry.missionId === 'M1')
+  assert.equal(attempt.state, 'active')
+  assert.equal(attempt.owner, 'scheduler')
+  assert.equal(attempt.terminalOutcome, 'unknown')
+  assert.equal(attempt.recovery.outcome, 'unknown')
+  assert.equal(state.missions[0].status, 'active')
+  assert.equal(state.missions[0].pauseCause, undefined)
+  assert.equal(state.scheduler.running.length, 1)
+  assert.equal(state.scheduler.running[0].phase, 'unverified')
+  assert.notEqual(state.scheduler.attempts.find((a) => a.role === 'worker' && a.missionId === 'M1').state, 'died')
+  assert.equal(state.scheduler.blocked.some((entry) => entry.missionId === 'M1' && entry.reason === 'liveness-unknown'), true)
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-liveness-unknown' && n.missionId === 'M1'), true)
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-died'), false)
   assert.equal(state.roster.find((row) => row.name === run.rosterName).state, staleRow.state, 'a stale roster row is not required to change for liveness reconciliation')
-  const deadRevision = state.revision
+  const unknownRevision = state.revision
   t = await tickScheduler(tower, { now: now += 100 })
   state = await tower.load()
   assert.equal(t.actions.length, 0)
-  assert.equal(state.revision, deadRevision, 'dead node is never retried or rewritten by idle ticks')
+  assert.equal(state.revision, unknownRevision, 'repeated unknown observation is never retried or rewritten')
+  assert.equal(state.plan.attemptLog.filter((entry) => entry.missionId === 'M1').length, 1)
   assert.equal(rt.spawned.length, 1)
 })
 
-test('F326-4 unknown/unavailable liveness surfaces unverified, never live proof, and resolves when observation returns', async () => {
+test('F326-4/#451 unknown/unavailable/absent liveness stays unverified and never live proof or a fabricated death', async () => {
   const harness = await adversarialHarness({ review: { mode: 'off' } })
   const { tower, rt } = harness
   await tower.plan({ missions: [{ title: 'Unknown liveness', scope: ['src/a.js'], tasks: ['a'] }] })
@@ -403,17 +432,24 @@ test('F326-4 unknown/unavailable liveness surfaces unverified, never live proof,
   state = await tower.load()
   assert.equal(state.scheduler.running[0].phase, 'running')
   assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-liveness-unknown'), false)
-  // Later confirmed absent from an available observation settles it as dead.
+  // Later an available observation reports the agent absent: #451 never
+  // fabricates death; the same active attempt stays blocked under its owner.
   t = await tickScheduler(tower, { now: now += 100, liveness: { status: 'available', agents: { [agentId]: { state: 'absent' } } } })
   state = await tower.load()
-  assert.equal(state.scheduler.running.length, 0)
-  assert.equal(state.scheduler.running.some((run) => run.phase === 'unverified'), false)
-  assert.equal(state.missions[0].status, 'paused')
-  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-died'), true)
+  assert.equal(state.scheduler.running.length, 1)
+  assert.equal(state.scheduler.running[0].phase, 'unverified')
+  assert.equal(state.missions[0].status, 'active')
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-liveness-unknown'), true)
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-died'), false)
+  const attempt = state.plan.attemptLog.find((entry) => entry.missionId === 'M1')
+  assert.equal(attempt.state, 'active')
+  assert.equal(attempt.owner, 'scheduler')
+  assert.equal(attempt.terminalOutcome, 'unknown')
+  assert.equal(attempt.recovery.outcome, 'unknown')
   assert.equal(rt.spawned.length, 1)
 })
 
-test('F326-4 stale active reviewer roster row absent from Host becomes reviewer-died hold, never left running forever', async () => {
+test('F326-4/#451 stale active reviewer absent from Host stays tracked unverified with attention instead of a fabricated reviewer-died hold', async () => {
   const h = await awaitingReview()
   const { tower, rt } = h
   let t = await h.tick() // reviewer spawn
@@ -424,9 +460,16 @@ test('F326-4 stale active reviewer roster row absent from Host becomes reviewer-
   tower.__planFakeLiveAgents.delete(reviewerRun.agentId)
   t = await h.tick()
   state = await tower.load()
-  assert.equal(state.scheduler.running.filter((run) => run.role === 'reviewer').length, 0)
-  assert.equal(state.scheduler.holds.some((hold) => hold.missionId === 'M1' && hold.kind === 'reviewer-died'), true)
-  assert.equal(state.scheduler.attempts.find((a) => a.role === 'reviewer' && a.missionId === 'M1').state, 'died')
+  assert.equal(state.scheduler.running.filter((run) => run.role === 'reviewer').length, 1)
+  assert.equal(state.scheduler.running.find((run) => run.role === 'reviewer').phase, 'unverified')
+  assert.equal(state.scheduler.holds.some((hold) => hold.missionId === 'M1' && hold.kind === 'reviewer-died'), false)
+  assert.notEqual(state.scheduler.attempts.find((a) => a.role === 'reviewer' && a.missionId === 'M1').state, 'died')
+  const reviewerAttempt = state.plan.attemptLog.find((entry) => entry.role === 'reviewer' && entry.missionId === 'M1')
+  assert.equal(reviewerAttempt.state, 'active')
+  assert.equal(reviewerAttempt.owner, 'scheduler')
+  assert.equal(reviewerAttempt.recovery.outcome, 'unknown')
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'reviewer-liveness-unknown' && n.missionId === 'M1'), true)
+  assert.equal(state.scheduler.blocked.some((entry) => entry.missionId === 'M1' && entry.reason === 'liveness-unknown'), true)
   const revision = state.revision
   for (let i = 0; i < 2; i += 1) {
     t = await h.tick()

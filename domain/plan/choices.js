@@ -272,7 +272,7 @@ export function applyManualOwnershipChoice(state, input) {
  *   worker capacity still decide admission in the normal path).
  * @param {any} plan
  * @param {string} missionId
- * @param {{ now?: number, planRevision?: number, enabled?: boolean }} [options]
+ * @param {{ now?: number, planRevision?: number, enabled?: boolean, pending?: any[] }} [options]
  * @returns {Record<string, any> | null}
  */
 export function schedulerPlanAttemptGate(plan, missionId, options = {}) {
@@ -282,7 +282,42 @@ export function schedulerPlanAttemptGate(plan, missionId, options = {}) {
   const now = Number.isFinite(options?.now) ? Number(options.now) : 0
   const planRevision = Number.isInteger(options?.planRevision) ? options.planRevision : (Number.isInteger(plan.revision) ? plan.revision : 0)
   const attention = (key, kind, reason) => ({ key, kind, missionId, reason, planRevision, at: now })
-  if (latest.state === 'active') return { skip: true }
+  if (latest.state === 'active') {
+    // #451: the durable active attempt is authoritative. A deferred cold-owner
+    // launch keeps its pending wait; only a fresh recorded `live` observation
+    // confirms the same attempt. Anything else is explicit unknown: a
+    // scheduler-owned attempt is blocked with attention and a manual-owned one
+    // keeps its recorded owner with owner-preserved attention. Neither is an
+    // automatic retry/transfer/duplicate and neither is rendered dead.
+    const pending = Array.isArray(options?.pending) ? options.pending : []
+    const marker = pending.find((entry) => entry && entry.actionId === latest.actionId && (entry.kind === 'spawn-worker' || entry.kind === 'spawn-reviewer'))
+    const deferredLaunch = Boolean(marker && marker.deferredAt !== undefined && marker.claimedAt === undefined)
+    if (deferredLaunch) return { skip: true, pendingLaunch: true }
+    const observed = isObject(latest.recovery) ? latest.recovery : null
+    if (observed && observed.outcome === 'live') return { skip: true }
+    const reasonText = observed ? `${String(observed.outcome)} (${String(observed.reason)})` : 'unknown (no fresh observation recorded)'
+    const observedAtText = observed && Number.isFinite(observed.observedAt) ? ` observedAt=${String(observed.observedAt)}` : ''
+    if (latest.owner === 'manual') {
+      return {
+        skip: true,
+        attention: attention(
+          `manual-owner-preserved:${missionId}:${latest.attemptId}`,
+          'manual-owner-preserved-liveness-unknown',
+          `manual-owned attempt ${latest.attemptId} on ${missionId} is still active under its recorded manual owner; liveness is ${reasonText}${observedAtText}. The durable owner is preserved, no duplicate spawn or scheduler claim is created, and explicit operator handling is required (agent.interrupt then agent.confirmStop before any #450 return/release choice or fresh authorised replacement)`,
+        ),
+      }
+    }
+    const kind = latest.role === 'reviewer' ? 'reviewer-liveness-unknown' : 'worker-liveness-unknown'
+    return {
+      block: 'liveness-unknown',
+      detail: `scheduler-owned attempt ${latest.attemptId} on ${missionId} is active with ${reasonText}${observedAtText}; the durable owner and attempt id are preserved and the node is blocked with attention, never automatically retried, replaced or duplicated — an explicit operator decision is required`,
+      attention: attention(
+        `${kind}:${missionId}:${latest.actionId || latest.attemptId}`,
+        kind,
+        `scheduler cannot confirm that ${latest.role} attempt ${latest.attemptId} on ${missionId} is live (${reasonText}${observedAtText}); the run stays unverified/blocked under its durable owner and is never treated as dead, retried, respawned or duplicated — an explicit operator decision is required`,
+      ),
+    }
+  }
   if (latest.state === 'fenced') {
     const choice = planAttemptOwnershipChoice(latest)
     if (choice) {

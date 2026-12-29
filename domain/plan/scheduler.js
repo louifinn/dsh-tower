@@ -3,23 +3,12 @@ import { shapeFor } from '../shapes/index.js'; import { hasDependencyPath } from
 import { isWorkerRole, isReviewerRole } from '../roles.js'
 import { scopesOverlap } from '../scope.js'
 import { isReviewExempt, reviewsForBranch, latestReview } from '../integration/review.js'
-import {
-  ensurePlanState,
-  ensureSchedulerState,
-  syncPlanState,
-  isPlainObject,
-  boundPlanText,
-  planDigest,
-  SCHEDULER_NEEDS_HUMAN_LIMIT,
-  SCHEDULER_QUEUE_LIMIT,
-  SCHEDULER_ACTIONS_PER_TICK,
-  SCHEDULER_STARVATION_TICKS,
-  SCHEDULER_HISTORY_LIMIT,
-} from './state.js'
+import { ensurePlanState, ensureSchedulerState, syncPlanState, isPlainObject, boundPlanText, planDigest, SCHEDULER_NEEDS_HUMAN_LIMIT, SCHEDULER_QUEUE_LIMIT, SCHEDULER_ACTIONS_PER_TICK, SCHEDULER_STARVATION_TICKS, SCHEDULER_HISTORY_LIMIT } from './state.js'
 import { planReviewGate } from './review.js'
 import { boundSchedulerActionBlocker, evaluateReviewEvidence } from './evidence.js'
 import { activePlanAttemptForNode, countUnrosteredManualLiveAttempts, planAttemptHasConfirmedStop, schedulerClaimOwnershipBlocker, unresolvedManualPlanHold } from './ownership.js'; import { schedulerPlanAttemptGate } from './choices.js'; import { planAttemptOwnershipChoice } from './attempt-choices.js'
 import { LIVE_ROSTER, latestRosterRow, raiseAttention, boundList, dependencySatisfied, activeSchedulerHold, livenessEntry, normalizeLivenessObservation, mergeJobBlockReason, nodeMeta } from './reconcile.js'
+import { PLAN_RECOVERY_SOURCE_CATALOG, normalizeRecoveryObservation, planRecoveryObservationTargets, recoveryObservationFromLiveness } from './recovery.js'
 export { dependencySatisfied } from './reconcile.js'
 const GATE_BLOCKED_FAILURE = 'gate-blocked'
 /** @param {string} id @returns {number} */
@@ -308,15 +297,22 @@ export function evaluateScheduler(draft, options) {
     // Terminal success states need no scheduler step.
     if (mission.status === 'merged' || mission.status === 'abandoned') continue
     if (mission.status === 'completed' && shape.canMerge === false) continue
-    // F368-2: a fenced current attempt preempts the run skip (a surviving live run blocks dupes until liveness settles).
-    const fencedCurrentAttempt = activePlanAttemptForNode(plan, mission.id)?.state === 'fenced'; const run = runningByMission.get(mission.id)
-    if (run && !fencedCurrentAttempt) {
+    // F368-2/#451: fenced or non-live active durable attempts surface before any surviving run skip; deferred launches keep their re-proposal path.
+    const currentAttempt = activePlanAttemptForNode(plan, mission.id); const run = runningByMission.get(mission.id)
+    const attemptGate = schedulerPlanAttemptGate(plan, mission.id, { now, planRevision, pending: scheduler.pending })
+    const activeNeedsSurface = Boolean(currentAttempt && currentAttempt.state === 'active' && attemptGate && (attemptGate.block || attemptGate.attention))
+    if (run && currentAttempt?.state !== 'fenced' && !activeNeedsSurface) {
       const deferred = (scheduler.pending ?? []).find((entry) => entry && entry.actionId === (run.actionId ?? run.attemptId))
       if (deferred && deferred.deferredAt !== undefined && deferred.claimedAt === undefined) actions.push({ actionId: deferred.actionId, kind: deferred.kind, missionId: deferred.missionId, role: deferred.role, planRevision: deferred.planRevision })
       continue
     }
-    const attemptGate = schedulerPlanAttemptGate(plan, mission.id, { now, planRevision }); if (attemptGate?.skip) continue
-    if (attemptGate?.block) { block(mission.id, attemptGate.block, attemptGate.detail); if (attemptGate.attention) raiseAttention(scheduler, attemptGate.attention, ctx, attention); continue }
+    if (attemptGate?.attention) raiseAttention(scheduler, attemptGate.attention, ctx, attention)
+    if (attemptGate?.block) { block(mission.id, attemptGate.block, attemptGate.detail); continue }
+    if (attemptGate?.skip) {
+      const deferred = (scheduler.pending ?? []).find((entry) => entry && entry.missionId === mission.id && entry.deferredAt !== undefined && entry.claimedAt === undefined)
+      if (deferred && !scheduler.running.some((entry) => entry && entry.actionId === deferred.actionId)) actions.push({ actionId: deferred.actionId, kind: deferred.kind, missionId: deferred.missionId, role: deferred.role, planRevision: deferred.planRevision })
+      continue
+    }
     if (mission.status === 'active') {
       // In progress (immutable) without a live tracked run: surface, never duplicate.
       block(mission.id, 'in-progress-unowned', 'mission is active but has no live roster worker; reconcile or resume it, the scheduler never spawns a second worker for an active mission')
@@ -655,6 +651,7 @@ export function evaluateScheduler(draft, options) {
     role: run.role,
     actionId: run.actionId ?? run.attemptId ?? null,
     attemptId: run.attemptId ?? null,
+    ...(run.planAttemptId ? { planAttemptId: run.planAttemptId } : {}),
     ...(run.stateAttemptId ? { stateAttemptId: run.stateAttemptId } : {}),
     rosterName: run.rosterName ?? null,
     agentId: run.agentId ?? null,
@@ -762,11 +759,14 @@ function rowStillActive(row, blocked, planGate, scheduler, draft, pausedWorkflow
   // Any needs-human row backed by a durable scheduler hold stays active until
   // an explicit resume/edit removes that hold (or advances mission.updatedAt).
   if (mission && (scheduler.holds ?? []).some((hold) => hold && hold.missionId === mission.id && hold.kind === kind && activeSchedulerHold({ holds: [hold] }, mission))) return true
-  if (kind === 'worker-liveness-unknown') {
-    return (scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isWorkerRole(run.role) && run.phase === 'unverified')
-  }
-  if (kind === 'reviewer-liveness-unknown') {
-    return (scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isReviewerRole(run.role) && run.phase === 'unverified')
+  if (kind === 'worker-liveness-unknown' || kind === 'reviewer-liveness-unknown' || kind === 'manual-owner-preserved-liveness-unknown') {
+    const activeAttempt = activePlanAttemptForNode(draft.plan, row.missionId)
+    if (activeAttempt && activeAttempt.state === 'active') {
+      const live = Boolean(activeAttempt.recovery && activeAttempt.recovery.outcome === 'live')
+      return kind === 'manual-owner-preserved-liveness-unknown' ? activeAttempt.owner === 'manual' && !live : activeAttempt.owner === 'scheduler' && !live
+    }
+    if (kind === 'manual-owner-preserved-liveness-unknown') return false
+    return (scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && (kind === 'worker-liveness-unknown' ? isWorkerRole(run.role) : isReviewerRole(run.role)) && run.phase === 'unverified')
   }
   if (kind === 'agent-liveness-unknown') return Boolean(mission && mission.status === 'active' && !(scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isWorkerRole(run.role)) && latestRosterRow(draft, mission.id, 'worker'))
   if (kind === 'plan-attempt-terminating') { const fenced = activePlanAttemptForNode(draft.plan, row.missionId); return Boolean(fenced && fenced.state === 'fenced' && !planAttemptHasConfirmedStop(fenced) && !planAttemptOwnershipChoice(fenced)) } if (kind === 'plan-attempt-stopped') { const fenced = activePlanAttemptForNode(draft.plan, row.missionId); return Boolean(fenced && fenced.state === 'fenced' && planAttemptHasConfirmedStop(fenced) && !planAttemptOwnershipChoice(fenced)) } if (kind === 'manual-claim-released') return blocked.some((entry) => entry.missionId === row.missionId && (entry.reason === 'released-without-retry' || entry.reason === 'ownership-released')); if (kind === 'manual-attempt-held') return Boolean(draft.plan && unresolvedManualPlanHold(draft.plan, row.missionId))

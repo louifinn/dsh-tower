@@ -349,7 +349,10 @@ test('a manual-owned planned node with free capacity is still never scheduled, w
     assert.equal(taken.ok, true, taken.output)
     assert.equal(taken.fields.transferred, true)
     let state = await harness.tower.load({ persist: true })
-    const frozenAttemptLog = JSON.stringify(state.plan.attemptLog)
+    // #451 adds an additive liveness-observation overlay on active attempts;
+    // ownership/frozen input/history remain immutable across the observation.
+    const withoutRecoveryOverlay = (log) => JSON.stringify(log.map(({ recovery, ...attempt }) => attempt))
+    const frozenAttemptLog = withoutRecoveryOverlay(state.plan.attemptLog)
     assert.equal(state.missions.find((mission) => mission.id === 'M1').status, 'planned')
     assert.equal(state.plan.attemptLog.length, 1)
     assert.equal(state.plan.attemptLog[0].owner, 'manual')
@@ -362,7 +365,10 @@ test('a manual-owned planned node with free capacity is still never scheduled, w
     assert.equal(tick.actions.some((entry) => entry.missionId === 'M1'), false)
     assert.equal(harness.subagents.activations.length, 0, 'no replacement worker was launched for the manual-owned node')
     state = await harness.tower.load({ persist: true })
-    assert.equal(JSON.stringify(state.plan.attemptLog), frozenAttemptLog)
+    assert.equal(withoutRecoveryOverlay(state.plan.attemptLog), frozenAttemptLog)
+    assert.equal(state.plan.attemptLog[0].owner, 'manual')
+    assert.equal(state.plan.attemptLog[0].state, 'active')
+    assert.equal(state.plan.attemptLog[0].recovery?.outcome, 'unknown', 'the fresh observation records unknown liveness, never a fabricated death')
     assert.equal(state.scheduler.pending.some((entry) => entry.missionId === 'M1'), false)
 
     // An independent ready node still advances in the remaining slot.

@@ -2295,6 +2295,122 @@ export interface PlanAttemptInputSnapshot {
 }
 
 /**
+ * #451: outcome vocabulary of a fresh recovery observation for an active plan
+ * attempt. There is deliberately no `dead`, `gone` or `stopped` value: absence,
+ * unavailability, an empty/non-authoritative catalog, a timeout/error or a
+ * restart never proves death/stop. `live` is recorded only from a fresh
+ * authoritative Host observation bound to the durable runtime identity and
+ * explicitly reporting the child `running`.
+ */
+export type PlanRecoveryOutcome = 'live' | 'unknown'
+
+/** #451: bounded Host observation sources accepted for an in-place recovery observation. */
+export type PlanRecoverySource = 'host.subagent-catalog.listDescendants' | 'host.agent-registry'
+
+/**
+ * #451: additive in-place recovery observation overlay on a durable attempt
+ * record (`attempt.recovery`). Only active attempts are updated, and only on an
+ * outcome transition (`unknown` -> `live` or `live` -> `unknown`); repeated
+ * identical observations are no-ops. The record contains bounded identifiers
+ * and clock instants only — never raw prompts, output, transcripts or secrets.
+ * `observedAt` is the clock instant of the fresh Host observation and
+ * `recordedAt` the state-transaction instant; `recordedAt >= observedAt`.
+ */
+export interface PlanAttemptRecoveryObservation {
+  outcome: PlanRecoveryOutcome
+  /** Bounded reason token such as `catalog-activity-running`, `catalog-activity-inactive`, `catalog-agent-absent`, `catalog-non-authoritative`, `catalog-unavailable`, `runtime-identity-unknown`. */
+  reason: string
+  source: PlanRecoverySource
+  observedAt: number
+  recordedAt: number
+}
+
+/**
+ * #451: recovery statuses in the wall-clock-independent `recovery` projection
+ * of `mission.planDag` / `mission.schedulerStatus`:
+ * - `terminal`: immutable accepted terminal history; later liveness ignored.
+ * - `fenced-confirmed` / `fenced-terminating`: permanently non-owning fenced
+ *   attempt; confirmed stop only with valid Host evidence, otherwise
+ *   terminating/draining with attention.
+ * - `live-confirmed`: fresh observation confirms the SAME recorded active
+ *   attempt alive under its durable owner/id (`live confirmed same attempt`).
+ * - `blocked-attention`: scheduler-owned active attempt with gone/unknown
+ *   liveness; blocked with attention, never auto-retried/replaced/duplicated.
+ * - `owner-preserved-unknown`: manual-owned active attempt with gone/unknown
+ *   liveness; durable owner/id preserved with owner-preserved attention.
+ * - `pending-start`: recorded write-ahead scheduler attempt with no runtime
+ *   identity awaiting a cold-owner deferred launch (explicit pending/unknown).
+ * - `pending-no-attempt`: pending scheduler intent with no durable attempt; it
+ *   confers no ownership and is revalidated/discarded by the scheduler.
+ */
+export type PlanRecoveryStatus =
+  | 'terminal'
+  | 'fenced-confirmed'
+  | 'fenced-terminating'
+  | 'live-confirmed'
+  | 'blocked-attention'
+  | 'owner-preserved-unknown'
+  | 'pending-start'
+  | 'pending-no-attempt'
+
+/** #451: bounded observation summary shown for a recovery entry (never raw Host content). */
+export interface PlanRecoveryObservationSummary {
+  outcome: PlanRecoveryOutcome | null
+  reason: string
+  source?: PlanRecoverySource
+  observedAt?: number
+  recordedAt?: number
+  recorded?: boolean
+}
+
+/** #451: one node's derived recovery entry (`mission.planDag.recovery[missionId]` / `mission.schedulerStatus.recovery[missionId]`). */
+export interface PlanRecoveryState {
+  status: PlanRecoveryStatus
+  /** Human-readable status label (`live confirmed same attempt`, `owner preserved / liveness unknown`, `blocked/attention`, `fenced/confirmed`, `pending no attempt`, ...). */
+  label: string
+  attemptId: string | null
+  missionId?: string
+  role: PlanAttemptRole | null
+  owner: PlanAttemptOwner | null
+  attemptState?: PlanAttemptState | 'none'
+  /** True only when this entry currently represents durable attempt ownership (active attempt); false for pending intent/fenced/terminal history. */
+  /** Omitted on active attempts (implied ownership) and terminal history; explicit false on pending/fenced entries. */
+  ownership?: boolean
+  liveConfirmed: boolean
+  unknown: boolean
+  /** Omitted on pending-only entries; true for durable owners/terminal/fenced history. */
+  ownerPreserved?: boolean
+  /** True only where the node is scheduler-blocked or fenced/terminal release-barriered. */
+  blocked?: boolean
+  attention?: boolean
+  /** Always false for recovery: neither scheduler nor observer ever auto-retries/replaces. */
+  autoRetry: false
+  terminalOutcome?: Exclude<PlanAttemptOutcome, 'unknown'>
+  terminalReceiptId?: string | null
+  /** Fenced status overlay: confirmed stop is evidence on an attempt that remains fenced, never completion. */
+  confirmed?: boolean
+  stopStatus?: 'confirmed-stopped' | 'terminating-unconfirmed'
+  condition?: 'stopped' | 'terminating/draining'
+  /** #450 explicit release choice preserved on terminal history. */
+  ownershipChoice?: PlanAttemptOwnershipChoice
+  schedulerEligible?: boolean
+  observation: PlanRecoveryObservationSummary
+  pendingIntent?: {
+    actionId: string
+    kind: 'spawn-worker' | 'spawn-reviewer'
+    role?: PlanAttemptRole
+    planRevision?: number
+    deferredAt?: number
+    claimedAt?: number
+  }
+  /** Legal next action/guidance; contains no operator identity, reason or raw Host content. */
+  nextAction: string
+}
+
+/** #451: role-projected recovery map keyed by mission id (non-operators see only visible own attempts). */
+export type PlanRecoveryView = Record<string, PlanRecoveryState>
+
+/**
  * #445/#446/#447: one immutable authoritative attempt in `PlanStateRecord.attemptLog[]`.
  * `source` is the origin owner recorded by the acquire action (`scheduler` for a
  * claimed launch, `manual` for manual spawn/wake/warm-resume/unstarted takeover).
@@ -2338,6 +2454,8 @@ export interface PlanAttemptRecord {
   terminalReceipt?: PlanAttemptTerminalReceipt
   /** #448: append-only quarantined late/conflicting/non-owning history on fenced or terminal attempts only. */
   quarantine?: PlanAttemptQuarantineRecord[]
+  /** #451: last conclusive fresh-observation overlay on an active attempt (historical on fenced/terminal; terminal immutable). */
+  recovery?: PlanAttemptRecoveryObservation
   runtimeRefs: PlanAttemptRuntimeRefs
   dispatchOutcome: PlanAttemptDispatchOutcome
 }
@@ -2359,6 +2477,10 @@ export type PlanAttemptMetadata = Pick<PlanAttemptRecord, 'attemptId' | 'mission
   /** #450: explicit operator choice recorded on a held manual attempt (no operator narrative exposed here). */
   ownershipChoice?: PlanAttemptOwnershipChoice
   ownershipChoiceAt?: number
+  /** #451: bounded last-observation overlay (outcome/reason/time only; never raw Host content). */
+  recoveryOutcome?: PlanRecoveryOutcome
+  recoveryReason?: string
+  recoveryObservedAt?: number
   terminalReceiptId?: string
   quarantineCount?: number
 }
