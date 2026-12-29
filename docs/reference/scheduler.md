@@ -1753,7 +1753,7 @@ attempt is their own visible attempt; pending-only entries are operator-only).
 | Active scheduler-owned attempt + gone/unknown/unreadable/empty/non-authoritative observation | `blocked-attention` (`blocked/attention`) | Durable owner/id preserved (`owner:"scheduler"`, `unknown:true`, `ownerPreserved:true`, `blocked:true`, `attention:true`, `liveConfirmed:false`), observation outcome/reason/time recorded, node blocked with reason `liveness-unknown`, attention kind `worker-liveness-unknown`/`reviewer-liveness-unknown` and tracked run phase `unverified`. Never auto-retried, replaced, respawned or duplicated on repeated ticks. When the attempt has a known runtime identity **and** a roster row bound to it, the legal next action is an explicit operator decision: `agent.takeover` (transfers the same scheduler attempt in place to manual) or `agent.interrupt` then `agent.confirmStop`, followed by a fresh `agent.spawn`/`agent.takeover` replacement or, once manual-owned and held, a valid #450 release choice. A proven never-launched scheduler claim emits only the `agent.cancelUnlaunchedAttempt` operator action (below); an identity-less attempt that may have requested a Host activation emits no generic takeover/interrupt+confirmStop advice, only the identity-less limitation. |
 | Active manual-owned attempt + fresh bound catalog `running` | `live-confirmed` (`live confirmed same attempt`) | Durable manual owner and same attempt id continue; never scheduler-claimed/adopted/duplicated. `owner:"manual"`, `liveConfirmed:true`, `unknown:false`; normal completion releases ownership as #448. |
 | Active manual-owned attempt + gone/unknown/unreadable/empty/non-authoritative observation | `owner-preserved-unknown` (`owner preserved / liveness unknown`) | Durable manual owner/id remains on the record (`owner:"manual"`, `unknown:true`, `ownerPreserved:true`, `attention:true`, `blocked:false`, `liveConfirmed:false`) with owner-preserved attention kind `manual-owner-preserved-liveness-unknown`; no duplicate spawn, no scheduler claim, never rendered dead/gone/not-running. Only fresh authoritative proof or an explicit authorised operator action resolves. When the attempt has a known runtime identity and a roster row bound to it, the legal next actions are `agent.interrupt` on that bound roster identity, then `agent.confirmStop` from fresh authoritative Host evidence, after which existing #450 `agent.returnForRetry`/`agent.releaseWithoutRetry`/`agent.releaseOwnership` or a fresh authorised replacement are the only return/release paths; active attempts still refuse direct release with `plan-attempt-active` (no parallel retry path). Identity-less limitation: with no recorded runtime/roster identity, `agent.interrupt` fencing and `agent.confirmStop` evidence cannot bind, so the entry states that limitation (no generic verbs are advertised) and the durable owner/attempt stay preserved with attention, never duplicated or auto-retried. The persisted scheduler attention (`needsHuman`/attention kind `manual-owner-preserved-liveness-unknown`) follows the same bindability rule from the state-aware evaluator: a bound runtime/roster identity keeps the legal `agent.interrupt` on the bound roster row then `agent.confirmStop` guidance (never `agent.takeover` for an already manual attempt); an identity-less manual attempt states that its durable manual owner and attempt id are preserved, that no bindable runtime/roster identity is recorded so it cannot be fenced or confirmed from Host evidence, and names no unusable verb. |
-| Recorded active attempt with no runtime identity yet (scheduler) | `pending-start` for a deferred cold-owner launch, otherwise `blocked-attention` with reason `runtime-identity-unknown` | Claim/start wrote the attempt before any Host identity existed: never fabricated dead, never duplicated, never auto-retried. A deferred cold-owner pending marker keeps its same action id/attempt id until a live launch records the runtime identity. A **proven never-launched** scheduler claim (#451 F370-1) stays `blocked-attention` but exposes `neverLaunchedProof` (`no-operational-attempt` or `operational-attempt-without-reservation`) and `operatorAction: { method:"agent.cancelUnlaunchedAttempt", args:{ attemptId } }`; only that tower-only verb may resolve it (see below). When a roster reservation or recorded runtime binding means a Host activation may have been requested, the claim is **not** provable never-launched: no cancellation verb or generic takeover/interrupt+confirmStop advice is advertised and the attempt stays blocked/attention with durable owner/id preserved and the identity-less limitation in `nextAction`. |
+| Recorded active attempt with no runtime identity yet (scheduler) | `pending-start` for a deferred cold-owner launch, otherwise `blocked-attention` with reason `runtime-identity-unknown` | Claim/start wrote the attempt before any Host identity existed: never fabricated dead, never duplicated, never auto-retried. A deferred cold-owner pending marker keeps its same action id/attempt id until a live launch records the runtime identity. A **proven never-launched** scheduler claim (#451 F370-1) stays `blocked-attention` but exposes `neverLaunchedProof` (`no-operational-attempt` or `operational-attempt-without-reservation`) and `operatorAction: { method:"agent.cancelUnlaunchedAttempt", args:{ attemptId } }`; only that tower-only verb may resolve it (see below). When a roster reservation, a recorded durable activation-request intent (`activationRequestedAt`) or a recorded runtime binding means a Host activation may have been requested, the claim is **not** provable never-launched: no cancellation verb or generic takeover/interrupt+confirmStop advice is advertised and the attempt stays blocked/attention with durable owner/id preserved and the identity-less limitation in `nextAction`. |
 | Recorded active manual attempt with no runtime identity yet | `owner-preserved-unknown` with reason `runtime-identity-unknown` | Same manual owner/id retained; explicit observation unknown; no duplicate launch. `nextAction` is the identity-less limitation (no bound runtime/roster identity; cannot be fenced or confirmed from Host evidence; owner preserved, never duplicate/auto-retry/release while active); no generic resolving verb is advertised. |
 | Pending scheduler spawn intent with no durable attempt | `pending-no-attempt` (`pending no attempt`) | Not ownership (`ownership:false`, `attemptId:null`, `owner:null`, `pendingIntent` metadata). Reconcile discards an expired never-started unclaimed intent or an orphaned claimed marker with bounded activity only — it never fabricates a durable attempt, death row, hold or node pause and never leaves it blocking forever; a pure read shows it under its own status meanwhile. A cold-owner deferred marker stays pending under its existing action id. Resume/normal scheduling later makes a fresh decision under normal gates. |
 
@@ -1785,18 +1785,36 @@ Exact proof required (verified under the state lock; the same pure predicate
 - `operational-attempt-without-reservation`: the linked operational attempt is
   still `started` with no recorded ending (`endedAt` is `null`, as the real
   `beginAttemptInState` always writes while open), no child `agentId`, no
-  failure `cause`/`code` marker, and no roster row in any state exists for the
-  attempt id or its dispatch roster name. The real `beginAttempt` link path
-  records the operational attempt id and dispatch roster name in
+  failure `cause`/`code` marker, **no durable activation-request intent**
+  (`activationRequestedAt` is absent or `null`), and no roster row in any state
+  exists for the attempt id or its dispatch roster name. The real `beginAttempt`
+  link path records the operational attempt id and dispatch roster name in
   `runtimeRefs` and sets `dispatchOutcome:"accepted"`; that linked shape is
-  expected here and does not prove activation. `reserveRoster` is durably
-  written BEFORE any Host activation call, and reaping a reservation ends the
-  operational attempt, so activation was never requested.
+  expected here and does not prove activation.
+- Activation-request intent (F370-5): before invoking Host `startActivation` on
+  either the routing-fallback branch or the direct branch, the spawn flow
+  durably writes `activationRequestedAt` (a finite non-negative timestamp) on
+  the open operational attempt row in its own validated state transaction
+  (`app/activation-request.js`). The row is never pruned while `started`, and
+  the marker survives roster rollback, so only the **absence** of this marker
+  (together with no reservation/ending/child/runtime identity) can establish
+  that activation was never requested. `reserveRoster` alone proves nothing:
+  refusal rollback can delete the reserved row while the Host call was already
+  in flight. When refusal rollback releases this spawn's reservation it also
+  settles the linked open operational row as ended/`cancelled` (and terminalizes
+  its linked plan attempt through the first-wins arbiter) in the SAME durable
+  state write, so a started-without-row shape is not left behind; no Host stop
+  is fabricated.
 - Anything else fails closed (`plan-attempt-not-proven-unlaunched`): a recorded
   runtime identity, a real ending (finite numeric `endedAt`, or any non-null
-  ending value), an ended/failed or child-bound operational attempt, a roster
-  reservation row (a Host activation may have been requested), or an ambiguous
-  operational attempt. Manual-owned (`plan-attempt-not-scheduler-owned`), fenced, terminal,
+  ending value), an ended/failed or child-bound operational attempt, any
+  recorded activation-request intent value including malformed values
+  (`activation-request-recorded`), a roster reservation row (a Host activation
+  may have been requested), or an ambiguous operational attempt. An
+  identity-less claim with recorded activation intent remains blocked/attention
+  with durable owner/id preserved; no unsafe cancel, takeover, interrupt or
+  confirmStop verb is advertised, and fresh Host observation or the #449/#450
+  identity-bound operator paths apply. Manual-owned (`plan-attempt-not-scheduler-owned`), fenced, terminal,
   stale/non-current, missing and ineligible-node attempts are refused with no
   state/revision/activity mutation; non-tower callers are refused by the ACL
   and domain with `not-authorized`. `attemptId` is required; `reason` is a
@@ -1809,7 +1827,10 @@ actor/role = the tower operator, bounded `evidenceRefs:["operator:<ref>"]`),
 `dispatchOutcome` is never rewritten into fabricated success/failure, and one
 `ownershipHistory` action is appended as the last entry:
 `{ action:"cancel-unlaunched", owner:"scheduler", previousOwner:"scheduler",
-actor, role, at, ref, reason, proof }`. The stale claimed pending marker for
+actor, role, at, ref, reason, proof, operationalSettlement? }`. The normalized
+operational settlement facts are persisted on that ownership action itself
+when a linked row was settled, not derived from the bounded operational ledger.
+The stale claimed pending marker for
 that action is removed and derived `scheduler.running`/tracked rows for the
 attempt are ended as `cancelled` with bounded detail; state revision increments
 and one actor-neutral activity row is recorded. For the real `beginAttempt`
@@ -1829,8 +1850,12 @@ never be reclassified as a crash death. It is not a #450 manual release and
 does not apply to held manual claims.
 
 Idempotence and follow-up: an identical repeat returns the existing receipt with
-`duplicate:true`, `changed:false`, the same `operationalSettlement` and zero
-state/activity writes. After the
+`duplicate:true`, `changed:false`, the same `receiptId`, the same
+`operationalSettlement` and zero state/activity writes. Because the settlement
+is persisted on the ownership action, the replay stays identical even after the
+ended operational row is pruned from `state.attempts` (more than 500 ended
+rows); a claim-only cancellation has no `operationalSettlement` on its action
+and both its first receipt and replay return `null`. After the
 cancellation the public recovery entry is `terminal` with
 `resolution:"cancel-unlaunched"`, `schedulerEligible:true`, `blocked:false`,
 `attention:false` and no `operatorAction`; ordinary scheduler policy may on a
@@ -1838,10 +1863,13 @@ later tick decide a fresh attempt (new action/attempt id and current snapshot)
 under the existing dependency/gate/pause/capacity policy, or the operator may
 pause/hot-edit first. The verb itself never mints that replacement.
 
-Limitation: an identity-less scheduler claim with a roster reservation or other
-evidence that a Host activation may have been requested is not "proven never
-launched" and is refused; it remains blocked/attention with its durable owner
-and attempt id preserved, never duplicated or fabricated dead. An identity-less
+Limitation: an identity-less scheduler claim with a durable activation-request
+intent, a roster reservation or other evidence that a Host activation may have
+been requested is not "proven never launched" and is refused; it remains
+blocked/attention with its durable owner and attempt id preserved, never
+duplicated, never auto-retried and never fabricated dead. This conservative
+blocked window after recorded activation intent is intentional: no public verb
+can safely fence or cancel an identity-less worker that may exist. An identity-less
 manual attempt remains owner-preserved unknown: it cannot bind interrupt or
 confirmStop from Host evidence, and takeover of an already manual-owned attempt
 is refused (`plan-attempt-already-manual`), so no unusable verb is advertised.
@@ -1879,9 +1907,10 @@ is refused (`plan-attempt-already-manual`), so no unusable verb is advertised.
   `agent.cancelUnlaunchedAttempt` (recovery of a proven never-launched
   scheduler claim; not a registered model tool), the durable audited
   `cancel-unlaunched` ownership action with atomic settlement of the linked
-  never-launched operational row and additive
-  `operationalSettlement` receipt projection, and updated type declarations/
-  regenerated facade reference/EN+ZH operator docs. #452 legacy resolution and
+  never-launched operational row and additive persisted
+  `operationalSettlement` action/receipt projection, the additive durable
+  `activationRequestedAt` intent marker on operational attempt rows, and updated
+  type declarations/regenerated facade reference/EN+ZH operator docs. #452 legacy resolution and
   #454 broader role-separated audit/doctor work remain later tickets.
 
 ## Limits, migration and known boundaries

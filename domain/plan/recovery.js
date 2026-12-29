@@ -282,16 +282,22 @@ export function evaluatePlanAttemptRecoveryObservation(attempt, observation) {
  *   any Host `startActivation`, so nothing could have been launched.
  * - `operational-attempt-without-reservation`: the linked operational attempt is
  *   still `started`, carries only the null ending/failure fields written by
- *   `beginAttempt` (`endedAt:null`, no cause/code) and has no child id; no roster
- *   row (any state) exists for the attempt id or its dispatch name. The real
- *   `beginAttempt -> linkPlanAttemptRuntimeInState` write makes the plan
- *   attempt's `dispatchOutcome` `accepted` and records the operational id and
- *   dispatch roster name, so this branch recognizes exactly that linked shape.
- *   `reserveRoster` is durably written before any Host activation call, and
- *   reaping a reservation ends the operational attempt.
+ *   `beginAttempt` (`endedAt:null`, no cause/code), has no child id AND has no
+ *   durable activation-request intent marker (`activationRequestedAt` absent or
+ *   null); no roster row (any state) exists for the attempt id or its dispatch
+ *   name. The real `beginAttempt -> linkPlanAttemptRuntimeInState` write makes
+ *   the plan attempt's `dispatchOutcome` `accepted` and records the operational
+ *   id and dispatch roster name, so this branch recognizes exactly that linked
+ *   shape. `app/activation-request.js` durably writes the intent marker on this
+ *   row BEFORE every Host `startActivation` call, and the marker survives
+ *   roster rollback; absence of a reservation alone is NOT proof (refusal
+ *   rollback can delete the reserved row while activation is in flight). Only
+ *   the absence of both the marker and every other launch signal proves that
+ *   no activation was ever requested.
  * A recorded runtime agent/token, a real ending (`endedAt` finite number), an
- * ended/failed operational row, a bound child or any roster reservation makes
- * the proof fail closed: activation may have been requested.
+ * ended/failed operational row, a bound child, any roster reservation OR any
+ * activation-request marker value (including malformed values) makes the proof
+ * fail closed: activation may have been requested.
  * @param {Record<string, any>} state
  * @param {Record<string, any>} attempt
  * @returns {{ proven: true, proof: 'no-operational-attempt' | 'operational-attempt-without-reservation' } | { proven: false, reason: string }}
@@ -321,6 +327,13 @@ export function planAttemptNeverLaunchedEvidence(state, attempt) {
   const hasRecordedEnding = operational.endedAt !== undefined && operational.endedAt !== null
   if (operational.state !== 'started' || hasRecordedEnding || nonEmpty(operational.agentId) || nonEmpty(operational.cause) || nonEmpty(operational.code)) {
     return { proven: false, reason: 'operational-attempt-ended-or-bound' }
+  }
+  // F370-5 R495: durable Host activation-request intent is written before any
+  // `startActivation` call and survives roster rollback. Its presence (even a
+  // malformed value) means a worker may have been started: never prove
+  // never-launched and never allow unsafe cancellation.
+  if (operational.activationRequestedAt !== undefined && operational.activationRequestedAt !== null) {
+    return { proven: false, reason: 'activation-request-recorded' }
   }
   if (operational.planAttemptId !== attempt.attemptId || refs.operationalAttemptId !== operational.attemptId) {
     return { proven: false, reason: 'operational-attempt-unlinked' }

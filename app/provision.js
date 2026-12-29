@@ -576,6 +576,7 @@ export function refundRollbackFacts(refusal, rollback) {
  *   missionId: string,
  *   name: string,
  *   reservationId?: string,
+ *   attemptId?: string,
  *   placement?: { created?: boolean, worktree?: any, sandbox?: any, provisioning?: string, worktreeCreated?: boolean, worktreeCreatedAt?: number | null } | null,
  * }} input
  * @returns {Promise<Record<string, string>>}
@@ -587,6 +588,7 @@ export async function rollbackSpawnWrites(tower, input) {
     missionId: input.missionId,
     name: input.name,
     reservationId: input.reservationId,
+    ...(typeof input.attemptId === 'string' && input.attemptId.length > 0 ? { attemptId: input.attemptId } : {}),
   }).catch((error) => ({ released: false, reason: String(error?.message ?? error).slice(0, 160) }))
   facts.reservation = reservation.released === true ? 'released' : `kept: ${reservation.reason ?? 'unknown reason'}`
 

@@ -7,10 +7,14 @@
 // #450 choices refuse active attempts. This module provides the one explicit
 // tower-operator-only resolution, allowed ONLY when durable write order proves
 // no Host activation could have been requested (see
-// `planAttemptNeverLaunchedEvidence`). In the real `beginAttempt`-before-
-// `reserveRoster` window it also settles the one linked still-started
-// operational row in the same draft (ended/cancelled, code never-launched) so a
-// later reaper cannot turn the proven never-launched claim into a crash death;
+// `planAttemptNeverLaunchedEvidence`), including the absence of the durable
+// Host activation-request intent marker written before any startActivation.
+// In the real `beginAttempt`-before-`reserveRoster` window it also settles the
+// one linked still-started operational row in the same draft (ended/cancelled,
+// code never-launched) and persists the normalized settlement on the recorded
+// ownership action (F370-6) so a later reaper cannot turn the proven
+// never-launched claim into a crash death and duplicate replays stay identical
+// after that ended operational row is pruned;
 // no death notification, Host stop or roster transition is fabricated. It never
 // launches, calls the Host, fabricates a runtime identity or revives/rewrites
 // any non-active history.
@@ -84,17 +88,28 @@ function recordedUnlaunchedCancel(attempt) {
   return null
 }
 /**
- * The linked operational row settled in the same transaction as the plan
- * attempt cancellation, if any (claim-only recovery has none). Derived from
- * durable state so a duplicate replay returns the identical receipt shape.
- * @param {Record<string, any>} state @param {Record<string, any>} attempt
+ * The normalized operational settlement persisted on the recorded
+ * `cancel-unlaunched` ownership action (F370-6 R495), if any. It is read from
+ * durable attempt history, never from the bounded operational ledger, so an
+ * idempotent duplicate replay returns the identical settlement even after the
+ * ended operational row has been pruned from `state.attempts`.
+ * @param {Record<string, any>} action
  * @returns {{ attemptId: string, state: 'ended', cause: 'cancelled', code: string, endedAt: number } | null}
  */
-function operationalSettlementOf(state, attempt) {
-  const rows = (Array.isArray(state?.attempts) ? state.attempts : []).filter((row) => isPlainObject(row) && row.planAttemptId === attempt.attemptId && row.state === 'ended' && row.cause === 'cancelled' && row.code === UNLAUNCHED_TERMINAL_CODE)
-  if (rows.length !== 1) return null
-  const row = rows[0]
-  return { attemptId: row.attemptId, state: 'ended', cause: 'cancelled', code: UNLAUNCHED_TERMINAL_CODE, endedAt: row.endedAt }
+function recordedOperationalSettlement(action) {
+  const value = action?.operationalSettlement
+  if (!isPlainObject(value)) return null
+  if (
+    typeof value.attemptId !== 'string' ||
+    value.state !== 'ended' ||
+    value.cause !== 'cancelled' ||
+    value.code !== UNLAUNCHED_TERMINAL_CODE ||
+    typeof value.endedAt !== 'number' ||
+    !Number.isFinite(value.endedAt)
+  ) {
+    return null
+  }
+  return { attemptId: value.attemptId, state: 'ended', cause: 'cancelled', code: UNLAUNCHED_TERMINAL_CODE, endedAt: value.endedAt }
 }
 /**
  * Close one linked still-started operational row directly on the caller's
@@ -119,10 +134,10 @@ function closeNeverLaunchedOperationalRow(row, at, detail) {
   row.remedy = 'the scheduler claim was proven never launched and was explicitly cancelled by a Tower operator; no child existed and no Host stop was requested; normal scheduler policy may decide a fresh attempt'
   row.partialOutputRef = null
 }
-/** @param {Record<string, any>} state @param {Record<string, any>} attempt @param {Record<string, any>} action @param {boolean} duplicate @param {boolean} changed */
-function unlaunchedReceipt(state, attempt, action, duplicate, changed) {
+/** @param {Record<string, any>} attempt @param {Record<string, any>} action @param {boolean} duplicate @param {boolean} changed */
+function unlaunchedReceipt(attempt, action, duplicate, changed) {
   const receiptId = `plan-unlaunched-${attempt.seq}`
-  const operationalSettlement = operationalSettlementOf(state, attempt)
+  const operationalSettlement = recordedOperationalSettlement(action)
   return {
     receiptId,
     kind: 'plan-attempt-cancel-unlaunched',
@@ -190,7 +205,7 @@ export function cancelUnlaunchedPlanAttemptInState(state, input) {
   }
   const existing = recordedUnlaunchedCancel(attempt)
   if (existing) {
-    if (attempt.state === 'terminal' && attempt.terminalOutcome === 'cancelled') return unlaunchedReceipt(state, attempt, existing, true, false)
+    if (attempt.state === 'terminal' && attempt.terminalOutcome === 'cancelled') return unlaunchedReceipt(attempt, existing, true, false)
     throw refuse('plan-attempt-unlaunched-conflict', `plan attempt ${attemptId} carries an inconsistent recorded ${PLAN_ATTEMPT_UNLAUNCHED_ACTION} action; no state changed`, { attemptId, state: attempt.state })
   }
   if (attempt.state !== 'active') {
@@ -205,7 +220,7 @@ export function cancelUnlaunchedPlanAttemptInState(state, input) {
   }
   const evidence = planAttemptNeverLaunchedEvidence(state, attempt)
   if (evidence.proven !== true) {
-    throw refuse('plan-attempt-not-proven-unlaunched', `plan attempt ${attemptId} on ${attempt.missionId} is not a proven never-launched scheduler claim (${evidence.reason}); cancelUnlaunchedAttempt requires an active scheduler-owned attempt with no recorded runtime identity AND either no linked operational attempt/roster reservation at all or a still-started operational attempt with no child id and no roster reservation — because a Host activation may have been requested, no state, history or activity changed. Keep the durable owner/attempt preserved and use fresh Host observation or the #449/#450 operator paths for identity-bound attempts`, { attemptId, missionId: attempt.missionId, action: PLAN_ATTEMPT_UNLAUNCHED_ACTION, proof: evidence.reason, owner: attempt.owner, state: attempt.state })
+    throw refuse('plan-attempt-not-proven-unlaunched', `plan attempt ${attemptId} on ${attempt.missionId} is not a proven never-launched scheduler claim (${evidence.reason}); cancelUnlaunchedAttempt requires an active scheduler-owned attempt with no recorded runtime identity AND no durable Host activation-request intent AND either no linked operational attempt/roster reservation at all or a still-started operational attempt with no child id, no activation-request intent and no roster reservation — because a Host activation may have been requested, no state, history or activity changed. Keep the durable owner/attempt preserved and use fresh Host observation or the #449/#450 operator paths for identity-bound attempts`, { attemptId, missionId: attempt.missionId, action: PLAN_ATTEMPT_UNLAUNCHED_ACTION, proof: evidence.reason, owner: attempt.owner, state: attempt.state })
   }
   const mission = (Array.isArray(state.missions) ? state.missions : []).find((entry) => entry && entry.id === attempt.missionId)
   if (!mission) throw new TowerToolError('mission-not-found', `unknown mission "${attempt.missionId}"`)
@@ -252,7 +267,19 @@ export function cancelUnlaunchedPlanAttemptInState(state, input) {
     throw refuse('plan-attempt-unlaunched-settlement-refused', `plan attempt ${attemptId} could not be settled as terminal cancelled (${String(settled.status)}); no state changed`, { attemptId, status: settled.status })
   }
   attempt.ownershipHistory.push(action)
-  for (const row of linkedOperational) closeNeverLaunchedOperationalRow(row, at, clip(`operator cancelled proven never-launched claim ${attempt.attemptId} before any Host launch: ${reason}`, 1000))
+  for (const row of linkedOperational) {
+    closeNeverLaunchedOperationalRow(row, at, clip(`operator cancelled proven never-launched claim ${attempt.attemptId} before any Host launch: ${reason}`, 1000))
+    // F370-6 R495: persist the normalized settlement facts on the recorded
+    // ownership action itself, so duplicate replays stay identical after the
+    // bounded operational ledger prunes this ended row.
+    action.operationalSettlement = {
+      attemptId: row.attemptId,
+      state: 'ended',
+      cause: 'cancelled',
+      code: UNLAUNCHED_TERMINAL_CODE,
+      endedAt: row.endedAt,
+    }
+  }
   if (linkedOperational.length > 0 && Array.isArray(state.attemptTokens)) {
     const settledOperationalIds = new Set(linkedOperational.map((row) => row.attemptId))
     for (const tokenRow of state.attemptTokens) {
@@ -282,7 +309,7 @@ export function cancelUnlaunchedPlanAttemptInState(state, input) {
       }
     }
   }
-  return unlaunchedReceipt(state, attempt, action, false, true)
+  return unlaunchedReceipt(attempt, action, false, true)
 }
 
 

@@ -67,7 +67,9 @@ const ATTEMPT_KEYS = new Set([
 const OWNERSHIP_ACTION_KEYS = new Set([
   'action', 'owner', 'previousOwner', 'actor', 'role', 'at', 'ref', 'reason',
   'previousState', 'state', 'previousMissionStatus', 'missionStatus', 'proof',
+  'operationalSettlement',
 ])
+const OPERATIONAL_SETTLEMENT_KEYS = new Set(['attemptId', 'state', 'cause', 'code', 'endedAt'])
 const MISSION_STATUS_VALUES = new Set(['planned', 'active', 'completed', 'blocked', 'paused', 'merged', 'abandoned'])
 const RUNTIME_REF_KEY_SET = new Set(PLAN_ATTEMPT_RUNTIME_REF_KEYS)
 const REVIEW_KEYS = new Set(['policy', 'exemptionReason', 'subject'])
@@ -533,6 +535,8 @@ function attemptRecordError(attempt, label) {
   let released = false
   let choiceAction = null
   let unlaunchedCancelled = false
+  /** @type {Record<string, any> | null} */
+  let unlaunchedSettlement = null
   for (let index = 0; index < attempt.ownershipHistory.length; index += 1) {
     const action = attempt.ownershipHistory[index]
     const where = `${label}.ownershipHistory[${index}]`
@@ -543,6 +547,7 @@ function attemptRecordError(attempt, label) {
     const unlaunched = action.action === PLAN_ATTEMPT_UNLAUNCHED_ACTION
     if (!PLAN_ATTEMPT_OWNERSHIP_ACTION_KINDS.includes(action.action)) return `${where}.action is invalid`
     if (!unlaunched && action.proof !== undefined) return `${where}.proof is only valid on a cancel-unlaunched action`
+    if (!unlaunched && action.operationalSettlement !== undefined) return `${where}.operationalSettlement is only valid on a cancel-unlaunched action`
     if (!PLAN_ATTEMPT_OWNERS.includes(action.owner)) return `${where}.owner is invalid`
     if (!choice && (action.previousState !== undefined || action.state !== undefined || action.previousMissionStatus !== undefined || action.missionStatus !== undefined)) return `${where} has choice-only fields`
     if (index === 0) {
@@ -584,6 +589,21 @@ function attemptRecordError(attempt, label) {
       if (boundedString(action.ref, PLAN_ATTEMPT_ID_MAX) === null) return `${where}.ref is required for a cancel-unlaunched action`
       if (typeof action.reason !== 'string' || action.reason.length === 0 || action.reason.length > PLAN_ATTEMPT_VALUE_MAX) return `${where}.reason is required for a cancel-unlaunched action`
       if (!PLAN_ATTEMPT_UNLAUNCHED_PROOFS.includes(action.proof)) return `${where}.proof is required for a cancel-unlaunched action`
+      // F370-6 R495: the normalized operational settlement is persisted on the
+      // ownership action itself so an idempotent duplicate replay is identical
+      // even after the ended operational row is pruned from the bounded ledger.
+      const settlement = action.operationalSettlement
+      if (action.proof === 'operational-attempt-without-reservation') {
+        if (!isPlainObject(settlement)) return `${where}.operationalSettlement is required for an operational-attempt-without-reservation cancel-unlaunched action`
+        const extraSettlement = unexpectedKey(settlement, OPERATIONAL_SETTLEMENT_KEYS)
+        if (extraSettlement !== null) return `${where}.operationalSettlement has unexpected field ${extraSettlement}`
+        if (boundedString(settlement.attemptId, PLAN_ATTEMPT_ID_MAX) === null) return `${where}.operationalSettlement.attemptId is invalid`
+        if (settlement.state !== 'ended' || settlement.cause !== 'cancelled' || settlement.code !== 'never-launched') return `${where}.operationalSettlement must record ended/cancelled/never-launched`
+        if (typeof settlement.endedAt !== 'number' || !Number.isFinite(settlement.endedAt) || settlement.endedAt < 0) return `${where}.operationalSettlement.endedAt is invalid`
+        unlaunchedSettlement = settlement
+      } else if (settlement !== undefined && settlement !== null) {
+        return `${where}.operationalSettlement is only valid when the proof settled a linked operational row`
+      }
       unlaunchedCancelled = true
     } else return `${where}.action is invalid after acquire`
     if (choice) {
@@ -636,6 +656,9 @@ function attemptRecordError(attempt, label) {
   if (extraRef !== null) return `${label}.runtimeRefs has unexpected field ${extraRef}`
   for (const key of PLAN_ATTEMPT_RUNTIME_REF_KEYS) {
     if (boundedString(attempt.runtimeRefs[key], PLAN_ATTEMPT_TOKEN_MAX) === null) return `${label}.runtimeRefs.${key} is missing or invalid (use explicit "unknown")`
+  }
+  if (unlaunchedSettlement !== null && unlaunchedSettlement.attemptId !== attempt.runtimeRefs.operationalAttemptId) {
+    return `${label}.operationalSettlement.attemptId does not match runtimeRefs.operationalAttemptId`
   }
   if (!PLAN_ATTEMPT_DISPATCH_OUTCOMES.includes(attempt.dispatchOutcome)) return `${label}.dispatchOutcome is invalid`
   if (attempt.recovery !== undefined) {

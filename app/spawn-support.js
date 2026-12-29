@@ -14,6 +14,7 @@ import { cleanupReviewCheckout, removeReviewCheckout } from './reviewCheckout.js
 import { refundRollbackFacts, rollbackSpawnWrites } from './provision.js'
 import { isSpawnPreflightPhase } from './spawn-deadline.js'
 import { startActivationWithFallback } from './spawn-routing.js'
+import { recordActivationRequest } from './activation-request.js'
 import { assignmentFromRoutingError } from '../domain/routing/fallback.js'
 import { modelAssignmentView } from '../domain/routing/provenance.js'
 
@@ -486,6 +487,8 @@ export async function activateAndRecordSpawn(input) {
       ...(worktreeOverride ? { worktree: worktreeOverride } : {}),
     })
     assertLive('activate')
+    // #451 F370-5: durable Host activation intent BEFORE either branch calls startActivation.
+    await recordActivationRequest(tower, { attemptId: attempt?.attemptId ?? '', missionId: mission.id, rosterName: name })
     if (routingPlan) {
       // ADR 0027: only this pre-start activation call may advance through the
       // planned direct fallback candidates. Once it returns, the child is
@@ -613,6 +616,7 @@ export async function activateAndRecordSpawn(input) {
         missionId: mission.id,
         name,
         reservationId: reserved?.reservationId,
+        attemptId: attempt?.attemptId,
         placement: placement ?? { created, worktree, sandbox, provisioning, worktreeCreated: false, worktreeCreatedAt: null },
       })
       refundRollbackFacts(refusal, rollback)

@@ -1269,6 +1269,15 @@ export interface AttemptRecord {
   lastTip?: string | null
   /** #445: durable plan attempt id linked to this operational attempt, when it serves a scheduler launch. */
   planAttemptId?: string | null
+  /**
+   * #451 F370-5: durable Host activation-request intent. A finite non-negative
+   * timestamp recorded on the open operational attempt row in one durable state
+   * write BEFORE any Host `startActivation` call (routing or direct branch).
+   * Absent/null means no activation was requested; once present the never-launched
+   * proof fails closed even if refusal rollback deleted the roster reservation,
+   * because a child may have been started. Never pruned while still `started`.
+   */
+  activationRequestedAt?: number | null
 }
 
 /** #264 Phase 1: which environment branch an attempt took. */
@@ -2011,7 +2020,11 @@ export interface PlanAttemptOwnershipChoiceAction {
  * bounded call reference/operator reason and `proof` names the durable write
  * order evidence (`no-operational-attempt` or
  * `operational-attempt-without-reservation`). It never appears on manual-owned
- * or fenced history and the action itself launches nothing.
+ * or fenced history and the action itself launches nothing. For the
+ * `operational-attempt-without-reservation` proof the action also persists the
+ * normalized `operationalSettlement` of the linked operational row it settled
+ * in the same transaction (F370-6), so identical duplicate replays remain
+ * identical even after that ended row is pruned from the bounded ledger.
  */
 export interface PlanAttemptCancelUnlaunchedAction {
   action: 'cancel-unlaunched'
@@ -2023,26 +2036,35 @@ export interface PlanAttemptCancelUnlaunchedAction {
   ref: string
   reason: string
   proof: PlanAttemptUnlaunchedProof
+  /** Present exactly when `proof` is `operational-attempt-without-reservation`; absent for the claim-only proof. */
+  operationalSettlement?: PlanAttemptUnlaunchedOperationalSettlement
 }
 
 /**
- * #451 F370-1: durable proof that no Host launch was ever requested for a
- * scheduler claim. `no-operational-attempt` is the claim-only window before
+ * #451 F370-1/F370-5: durable proof that no Host launch was ever requested for
+ * a scheduler claim. `no-operational-attempt` is the claim-only window before
  * `beginAttempt`; `operational-attempt-without-reservation` is the real
  * `beginAttempt` window: the linked operational row is still `started` with
- * `endedAt:null`, no child agent id, no cause/code failure marker and no roster
- * reservation exists for its id or dispatch name (the link's
+ * `endedAt:null`, no child agent id, no cause/code failure marker, NO durable
+ * activation-request intent (`activationRequestedAt` absent or null) and no
+ * roster reservation exists for its id or dispatch name (the link's
  * `dispatchOutcome:"accepted"` and runtime operational/roster refs are expected).
+ * The intent marker is persisted before every Host `startActivation` and
+ * survives roster rollback; absence of a reservation alone is never proof.
  */
 export type PlanAttemptUnlaunchedProof = 'no-operational-attempt' | 'operational-attempt-without-reservation'
 
 /**
- * #451 F370-1 R492: linked still-started operational attempt row settled
- * atomically in the same state transaction as a proven-never-launched
+ * #451 F370-1 R492/F370-6 R495: linked still-started operational attempt row
+ * settled atomically in the same state transaction as a proven-never-launched
  * cancellation (the `beginAttempt` before `reserveRoster` window). The row is
  * truthfully closed as ended/cancelled with code `never-launched`; no Host stop
- * or `agent-died` notification is fabricated, and later reapers skip it.
- * `operationalSettlement` is `null` for the claim-only window (no row existed).
+ * or `agent-died` notification is fabricated, and later reapers skip it. The
+ * same normalized facts are persisted on the recorded `cancel-unlaunched`
+ * ownership action and returned as `operationalSettlement` on the first receipt
+ * and every identical duplicate replay, even after the ended operational row is
+ * pruned from `state.attempts`. `operationalSettlement` is `null` only for the
+ * claim-only window (no row existed).
  */
 export interface PlanAttemptUnlaunchedOperationalSettlement {
   attemptId: string
@@ -2248,8 +2270,10 @@ export interface PlanAttemptOwnershipChoiceReceipt {
  * The attempt becomes `terminal` / `cancelled` under its scheduler owner with a
  * first-wins terminal receipt; no Host call or launch is performed. When the
  * crash left a linked still-started operational row (real `beginAttempt` before
- * `reserveRoster`), the same transaction settles it and reports it in
- * `operationalSettlement` (null for the claim-only window); no death
+ * `reserveRoster`), the same transaction settles it, persists the normalized
+ * facts on the recorded ownership action and reports them in
+ * `operationalSettlement` (null only for the claim-only window), so duplicate
+ * replays are identical even after the ended row is pruned; no death
  * notification or Host stop is fabricated. The action is not a #450 manual
  * release: normal scheduler policy may later decide a fresh attempt (new id)
  * under existing gates, or the operator may hold/edit.

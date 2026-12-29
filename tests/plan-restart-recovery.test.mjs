@@ -18,7 +18,9 @@ process.env.DSH_HOME = home
 const { makeTransferHarness, execForAgent, planMissions } = await import('./helpers/ownership-transfer-harness.mjs')
 const { callFacade, facadeRejects, waitFor, workerRow, git } = await import('./helpers/manual-ownership-harness.mjs')
 const { validateState } = await import('../domain/state.js')
-const { beginAttempt, resolveObservedAttempts } = await import('../app/attempts.js')
+const { beginAttempt, resolveObservedAttempts, pruneAttempts, ATTEMPT_HISTORY_LIMIT } = await import('../app/attempts.js')
+const { recordActivationRequest } = await import('../app/activation-request.js')
+const { releaseRosterReservation, reserveRoster } = await import('../app/spawn.js')
 const { runtimeState } = await import('../host/tool-runtime.js')
 const { Tower } = await import('../host/tower.js')
 const { readSchedulerStatus } = await import('../app/plan-control.js')
@@ -1019,6 +1021,335 @@ test('#451 F370-1 R492 the real beginAttempt-before-reserveRoster crash row is p
     assert.equal(recoveryOf(thirdReopen.status).attemptId, fresh.attemptId)
     assert.equal(thirdReopen.state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId).state, 'terminal')
     assert.doesNotThrow(() => validateState(structuredClone(afterExtra)))
+  })
+})
+
+test('#451 F370-5 activation-request intent is durably persisted before Host startActivation on both routing and direct activation branches', async () => {
+  for (const mode of ['routing', 'direct']) {
+    await withHarness(async (harness) => {
+      installClock(harness)
+      await planOne(harness)
+      const statePath = harness.tower.paths.state
+      /** @type {number | null} */
+      let intentSeenAtHostCall = null
+      const originalStart = harness.subagents.startActivation.bind(harness.subagents)
+      harness.subagents.startActivation = async (input) => {
+        // Read the TOWER STATE FILE inside the fake Host call: the marker must
+        // already be durably on disk before Host activation is invoked.
+        const onDisk = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+        const open = (onDisk.attempts ?? []).filter((row) => row && row.state === 'started')
+        assert.ok(open.length >= 1, `${mode}: an open operational attempt exists before Host startActivation`)
+        const marked = open.filter((row) => typeof row.activationRequestedAt === 'number' && Number.isFinite(row.activationRequestedAt) && row.activationRequestedAt >= 0)
+        assert.equal(marked.length, 1, `${mode}: durable activation-request intent is present before Host startActivation`)
+        assert.equal(marked[0].agentId, null, `${mode}: marker is written before any child identity exists`)
+        intentSeenAtHostCall = marked[0].activationRequestedAt
+        return originalStart(input)
+      }
+      harness.subagents.setHold(true)
+      if (mode === 'routing') {
+        // Real facade manual spawn: tools/spawn always builds a routing plan,
+        // so this drives activateAndRecordSpawn's routing-fallback branch.
+        const spawned = await callFacade(harness.tools, `tower.agent.spawn(${JSON.stringify({ missionId: 'M1', reason: 'F370-5 routing activation intent' })})`, harness.exec)
+        assert.equal(spawned.ok, true, spawned.output)
+      } else {
+        // Direct branch: routingPlan is null, so activateAndRecordSpawn calls
+        // subagents.startActivation directly. Drive the same real app function.
+        const { activateAndRecordSpawn } = await import('../app/spawn-support.js')
+        const state = await harness.tower.load({ persist: false })
+        const mission = state.missions.find((entry) => entry.id === 'M1')
+        const deadline = new AbortController()
+        const result = await activateAndRecordSpawn({
+          tower: harness.tower,
+          subagents: harness.subagents,
+          provider: 'spawn',
+          preset: 'tower-worker',
+          name: 'worker-m1-direct',
+          exec: harness.exec,
+          briefing: 'F370-5 direct branch activation intent test',
+          cwd: harness.repo,
+          branch: null,
+          review: null,
+          mission,
+          role: 'worker',
+          config: harness.tower.config,
+          agentOptions: {},
+          routingPlan: null,
+          readModelPolicy: null,
+          takeover: false,
+          worktree: null,
+          sandbox: null,
+          provisioning: 'test',
+          created: true,
+          placement: { created: true, worktree: null, sandbox: null, provisioning: 'test', worktreeCreated: false, worktreeCreatedAt: null },
+          signal: deadline.signal,
+          reach: () => {},
+          assertLive: () => {},
+          recordSpawnSuccess: () => {},
+          recordSpawnThrottle: () => {},
+          actor: { name: 'tower', role: 'tower' },
+          attemptFields: { context: 'fresh', environment: 'fresh' },
+        })
+        assert.ok(result.report.agentId, 'direct branch recorded its child')
+      }
+      assert.equal(typeof intentSeenAtHostCall, 'number', `${mode}: fake Host observed the durable intent`)
+      assert.equal(harness.subagents.activations.length, 1)
+      const after = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+      const marked = after.attempts.filter((row) => row.activationRequestedAt === intentSeenAtHostCall)
+      assert.equal(marked.length, 1)
+      assert.equal(marked[0].state, 'started', `${mode}: marker row is still the live open attempt after successful launch`)
+      assert.equal(typeof marked[0].agentId, 'string', `${mode}: child identity attached after the recorded activation`)
+      assert.equal(marked[0].activationRequestedAt <= Date.now(), true)
+      assert.doesNotThrow(() => validateState(structuredClone(after)), `${mode}: marked operational attempt satisfies durable state validation`)
+      // Both branches link the manual plan attempt they started; the dedicated
+      // scheduler rollback/marker window is exercised in the next test.
+      assert.equal(typeof marked[0].planAttemptId, 'string', `${mode}: operational attempt is linked to its durable plan attempt`)
+    })
+  }
+})
+
+test('#451 F370-5 activation-request intent survives rollback deleting the roster reservation: the started row is NOT proven never launched and cancelUnlaunchedAttempt refuses with zero mutation', async () => {
+  await withHarness(async (harness) => {
+    const clock = installClock(harness)
+    await planOne(harness)
+    await harness.tick({ now: 1000, executeActions: false })
+    const pending = (await harness.tower.load({ persist: false })).scheduler.pending[0]
+    const { claimScheduledAction } = await import('../app/scheduler.js')
+    const claim = await claimScheduledAction(harness.tower, pending, { now: 1000 })
+    assert.equal(claim.ok, true, JSON.stringify(claim))
+    let state = await harness.tower.load({ persist: false })
+    const attempt = state.plan.attemptLog[0]
+    assert.equal(attempt.owner, 'scheduler')
+    assert.equal(attempt.state, 'active')
+    assert.equal(attempt.runtimeRefs.agentId, 'unknown')
+    // Real beginAttempt durable write (linked operational row, endedAt:null).
+    const operational = await beginAttempt(harness.tower, { missionId: 'M1', rosterName: 'worker-m1', requestId: attempt.actionId, lastEvent: 'activation requested' })
+    // Real reservation row written before activation.
+    const reserved = await reserveRoster(harness.tower, {
+      missionId: 'M1',
+      name: 'worker-m1',
+      role: 'worker',
+      parentSessionId: 'owner-1',
+      cwd: harness.repo,
+      branch: null,
+      expectedCommonDir: harness.tower.commonDir,
+    })
+    assert.equal(reserved.state, 'reserved')
+    assert.equal((await harness.tower.load({ persist: false })).roster.some((row) => row.name === 'worker-m1' && row.state === 'reserved'), true)
+    // Real durable activation-request intent write-ahead before any Host call.
+    const intent = await recordActivationRequest(harness.tower, { attemptId: operational.attemptId, missionId: 'M1', rosterName: 'worker-m1' })
+    assert.equal(intent.recorded, true)
+    assert.equal(Number.isFinite(intent.activationRequestedAt), true)
+    // Repeat is an idempotent no-op that keeps the first recorded intent.
+    const repeatIntent = await recordActivationRequest(harness.tower, { attemptId: operational.attemptId, missionId: 'M1', rosterName: 'worker-m1' })
+    assert.equal(repeatIntent.recorded, false)
+    assert.equal(repeatIntent.activationRequestedAt, intent.activationRequestedAt)
+    // Refusal rollback deletes the reserved roster row. Call the release helper
+    // without the settlement attemptId to model the exact reported crash shape:
+    // reservation gone, operational row still started, intent marker present.
+    const released = await releaseRosterReservation(harness.tower, { missionId: 'M1', name: 'worker-m1', reservationId: reserved.reservationId })
+    assert.equal(released.released, true)
+    state = await harness.tower.load({ persist: false })
+    const openRow = state.attempts.find((row) => row.attemptId === operational.attemptId)
+    assert.ok(openRow, 'operational row retained')
+    assert.equal(openRow.state, 'started')
+    assert.equal(openRow.endedAt, null)
+    assert.equal(openRow.agentId, null)
+    assert.equal(openRow.activationRequestedAt, intent.activationRequestedAt, 'intent marker survives reservation rollback')
+    assert.equal(state.roster.some((row) => row.missionId === 'M1' && row.role === 'worker'), false, 'roster reservation was rolled back')
+    assert.doesNotThrow(() => validateState(structuredClone(state)), 'marked started-without-row state is schema-valid')
+    assert.equal(harness.subagents.activations.length, 0, 'no Host activation occurred in this test')
+    // Fresh reopen: recovery must NOT advertise never-launched proof or any
+    // cancellation verb; the identity-less claim stays blocked/attention.
+    const reopened = await reopen(harness)
+    harness.tower = reopened.tower
+    let recovery = recoveryOf(reopened.status)
+    assert.equal(recovery.status, 'blocked-attention')
+    assert.equal(recovery.owner, 'scheduler')
+    assert.equal(recovery.attemptId, attempt.attemptId)
+    assert.equal(recovery.neverLaunchedProof, undefined, 'recorded activation intent defeats the never-launched proof even without a roster row')
+    assert.equal(recovery.operatorAction, undefined)
+    assert.match(recovery.nextAction, /identity|bound|preserved/i)
+    assert.doesNotMatch(recovery.nextAction, /agent\.cancelUnlaunchedAttempt|agent\.takeover|agent\.interrupt|confirmStop/)
+    // Tick keeps the durable owner/id and never launches/duplicates/reaps it.
+    const tick = await harness.tick({ now: clock.now() + 120_000 })
+    assert.equal(harness.subagents.activations.length, 0)
+    assert.equal(tick.executed?.length ?? 0, 0)
+    state = await reopened.tower.load({ persist: false })
+    assert.equal(state.plan.attemptLog.length, 1)
+    assert.equal(state.plan.attemptLog[0].state, 'active')
+    assert.equal(state.attempts.find((row) => row.attemptId === operational.attemptId).state, 'started')
+    assert.equal(state.attempts.find((row) => row.attemptId === operational.attemptId).activationRequestedAt, intent.activationRequestedAt)
+    // Public canceller refuses with activation-request-recorded and ZERO mutation.
+    const beforeRevision = state.revision
+    const beforeActivity = activityRows(harness)
+    const beforeJson = JSON.stringify(state)
+    const refused = await callFacade(harness.tools, `tower.agent.cancelUnlaunchedAttempt(${JSON.stringify({ attemptId: attempt.attemptId, reason: 'try to cancel after activation intent survived rollback', callRef: 'recovery-cancel-post-intent' })})`, harness.exec)
+    assert.equal(refused.ok, false, refused.output)
+    assert.match(String(refused.output), /not-proven-unlaunched|not.*proven|activation-request-recorded|activation/i)
+    assert.match(String(refused.output), /activation-request-recorded/)
+    state = await reopened.tower.load({ persist: false })
+    assert.equal(state.revision, beforeRevision, 'refused cancel performs no state write')
+    assert.equal(activityRows(harness), beforeActivity, 'refused cancel appends no activity')
+    assert.equal(JSON.stringify(state), beforeJson, 'refused cancel mutates nothing (row still started, marker intact, plan attempt active)')
+    assert.equal(harness.subagents.activations.length, 0)
+    assert.equal(harness.subagents.interrupts?.length ?? 0, 0, 'no Host stop requested')
+  })
+})
+
+test('#451 F370-5 refusal rollback after the intent marker settles the linked operational row and plan attempt in the same durable write (no started-without-row crash window)', async () => {
+  await withHarness(async (harness) => {
+    const clock = installClock(harness)
+    await planOne(harness)
+    await harness.tick({ now: 1000, executeActions: false })
+    const pending = (await harness.tower.load({ persist: false })).scheduler.pending[0]
+    const { claimScheduledAction } = await import('../app/scheduler.js')
+    const claim = await claimScheduledAction(harness.tower, pending, { now: 1000 })
+    assert.equal(claim.ok, true, JSON.stringify(claim))
+    let state = await harness.tower.load({ persist: false })
+    const attempt = state.plan.attemptLog[0]
+    // Real spawn activation path with the fake Host refusing the in-flight
+    // activation request AFTER the intent marker was persisted: no childId is
+    // returned, so the refusal branch rolls back the reservation and closes the attempt.
+    const operational = await beginAttempt(harness.tower, { missionId: 'M1', rosterName: 'worker-m1', requestId: attempt.actionId, lastEvent: 'activation requested' })
+    const reserved = await reserveRoster(harness.tower, {
+      missionId: 'M1',
+      name: 'worker-m1',
+      role: 'worker',
+      parentSessionId: 'owner-1',
+      cwd: harness.repo,
+      branch: null,
+      expectedCommonDir: harness.tower.commonDir,
+    })
+    const intent = await recordActivationRequest(harness.tower, { attemptId: operational.attemptId, missionId: 'M1', rosterName: 'worker-m1' })
+    assert.equal(intent.recorded, true)
+    // Now drive the exact app rollback helper with the attemptId (the call
+    // activateAndRecordSpawn's refusal branch makes): releasing the reservation
+    // must settle the open operational row in the SAME state write.
+    const { rollbackSpawnWrites } = await import('../app/provision.js')
+    const facts = await rollbackSpawnWrites(harness.tower, { missionId: 'M1', name: 'worker-m1', reservationId: reserved.reservationId, attemptId: operational.attemptId, placement: null })
+    assert.equal(facts.reservation, 'released')
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.roster.some((row) => row.missionId === 'M1' && row.name === 'worker-m1'), false, 'reservation released')
+    const settledRow = state.attempts.find((row) => row.attemptId === operational.attemptId)
+    assert.ok(settledRow)
+    assert.equal(settledRow.state, 'ended', 'linked operational row settled in the same durable write as the reservation release')
+    assert.equal(settledRow.cause, 'cancelled')
+    assert.equal(settledRow.code, null)
+    assert.equal(settledRow.agentId, null)
+    assert.equal(Number.isFinite(settledRow.endedAt), true)
+    assert.equal(settledRow.activationRequestedAt, intent.activationRequestedAt, 'intent marker is preserved as durable audit on the settled row')
+    assert.equal(state.attemptTokens.find((row) => row.attemptId === operational.attemptId)?.state, 'ended')
+    // The linked plan attempt is terminalized by the same first-wins arbiter,
+    // so the node is resolvable terminal history, never a started-without-row
+    // blocked orphan.
+    const settledPlan = state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(settledPlan.state, 'terminal')
+    assert.equal(settledPlan.terminalOutcome, 'cancelled')
+    assert.equal(settledPlan.owner, 'scheduler')
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+    // Later closing/recordDeath repeats are idempotent duplicates; nothing revives the row.
+    const { recordDeath } = await import('../app/attempts.js')
+    const duplicateClose = await recordDeath(harness.tower, { attemptId: operational.attemptId, cause: 'cancelled', message: 'duplicate close after rollback settlement' })
+    assert.equal(duplicateClose.duplicate, true)
+    const after = await harness.tower.load({ persist: false })
+    assert.equal(after.revision, state.revision)
+    assert.deepEqual(after.attempts.find((row) => row.attemptId === operational.attemptId), settledRow)
+    // A fresh reopen shows terminal history resolved; no unsafe cancel needed.
+    const reopened = await reopen(harness)
+    const recovery = recoveryOf(reopened.status)
+    assert.equal(recovery.status, 'terminal')
+    assert.equal(recovery.terminalOutcome, 'cancelled')
+    assert.equal(recovery.attemptId, attempt.attemptId)
+    assert.equal(harness.subagents.activations.length, 0)
+    // Normal policy may later mint a fresh attempt; the old row stays ended.
+    harness.subagents.setHold(true)
+    const freshTick = await harness.tick({ now: clock.now() + 180_000 })
+    assert.ok(freshTick.actions.some((entry) => entry.missionId === 'M1' && entry.kind === 'spawn-worker'), JSON.stringify(freshTick))
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.plan.attemptLog.length, 2)
+    assert.equal(state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId).state, 'terminal')
+    assert.equal(state.attempts.find((row) => row.attemptId === operational.attemptId).state, 'ended')
+  })
+})
+
+test('#451 F370-6 duplicate cancelUnlaunchedAttempt replay keeps the identical persisted settlement after the ended operational row is pruned by the real attempt ledger', async () => {
+  await withHarness(async (harness) => {
+    installClock(harness)
+    await planOne(harness)
+    await harness.tick({ now: 1000, executeActions: false })
+    const pending = (await harness.tower.load({ persist: false })).scheduler.pending[0]
+    const { claimScheduledAction } = await import('../app/scheduler.js')
+    const claim = await claimScheduledAction(harness.tower, pending, { now: 1000 })
+    assert.equal(claim.ok, true, JSON.stringify(claim))
+    const stateBefore = await harness.tower.load({ persist: false })
+    const attempt = stateBefore.plan.attemptLog[0]
+    const operational = await beginAttempt(harness.tower, { missionId: 'M1', rosterName: 'worker-m1', requestId: attempt.actionId, lastEvent: 'activation requested' })
+    const callRef = 'recovery-cancel-pruned-replay'
+    const reason = 'proven never launched before reservation; receipt must survive ledger pruning'
+    const cancelled = await callFacade(harness.tools, `tower.agent.cancelUnlaunchedAttempt(${JSON.stringify({ attemptId: attempt.attemptId, reason, callRef })})`, harness.exec)
+    assert.equal(cancelled.ok, true, cancelled.output)
+    assert.equal(cancelled.fields.changed, true)
+    assert.equal(cancelled.fields.duplicate, false)
+    assert.deepEqual(cancelled.fields.operationalSettlement, { attemptId: operational.attemptId, state: 'ended', cause: 'cancelled', code: 'never-launched', endedAt: cancelled.fields.operationalSettlement.endedAt })
+    assert.equal(Number.isFinite(cancelled.fields.operationalSettlement.endedAt), true)
+    let state = await harness.tower.load({ persist: false })
+    const recordedAction = state.plan.attemptLog[0].ownershipHistory.at(-1)
+    assert.equal(recordedAction.action, 'cancel-unlaunched')
+    assert.deepEqual(recordedAction.operationalSettlement, cancelled.fields.operationalSettlement, 'settlement facts persisted on the audited ownership action')
+    // Run the REAL ledger pruning: fill the bounded attempts ledger past its
+    // cap with newer ended rows so the settled never-launched row is removed.
+    const filler = { attemptId: 'attempt-prune-filler', missionId: 'M-other', rosterName: 'worker-other', agentId: null, startedAt: 2, endedAt: 3, at: 3, state: 'ended', cause: 'cancelled', code: null, signal: null, message: null, lastEvent: 'filler', resumable: false, remedy: null, partialOutputRef: null }
+    await editState(harness.tower, (draft) => {
+      // One settled row + ATTEMPT_HISTORY_LIMIT + 7 newer ended rows overflow
+      // the 500-record cap by 8: pruneAttempts removes the oldest ended rows,
+      // which includes the settled never-launched operational row.
+      for (let index = 0; index < ATTEMPT_HISTORY_LIMIT + 7; index += 1) {
+        draft.attempts.push({ ...structuredClone(filler), attemptId: `attempt-prune-new-${index}`, startedAt: 100 + index, endedAt: 101 + index, at: 101 + index })
+      }
+      const removed = pruneAttempts(draft.attempts, draft)
+      assert.equal(removed, 8, 'the production prune removes the settled never-launched row plus seven overflow rows')
+    })
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.attempts.some((row) => row.attemptId === operational.attemptId), false, 'settled operational row is gone from the bounded ledger')
+    assert.equal(state.attempts.length, ATTEMPT_HISTORY_LIMIT)
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+    // Replay the identical call after pruning: same receipt, same settlement.
+    const revisionBeforeReplay = state.revision
+    const activityBeforeReplay = activityRows(harness)
+    const duplicate = await callFacade(harness.tools, `tower.agent.cancelUnlaunchedAttempt(${JSON.stringify({ attemptId: attempt.attemptId, reason, callRef })})`, harness.exec)
+    assert.equal(duplicate.ok, true, duplicate.output)
+    assert.equal(duplicate.fields.duplicate, true)
+    assert.equal(duplicate.fields.changed, false)
+    assert.equal(duplicate.fields.receiptId, cancelled.fields.receiptId)
+    assert.deepEqual(duplicate.fields.operationalSettlement, cancelled.fields.operationalSettlement, 'duplicate replay after pruning reports the identical persisted settlement, never null')
+    assert.notEqual(duplicate.fields.operationalSettlement, null)
+    const afterReplay = await harness.tower.load({ persist: false })
+    assert.equal(afterReplay.revision, revisionBeforeReplay)
+    assert.equal(activityRows(harness), activityBeforeReplay)
+    assert.equal(afterReplay.attempts.some((row) => row.attemptId === operational.attemptId), false, 'replay never resurrects the pruned row')
+    // Claim-only cancel still reports null on first receipt and replay.
+    const manualHarnessResult = await withHarness(async (other) => {
+      installClock(other)
+      await planOne(other)
+      await other.tick({ now: 1000, executeActions: false })
+      const claimPending = (await other.tower.load({ persist: false })).scheduler.pending[0]
+      const claimOnly = await claimScheduledAction(other.tower, claimPending, { now: 1000 })
+      assert.equal(claimOnly.ok, true, JSON.stringify(claimOnly))
+      const claimOnlyState = await other.tower.load({ persist: false })
+      const claimAttempt = claimOnlyState.plan.attemptLog[0]
+      const claimCancel = await callFacade(other.tools, `tower.agent.cancelUnlaunchedAttempt(${JSON.stringify({ attemptId: claimAttempt.attemptId, reason: 'claim only no operational row', callRef: 'claim-only-replay' })})`, other.exec)
+      assert.equal(claimCancel.ok, true, claimCancel.output)
+      assert.equal(claimCancel.fields.proof, 'no-operational-attempt')
+      assert.equal(claimCancel.fields.operationalSettlement, null)
+      const claimReplay = await callFacade(other.tools, `tower.agent.cancelUnlaunchedAttempt(${JSON.stringify({ attemptId: claimAttempt.attemptId, reason: 'claim only no operational row', callRef: 'claim-only-replay' })})`, other.exec)
+      assert.equal(claimReplay.ok, true, claimReplay.output)
+      assert.equal(claimReplay.fields.duplicate, true)
+      assert.equal(claimReplay.fields.operationalSettlement, null)
+      const claimRecorded = (await other.tower.load({ persist: false })).plan.attemptLog[0].ownershipHistory.at(-1)
+      assert.equal(Object.hasOwn(claimRecorded, 'operationalSettlement'), false)
+      return true
+    })
+    assert.equal(manualHarnessResult, true)
   })
 })
 

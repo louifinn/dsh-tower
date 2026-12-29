@@ -335,6 +335,15 @@ test('#451 F370-1/F370-3 never-launched evidence distinguishes proven scheduler 
     ['failure code marker', (s) => { s.attempts[0].code = 'spawn-failed' }, 'operational-attempt-ended-or-bound'],
     ['missing plan-attempt link', (s) => { delete s.attempts[0].planAttemptId }, 'operational-attempt-unlinked'],
     ['ambiguous duplicate operational row', (s) => { s.attempts.push({ ...s.attempts[0], attemptId: 'op-duplicate' }) }, 'operational-attempt-ambiguous'],
+    // F370-5: any durable activation-request intent on the linked operational
+    // row (even with the roster reservation already rolled back/absent) fails
+    // closed: absence of a roster row alone never proves no Host call happened.
+    ['durable activation-request intent recorded', (s) => { s.attempts[0].activationRequestedAt = 24 }, 'activation-request-recorded'],
+    ['zero activation-request intent timestamp', (s) => { s.attempts[0].activationRequestedAt = 0 }, 'activation-request-recorded'],
+    ['malformed string activation-request intent', (s) => { s.attempts[0].activationRequestedAt = 'soon' }, 'activation-request-recorded'],
+    ['malformed boolean activation-request intent', (s) => { s.attempts[0].activationRequestedAt = true }, 'activation-request-recorded'],
+    ['negative activation-request intent', (s) => { s.attempts[0].activationRequestedAt = -1 }, 'activation-request-recorded'],
+    ['non-finite activation-request intent', (s) => { s.attempts[0].activationRequestedAt = Number.NaN }, 'activation-request-recorded'],
     ['recorded runtime agent identity', (s) => { s.plan.attemptLog[0].runtimeRefs.agentId = 'agent-child-1' }, 'runtime-identity-recorded'],
     ['live observation overlay', (s) => { s.plan.attemptLog[0].recovery = { outcome: 'live', reason: 'catalog-activity-running', source: PLAN_RECOVERY_SOURCES[0], observedAt: 21, recordedAt: 21 } }, 'observation-live', 'live-confirmed'],
   ]
@@ -532,6 +541,7 @@ test('#451 F370-1 pure cancel transition resolves only proven-never-launched sch
   assert.equal(attempt.ownershipHistory.at(-1).action, 'cancel-unlaunched')
   assert.equal(attempt.ownershipHistory.at(-1).proof, 'operational-attempt-without-reservation')
   assert.equal(attempt.ownershipHistory.at(-1).reason, 'proven never launched after beginAttempt before reservation')
+  assert.deepEqual(attempt.ownershipHistory.at(-1).operationalSettlement, cancelled.operationalSettlement, 'F370-6: normalized settlement facts are persisted on the audited ownership action itself')
   // The linked still-started operational row is closed in the same draft:
   // ended/cancelled truthfully, no death notification, no Host stop, no child.
   assert.equal(stagedState.attempts.length, 1)
@@ -559,8 +569,22 @@ test('#451 F370-1 pure cancel transition resolves only proven-never-launched sch
   assert.equal(duplicate.receiptId, cancelled.receiptId)
   assert.deepEqual(duplicate.operationalSettlement, cancelled.operationalSettlement, 'duplicate replay reports the same settled operational row')
   assert.equal(JSON.stringify(stagedState), snapshot, 'duplicate cancel is a pure no-op')
+  // F370-6 R495: once the bounded operational ledger prunes the ended row, the
+  // duplicate replay still reports the identical durable settlement (never null
+  // and never misreported as claim-only) because it is read from the recorded
+  // ownership action, not from live state.attempts.
+  const pruned = structuredClone(stagedState)
+  pruned.attempts = []
+  const prunedSnapshot = JSON.stringify(pruned)
+  const replayAfterPrune = cancelUnlaunchedPlanAttemptInState(pruned, { attemptId: ACTIVE.attemptId, actor: { name: 'tower', role: 'tower' }, reason: 'proven never launched after beginAttempt before reservation', ref: 'domain-cancel-1', at: 999 })
+  assert.equal(replayAfterPrune.duplicate, true)
+  assert.equal(replayAfterPrune.changed, false)
+  assert.equal(replayAfterPrune.receiptId, cancelled.receiptId)
+  assert.deepEqual(replayAfterPrune.operationalSettlement, cancelled.operationalSettlement, 'settlement survives pruning of the operational row')
+  assert.notEqual(replayAfterPrune.operationalSettlement, null)
+  assert.equal(JSON.stringify(pruned), prunedSnapshot, 'duplicate replay after pruning is a pure no-op')
   // Claim-only window (no operational row at all) still resolves with no
-  // operational settlement to report.
+  // operational settlement to report, on the first receipt and on replay.
   const claimOnly = baseState(claimedSchedulerOrphan())
   claimOnly.roster = []
   claimOnly.attempts = []
@@ -568,6 +592,13 @@ test('#451 F370-1 pure cancel transition resolves only proven-never-launched sch
   assert.equal(claimReceipt.proof, 'no-operational-attempt')
   assert.equal(claimReceipt.operationalSettlement, null)
   assert.equal(claimReceipt.changed, true)
+  const claimAction = claimOnly.plan.attemptLog[0].ownershipHistory.at(-1)
+  assert.equal(claimAction.action, 'cancel-unlaunched')
+  assert.equal(Object.hasOwn(claimAction, 'operationalSettlement'), false, 'claim-only action persists no settlement field')
+  const claimReplay = cancelUnlaunchedPlanAttemptInState(claimOnly, { attemptId: ACTIVE.attemptId, actor: { name: 'tower', role: 'tower' }, reason: 'repeat claim-only', ref: 'domain-claim-only-2', at: 91 })
+  assert.equal(claimReplay.duplicate, true)
+  assert.equal(claimReplay.changed, false)
+  assert.equal(claimReplay.operationalSettlement, null)
   // Activation-possible reservation: proof fails closed and nothing changes.
   const reserved = beginAttemptBeforeReservation(orphan)
   reserved.state.roster = [{ name: 'worker-m1-1', missionId: 'M1', role: 'worker', state: 'reserved', parentSessionId: 'agent-tower' }]
