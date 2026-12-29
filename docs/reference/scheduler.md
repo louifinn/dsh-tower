@@ -1165,6 +1165,168 @@ additive receipt fields on the existing spawn/takeover output. The measured
 surface baseline counts therefore stay unchanged (no baseline edit); generated
 facade/tools references and `types/index.d.ts` are regenerated/updated.
 
+## Fenced stop, terminal arbitration and automatic return (#448)
+
+#448 makes stopping an owned attempt and deciding its final outcome durable,
+ordered operations over the same `plan.attemptLog[]` authority on schema v5.
+No new tool, facade method, config key or persisted schema version is added.
+
+### Fence before Host cancellation (`agent.interrupt` / `tower_interrupt`)
+
+- `agent.interrupt` on a roster row explicitly bound to a plan attempt (the
+  row's stamped `planAttemptId`, or an unstamped active attempt whose runtime
+  agent matches the row) is the ownership-aware fenced stop. Non-plan and
+  unbound rows keep the historical interrupt/catalog/roster behaviour, and
+  `agent.send({preempt:true})` / `tower_send({interrupt:true})` remain turn
+  preemption that keeps the row/attempt alive and able to complete.
+- Under the state lock the active attempt transitions `active -> fenced` in one
+  persisted transaction BEFORE `subagents.interrupt` is called. The draft holds:
+  - `state: "fenced"` (permanent). `terminalOutcome` remains `"unknown"` and
+    `terminalAt` remains `"unknown"`; a fenced attempt is never `terminal`.
+  - `fence`: `{ action: "fence", actor, role, at, ref, reason?, previousState:
+    "active", previousOwner, state: "fenced", owner, cancellation: { requested:
+    true, at, ref } }`. `actor`/`role` must be an authorised Tower/human
+    operator; workers/reviewers cannot fence (the facade/ACL refuses first and
+    the domain authority refuses again). `previousOwner -> owner` is unchanged:
+    fencing revokes mutation rights and does not transfer ownership. `reason` is
+    optional, trimmed and bounded to 400 characters; `ref` is the bounded
+    call/session/action reference (`interrupt:<actor>` in the tool path).
+  - `cancellation`: `{ intent: "host-cancel", requested: true, at, ref,
+    hostOutcome: "pending", hostRecordedAt?, hostRef?, hostCode? }`. Only after
+    the fence write returns may the Host cancellation be requested.
+- The Host call outcome is a later annotation on `cancellation.hostOutcome`
+  (`pending` | `requested` | `error` | `timeout` | `unknown`) with at most one
+  recorded outcome and a bounded `hostCode`. A returned call, thrown error,
+  timeout, late callback or process reload/restart never changes `state`,
+  `owner`, frozen input or the fence. No confirmed-stop fact is recorded in
+  this ticket: `hostOutcome: "requested"` is not proof the execution stopped.
+- `agent.interrupt` returns `{ ok, interrupted, ... , fenced: true, planFence:
+  <receipt>, planAttemptReceipt: <receipt>, requested, pending?, details? }`.
+  The fence receipt is `{ receiptId: "plan-fence-<seq>", kind:
+  "plan-attempt-fence", attemptId, missionId, state: "fenced", previousState,
+  previousOwner, owner, actor, role, at, ref, reason?, cancellation: {
+  requested: true, at, ref } }`. A repeated stop of an already fenced attempt
+  returns `{ ok: true, interrupted: false, duplicate: true, fenced: true,
+  planAttemptReceipt: <same receipt>, ... }` with no second fence, audit row,
+  state write or Host call. A stop request that times out after the fence
+  reports `pending: true` with the same durable fence receipt.
+- `mission.pauseScheduler` / node pause remain scheduling-only: they never
+  fence, cancel or alter a running attempt, snapshot or owner.
+- A fenced attempt still occupies its node and its shared live-worker slot.
+  The scheduler skips it, records the blocker reason `terminating`, and raises
+  a durable `scheduler.attention` notice (`plan-attempt-terminating`); a
+  replacement/manual acquisition is refused. Confirmed-stop evidence and
+  safe replacement after fresh authoritative observation belong to #449.
+
+### First-wins terminal arbitration and receipts
+
+- Only the current owning, unfenced, `active` attempt may commit a terminal
+  outcome (`completed`, `failed`, `interrupted`, `cancelled`). The first
+  accepted write atomically records, in one state transaction and with the
+  node/evidence lifecycle it changes:
+  - `state: "terminal"`, `terminalOutcome`, `terminalAt`, optional bounded
+    `terminalDetail`/`terminalCode`;
+  - `terminalReceipt`: `{ receiptId: "plan-terminal-<seq>", attemptId,
+    missionId, outcome, at, actor, role, planRevision, inputDigest,
+    ownerAtTerminal, evidenceRefs?: string[], requestDigest? }`.
+    `actor`/`role` name the worker/reviewer/system identity that reported (or
+    `scheduler` for system settlement); `evidenceRefs` are bounded metadata
+    references such as `completion:<missionId>`, `commits:<n>`, `tip:<sha>`,
+    `review:<reviewId>` or `operational:<attemptId>`; `requestDigest` is a
+    SHA-256 idempotency-conflict key over the bounded substantive input, never
+    raw content. The existing mission completion report/review rows remain the
+    payload carriers, bound to the same attempt/revision/digest.
+- A first accepted completion keeps the historical response shape (its
+  receipt lives durably on the attempt and in `mission.planDag` replay). An
+  identical duplicate completion returns the recorded receipt as
+  `planAttemptReceipt` (and `receipt`) with `duplicate: true`; duplicate
+  reviewer verdicts similarly return `planAttemptReceipt`/`receipt`; accepted
+  reviewer verdicts and refusal `details` include the receipt where applicable.
+- An identical repeat from the same attempt (same outcome and matching request
+  digest, no newer same-role replacement attempt) returns the recorded receipt
+  with `duplicate: true`, the same `receiptId` and the existing review row for
+  verdict repeats. It performs zero state writes: no revision bump, no new
+  audit/activity row, no second evidence/verdict/review/report, no second
+  attempt/ownership action, no scheduler action, no sandbox cleanup.
+- A conflicting second outcome/digest on a terminal attempt, a late report
+  from a fenced attempt, or a submission from a replaced/non-owning attempt is
+  refused for live state with a catalogued `invalid-transition` refusal whose
+  `details.reason` is `plan-attempt-fenced`, `plan-attempt-terminal`,
+  `plan-attempt-stale` or `plan-attempt-not-owner` (with `details.quarantined:
+  true`, `attemptId` and the existing receipt/fence receipt where applicable).
+  Only immutable quarantine history may be appended.
+- `quarantine[]` on a fenced or terminal attempt is append-only:
+  `{ seq, at, kind, reportedOutcome, disposition: "quarantined", actor?, role?,
+  ref?, requestDigest?, detail? }`. Kinds are `late-completion`,
+  `late-failure`, `late-interruption`, `late-cancellation`,
+  `late-review-verdict`, `late-evidence`, `late-acceptance`, `late-merge`,
+  `conflicting-terminal`, `stale-or-non-owning`. Records carry bounded
+  identifiers/digests/operator metadata only — never raw reports, prompts,
+  output, findings text or transcripts. Identical repeats are deduplicated.
+  Quarantine writes bump the state revision for durable history but emit no
+  activity/automatic event/evidence/review/ownership/scheduler action.
+- Role-projected reads (`mission.planDag`) keep the compact metadata list
+  additive (`fencedAt`, `terminalReceiptId`, `quarantineCount`; no snapshot,
+  operator reasons or quarantine payloads). Operator replay includes `fence`,
+  `cancellation`, `terminalReceipt`, `quarantine` and the full ownership
+  history; a worker/reviewer replay of its own attempt redacts operator
+  fence narratives (actor/role/ref/reason) and other-actor quarantine/terminal
+  attribution.
+
+### Mutation entry points that enforce the authority
+
+- `mission.complete` / `tower_complete` (sync and async): completion is
+  arbitrated under the lock before any node, task, report, evidence or roster
+  mutation; duplicate accepted completion returns the receipt, fenced/conflicting
+  /stale completion is quarantined only. A fence racing between admission and
+  commit is observed at commit and refuses with no node mutation.
+- `review.submit` / `tower_review`: reviewer attempts are resolved by runtime
+  identity and frozen subject; fenced reviewer attempts (or fenced worker
+  subjects) cannot record a verdict, review row or `review-verdict` evidence;
+  duplicates return the existing review/receipt; conflicting verdicts are
+  quarantined only. Older attempts bound to a stale worker subject keep their
+  existing fail-closed refusal without overwriting history.
+- `mission.update` task/lifecycle patches through a fenced or terminal attempt
+  are refused (`plan-attempt-fenced` / `plan-attempt-terminal`); blocked
+  evaluator callers may only reach the ordinary task mutation before fencing.
+- Evidence entry points (`recordTestRun`/test receipts and `verify.record`
+  checks) reject fenced or replaced attempts before appending authoritative
+  evidence or payload carriers.
+- Human acceptance binding and merge authorization reject a fenced worker
+  attempt; the merge/landing gate emits blocker code `plan-attempt-fenced`
+  (registered in the shared blocker registry). Late/fenced output can never
+  create merge eligibility or advance the scheduler.
+
+### Automatic return on accepted completion; failure holds
+
+- When the accepted terminal outcome is `completed` and the attempt was
+  `owner: "manual"` at that moment (manual spawn, eligible wake, warm resume or
+  a live scheduler attempt transferred by `agent.takeover`), the same state
+  transaction appends an ownership action `{ action: "release", owner:
+  "scheduler", previousOwner: "manual", actor: "scheduler", role: "scheduler",
+  at, ref: "terminal:<attemptId>", reason: "manual ownership returned to the
+  scheduler after accepted completion" }` and sets `owner: "scheduler"`.
+  `source` and earlier acquire/transfer actions remain immutable history, and
+  `terminalReceipt.ownerAtTerminal` stays `"manual"`.
+- The node is then handled by the ordinary scheduler policy with no lighter
+  path: dependency/input freshness, plan auto-review, required clean review,
+  artifact human acceptance and merge gates all still apply. If the campaign
+  or node is paused at completion, the ownership return is still recorded in
+  the same transaction but the next automatic step waits for resume.
+- Scheduler-owned normal completion keeps its existing behaviour: the attempt
+  stays `owner: "scheduler"` and no release action is appended.
+- A manual attempt that ends `failed`, `interrupted` or `cancelled` keeps
+  `owner: "manual"` and gets no release action. Existing mission failure/death
+  policy is unchanged (for example an unexpected death still blocks with its
+  `worker-died` remedy). The scheduler never automatically retries it: the node
+  is visibly parked with blocker `manual-attempt-held` and a durable
+  `manual-attempt-held` attention notice, and no worker/reviewer/merge action is
+  admitted. Explicit return-for-retry / release-without-retry choices belong to
+  #450; pre-delivery failed wake/spawn reservations that never started
+  execution remain retryable by the existing explicit operator paths.
+- Confirmed-stop evidence, replacement start and failure-choice verbs are
+  intentionally absent here. They are #449 and #450 work.
+
 ## Limits, migration and known boundaries
 
 - The Host live reviewer activation path (`host/scheduler-runtime.js`) uses

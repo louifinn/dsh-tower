@@ -293,11 +293,13 @@ export async function prepareCompletion(tower, args, agentId) {
   // repository-controlled test code or writing a test receipt. Passing checks
   // here keeps an invalid citation from triggering completion-time discovery
   // before tower.complete validates it (F285-1).
-  await tower.checkCompletion(
+  const prepared = await tower.checkCompletion(
     { missionId, agentId, report: args.report, checks: args.checks, files: args.files, resolves: args.resolves },
     options,
   )
-  return options
+  // #448: an identical repeat of an accepted plan-attempt completion returns
+  // the recorded receipt immediately, without discovery, a job row or evidence.
+  return prepared?.duplicate === true ? { ...options, planCompletionDuplicate: prepared } : options
 }
 
 /**

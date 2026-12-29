@@ -61,10 +61,12 @@ test('blocker registry: section counts and derived lists match the reference', (
     // #266 (M327, ADR 0020) adds eight merge/blocker classifications:
     // forge-unavailable, unauthenticated, unreachable, stale-head, protected,
     // method-not-allowed, pr-closed and forge-intent-pending.
-    { gate: 32, merge: 14, rebase: 3 },
+    // #448 adds `plan-attempt-fenced` to both gate and merge: a fenced worker
+    // attempt can never authorize review, acceptance, merge or landing.
+    { gate: 33, merge: 15, rebase: 3 },
   )
-  // `worker-busy` is shared, so the three sections sum to one more than unique.
-  assert.equal(blockersOfKind('gate').length + blockersOfKind('merge').length + blockersOfKind('rebase').length, BLOCKER_COUNT + 1)
+  // `worker-busy` and #448's `plan-attempt-fenced` are each shared by gate and merge, so the three sections sum to two more than unique.
+  assert.equal(blockersOfKind('gate').length + blockersOfKind('merge').length + blockersOfKind('rebase').length, BLOCKER_COUNT + 2)
   assert.deepEqual(REVIEW_BLOCKER_CODES, [
     'no-review',
     'review-mission-mismatch',

@@ -61,7 +61,7 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `mission.update` | write | tower, worker, survey, survey-sandbox | no | no | core | tower or the mission owning worker/survey; landing edits are tower-only | Update one mission: tasks, metadata and checkpoints; lifecycle or plan-bearing scope patches are refused on plan-bearing nodes and must use hotEdit, scheduler gates or ownership-aware execution. |
 | `mission.updateMany` | admin | tower | no | no | core | tower only | Atomically update several missions in one call; lifecycle or plan-bearing scope patches on plan-bearing nodes are refused per item. |
 | `mission.accept` | admin | tower | no | yes | core | tower only; synchronous human acceptance gate | Record human acceptance of an artifact mission at its committed tip. |
-| `mission.complete` | action | tower, worker, survey, survey-sandbox | yes | no | core | owning worker/survey (tower break-glass subject to state checks) | Report mission completion; default async through the durable job layer. |
+| `mission.complete` | action | tower, worker, survey, survey-sandbox | yes | no | core | owning worker/survey (tower break-glass subject to state checks) | Report mission completion; default async through the durable job layer. On a plan node only the current owning unfenced attempt may commit terminal completion (first write wins, planAttemptReceipt); identical repeats return duplicate:true with the recorded receipt and zero new writes/evidence/action, while conflicting/fenced/stale reports are refused and quarantined only. |
 | `mission.diff` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the bounded mission branch patch or file stats. |
 | `mission.preflight` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the merge-gate digest and ordered blocker plan. |
 | `mission.findings` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the review findings recorded on a mission. |
@@ -70,7 +70,7 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `mission.foldNotes` | admin | tower | no | no | core | tower only | Fold open review notes into the task history. |
 | `mission.merge` | admin | tower | yes | no | core | tower only | Merge a reviewed mission branch; default async through the durable job layer. |
 | `mission.rebase` | admin | tower | no | no | core | tower only | Rebase or adopt a mission branch tip under the merge gate. |
-| `mission.planDag` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read (operator sees full attempt/evidence metadata; other roles see only their own attempt identity/digest/evidence) | Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human, plan-review state, bounded authoritative revision metadata, scheduler-owned attempt snapshots/digests and bound gate evidence; pass revision or attemptId to replay one retained record. |
+| `mission.planDag` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read (operator sees full attempt/evidence metadata; other roles see only their own attempt identity/digest/evidence) | Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human, plan-review state, bounded authoritative revision metadata, attempt records (active/fenced/terminal with bounded fence/terminalReceipt/quarantine metadata; operator replay includes full fence/quarantine, own-attempt replay redacts operator narratives), frozen snapshots/digests and bound gate evidence; pass revision or attemptId to replay one retained record. |
 | `mission.schedulerStatus` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read | Read compact scheduler status without a graph page. |
 | `mission.hotEdit` | admin | tower | no | no | core | tower only; expectedRevision CAS and editability matrix | Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged and every accepted edit appends one immutable authoritative revision record. |
 | `mission.pauseScheduler` | admin | tower | no | no | core | tower only | Pause automatic scheduler advancement without killing live workers. |
@@ -83,10 +83,10 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `agent.get` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read one roster agent with a bounded activity tail. |
 | `agent.transcript` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; bounded Tower activity only, never model conversation logs | Read one agent bounded recent Tower activity transcript. |
 | `agent.send` | write | tower, worker, reviewer | no | no | core | tower, worker or reviewer; preempt is tower-only | Persist a durable message and steer/preempt or wake the recipient. |
-| `agent.interrupt` | admin | tower | no | no | core | tower only | Interrupt one roster agent lifecycle and record evidence. |
+| `agent.interrupt` | admin | tower | no | no | core | tower only | Interrupt one roster agent and record evidence. On a plan-attempt-bound row this is the fenced stop: under the state lock it commits state fenced plus the fence/action record (actor/role, time, call ref, bounded reason, previous->new) and cancellation intent BEFORE any Host cancellation call. Host error/timeout/callback/restart never restores mutation rights; fenced is permanent/terminating (confirmed stop and replacement are #449). Repeat returns the same planFence receipt with duplicate:true and no second call/write. Workers/reviewers are refused. |
 | `inbox.list` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | own inbox; pure read, never acknowledges | Read the caller inbox newest first without acknowledging anything. |
 | `inbox.ack` | action | tower, worker, reviewer, survey, survey-sandbox | no | no | core | own inbox; explicit acknowledgement | Explicitly acknowledge the returned unread inbox page in one write. |
-| `review.submit` | write | tower, reviewer | no | no | core | assigned reviewer; tower break-glass only | Submit a structured review verdict, optionally with an atomic widen request. |
+| `review.submit` | write | tower, reviewer | no | no | core | assigned reviewer; tower break-glass only | Submit a structured review verdict, optionally with an atomic widen request. On a plan node the reviewer attempt is arbitrated first-wins: an accepted verdict records its planAttemptReceipt; an identical repeat returns duplicate:true with the same receipt/review and zero new audit/evidence; fenced or conflicting verdicts are refused and quarantined only, never changing reviews, evidence, node or merge eligibility. |
 | `finding.report` | write | tower, worker, reviewer, survey, survey-sandbox | no | no | core | known roster role or tower | Report a finding to the bounded reported-findings ledger. |
 | `finding.list` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read or filter the reported-findings ledger. |
 | `finding.update` | write | tower, worker, reviewer, survey, survey-sandbox | no | no | core | known roster role or tower | Update a finding status, note or fix link. |
@@ -303,7 +303,7 @@ Record human acceptance of an artifact mission at its committed tip. Access: `ad
 
 ### `mission.complete`
 
-Report mission completion; default async through the durable job layer. Access: `action`; roles: tower, worker, survey, survey-sandbox; ownership: owning worker/survey (tower break-glass subject to state checks).
+Report mission completion; default async through the durable job layer. On a plan node only the current owning unfenced attempt may commit terminal completion (first write wins, planAttemptReceipt); identical repeats return duplicate:true with the recorded receipt and zero new writes/evidence/action, while conflicting/fenced/stale reports are refused and quarantined only. Access: `action`; roles: tower, worker, survey, survey-sandbox; ownership: owning worker/survey (tower break-glass subject to state checks).
 
 | Input | Required | Type | Description |
 |---|---|---|---|
@@ -403,7 +403,7 @@ Rebase or adopt a mission branch tip under the merge gate. Access: `admin`; role
 
 ### `mission.planDag`
 
-Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human, plan-review state, bounded authoritative revision metadata, scheduler-owned attempt snapshots/digests and bound gate evidence; pass revision or attemptId to replay one retained record. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles; pure bounded read (operator sees full attempt/evidence metadata; other roles see only their own attempt identity/digest/evidence).
+Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human, plan-review state, bounded authoritative revision metadata, attempt records (active/fenced/terminal with bounded fence/terminalReceipt/quarantine metadata; operator replay includes full fence/quarantine, own-attempt replay redacts operator narratives), frozen snapshots/digests and bound gate evidence; pass revision or attemptId to replay one retained record. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles; pure bounded read (operator sees full attempt/evidence metadata; other roles see only their own attempt identity/digest/evidence).
 
 | Input | Required | Type | Description |
 |---|---|---|---|
@@ -552,13 +552,13 @@ Persist a durable message and steer/preempt or wake the recipient. Access: `writ
 
 ### `agent.interrupt`
 
-Interrupt one roster agent lifecycle and record evidence. Access: `admin`; roles: tower; ownership: tower only.
+Interrupt one roster agent and record evidence. On a plan-attempt-bound row this is the fenced stop: under the state lock it commits state fenced plus the fence/action record (actor/role, time, call ref, bounded reason, previous->new) and cancellation intent BEFORE any Host cancellation call. Host error/timeout/callback/restart never restores mutation rights; fenced is permanent/terminating (confirmed stop and replacement are #449). Repeat returns the same planFence receipt with duplicate:true and no second call/write. Workers/reviewers are refused. Access: `admin`; roles: tower; ownership: tower only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
 | `to` | no | string | Roster name to interrupt. |
 | `agentId` | no | string | Agent/session id to interrupt (alternative to to). |
-| `reason` | no | string | Why the agent is being interrupted. |
+| `reason` | no | string | Why the agent is being interrupted. On a plan-attempt-bound row this bounded reason is recorded in the durable fence/action record before any Host cancellation. |
 
 ### `inbox.list`
 
@@ -580,7 +580,7 @@ Explicitly acknowledge the returned unread inbox page in one write. Access: `act
 
 ### `review.submit`
 
-Submit a structured review verdict, optionally with an atomic widen request. Access: `write`; roles: tower, reviewer; ownership: assigned reviewer; tower break-glass only.
+Submit a structured review verdict, optionally with an atomic widen request. On a plan node the reviewer attempt is arbitrated first-wins: an accepted verdict records its planAttemptReceipt; an identical repeat returns duplicate:true with the same receipt/review and zero new audit/evidence; fenced or conflicting verdicts are refused and quarantined only, never changing reviews, evidence, node or merge eligibility. Access: `write`; roles: tower, reviewer; ownership: assigned reviewer; tower break-glass only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|

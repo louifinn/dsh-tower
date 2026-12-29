@@ -22,6 +22,7 @@ import { jobInputDigest, jobOutcomeForCompleteResult, jobOwnerFromActor } from '
 import { assertNotCancelled, cancelledError, isCancelled } from '../host/tool-deadline.js'
 import { prepareCompletion, discoverForCompletion, commitCompletion } from '../host/repo-code-operations.js'
 import { resolvedRepoRoot } from '../host/tool-repo.js'
+import { duplicateCompletionResult } from '../app/plan-terminals.js'
 
 /**
  * @param {any} ctx
@@ -56,7 +57,11 @@ export function registerCompleteTool(ctx, deps) {
         // Ordered acceptance phase: validate admission now, before a row. The
         // background runner does discovery and then tower.complete, which
         // re-validates admission itself against fresh state before writing.
-        await prepareCompletion(tower, args, agentId)
+        const preparedOptions = await prepareCompletion(tower, args, agentId)
+        if (preparedOptions?.planCompletionDuplicate) {
+          const duplicate = preparedOptions.planCompletionDuplicate
+          return duplicateCompletionResult(duplicate.state, duplicate.mission, duplicate.receipt, duplicate.worker)
+        }
         if (!jobs || typeof jobs.accept !== 'function') {
           throw new TowerToolError('tool-internal', 'the durable job runtime is not mounted; tower_complete async is unavailable in this build')
         }

@@ -10,6 +10,7 @@ import {
 } from './checkpoints.js'
 import { baseMismatchMessage, isTowerRole } from '../domain/vocabulary.js'
 import { validateState } from '../domain/state.js'
+import { findPlanAttemptForActor } from '../domain/plan/attempts.js'
 import { fullMission } from '../domain/summary.js'
 import { sweepArchive } from './archive.js'
 import { cleanupSandbox } from './sandbox.js'
@@ -456,6 +457,13 @@ export async function updateMission(tower, input = {}) {
     const state = await tower.load()
     const mission = state.missions.find((entry) => entry.id === missionId)
     if (!mission) fail(`unknown mission "${missionId}"`, 'mission-not-found')
+    // #448: a fenced (or already terminal) plan attempt is late/non-owning
+    // output and can never mutate node/task state, even through generic task
+    // patches. Operators are not bound attempts and keep ordinary controls.
+    const actingAttempt = findPlanAttemptForActor(state.plan, missionId, actor ?? input.actor)
+    if (actingAttempt && actingAttempt.state !== 'active') {
+      throw new TowerToolError('invalid-transition', `plan attempt ${actingAttempt.attemptId} on ${missionId} is ${actingAttempt.state === 'fenced' ? 'fenced' : `terminal (${String(actingAttempt.terminalOutcome)})`}; late or non-owning output from it cannot mutate node or task state. No task, node or evidence state changed`, { details: { reason: actingAttempt.state === 'fenced' ? 'plan-attempt-fenced' : 'plan-attempt-terminal', missionId, attemptId: actingAttempt.attemptId } })
+    }
     const now = Date.now()
     const fold = foldRequested ? planNoteFold({ mission, state, actor, now }) : null
     const update = /** @type {any} */ ({ ...input })

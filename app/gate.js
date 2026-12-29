@@ -24,6 +24,7 @@ import {
   overwrittenPaths,
   staleBaseBlocker,
 } from '../domain/integration/gate.js'
+import { latestWorkerPlanAttempt } from '../domain/plan/attempts.js'
 import { surveyStaleWarnings } from './freshness.js'
 import { resolveBaseTip } from './landing.js'
 
@@ -119,6 +120,13 @@ export async function evaluateGate(tower, input) {
     }
 
     for (const blocker of completionBlockers(mission, tower.config)) push(blocker.code, blocker.detail)
+    // #448: a fenced worker attempt revokes mutation rights and can never
+    // authorize merge, landing (PR) or preflight acceptance; late output is
+    // quarantined and does not repair the gate.
+    const fencedWorker = latestWorkerPlanAttempt(state.plan, mission.id)
+    if (fencedWorker && fencedWorker.state === 'fenced') {
+      push('plan-attempt-fenced', `worker attempt ${fencedWorker.attemptId} on ${mission.id} is fenced since ${fencedWorker.fence?.at ?? 'unknown'}; late output cannot authorize review, acceptance or merge`, { reason: 'plan-attempt-fenced', attemptId: fencedWorker.attemptId })
+    }
     if (state.mergeIntent && state.mergeIntent.missionId === mission.id) {
       const blocker = mergeIntentPendingBlocker(state.mergeIntent)
       push(blocker.code, blocker.detail)

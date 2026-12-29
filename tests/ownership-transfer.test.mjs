@@ -603,7 +603,12 @@ test('review and merge gates still apply to work from a transferred attempt', as
     assert.equal(state.missions[0].status, 'completed')
     assert.equal(state.plan.attemptLog.length, 1, 'completion settles the transferred attempt and creates no new attempt')
     assert.equal(state.plan.attemptLog[0].attemptId, original.attemptId)
-    assert.equal(state.plan.attemptLog[0].owner, 'manual')
+    // #448: accepted manual completion atomically releases manual ownership and
+    // returns the node to normal scheduler gates (no lighter merge path).
+    assert.equal(state.plan.attemptLog[0].owner, 'scheduler')
+    assert.equal(state.plan.attemptLog[0].ownershipHistory.at(-1).action, 'release')
+    assert.equal(state.plan.attemptLog[0].ownershipHistory.at(-1).previousOwner, 'manual')
+    assert.equal(state.plan.attemptLog[0].terminalReceipt.ownerAtTerminal, 'manual')
     assert.equal(state.plan.attemptLog[0].state, 'terminal')
     assert.equal(state.plan.attemptLog[0].terminalOutcome, 'completed')
 

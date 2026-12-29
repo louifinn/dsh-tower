@@ -39,7 +39,7 @@ function makeCtx() {
     list: () => ['spawn'],
     startActivation: async () => {
       childSeq += 1
-      return { childId: 'child-' + childSeq, result: Promise.resolve({ stopReason: 'completed', output: [], diagnostic: null }) }
+      return { childId: 'child-' + childSeq, result: new Promise(() => {}) }
     },
     sendMessage: async () => {},
     listDescendants: async () => [],
@@ -562,7 +562,7 @@ test('#342 claims warn, a verified receipt clears the warning, a moved tip makes
     assert.equal(before.blockers.some((blocker) => /red-proof/.test(blocker.code)), false)
     assert.equal((await readMission(fixture.repo, fixture.missionId)).redProofs.length, 0, 'a claim records no receipt')
 
-    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId: fixture.missionId, status: 'active' })
+    await reopenLegacyProtocol(fixture)
     const verified = await fixture.call('tower_verify', { repoRoot: fixture.repo, missionId: fixture.missionId, checks: [{ kind: 'red', files: ['tests/add.test.mjs'] }] }, fixture.workerExec)
     assert.equal(verified.ok, true, JSON.stringify(verified))
     assert.equal(verified.checks[0].redProofId, 'red-1')
@@ -601,7 +601,7 @@ test('#342 claims warn, a verified receipt clears the warning, a moved tip makes
     assert.equal(moved.warnings.some((entry) => entry.code === RED_PROOF_WARNING.CLAIM), false, 'a stale citation gets the inadmissible warning, not the bare-claim one')
     assert.equal(moved.ok, true, 'a stale red receipt is advisory, never a blocker')
 
-    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId: fixture.missionId, status: 'active' })
+    await reopenLegacyProtocol(fixture)
     const staleComplete = await complete([{ name: 'stale regression', evidence: 'fails at base', redProofId: 'red-1' }])
     warning = redWarnings(staleComplete).find((entry) => entry.check === 'stale regression')
     assert.ok(warning, JSON.stringify(staleComplete.warnings))
@@ -614,7 +614,7 @@ test('#342 claims warn, a verified receipt clears the warning, a moved tip makes
     assert.equal(otherFirst.checks[0].redProofId, 'red-1')
     assert.equal(otherSecond.checks[0].redProofId, 'red-2')
     assert.equal(otherSecond.checks[0].redProof.outcome, 'red')
-    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId: fixture.missionId, status: 'active' })
+    await reopenLegacyProtocol(fixture)
     const beforeRefusal = await readMission(fixture.repo, fixture.missionId)
     await assert.rejects(
       () => complete([{ name: 'foreign regression', redProofId: 'red-2' }]),
@@ -789,3 +789,34 @@ test('#342 an invalid redProofId is refused before completion-time discovery run
     removeTemp(fixture.root)
   }
 })
+
+/**
+ * #448 test-fixture adapter for historical protocol tests that "reopen" the
+ * same completed mission through the legacy status tool and complete again as
+ * the same worker. Production now keeps the terminal record immutable and
+ * requires a new owning attempt; these protocol tests only exercise evidence
+ * citation, so model a fresh writable cycle on the same fixture worker.
+ */
+async function reopenLegacyProtocol(fixture) {
+  const tower = await Tower.open(fixture.repo)
+  await tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    state.missions.find((entry) => entry.id === fixture.missionId).status = 'active'
+    for (const attempt of state.plan?.attemptLog ?? []) {
+      if (attempt.missionId !== fixture.missionId || attempt.role !== 'worker' || attempt.state !== 'terminal') continue
+      attempt.state = 'active'
+      attempt.terminalOutcome = 'unknown'
+      attempt.terminalAt = 'unknown'
+      delete attempt.terminalDetail
+      delete attempt.terminalCode
+      delete attempt.terminalReceipt
+      delete attempt.quarantine
+      attempt.ownershipHistory = (attempt.ownershipHistory ?? []).filter((action) => action.action !== 'release')
+      attempt.owner = attempt.ownershipHistory.at(-1)?.owner ?? attempt.owner
+      attempt.dispatchOutcome = 'accepted'
+    }
+    state.revision = (state.revision ?? 0) + 1
+    state.updatedAt = Date.now()
+    await tower.writeState(state, held)
+  })
+}

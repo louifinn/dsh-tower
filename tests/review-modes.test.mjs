@@ -631,7 +631,10 @@ function makeCtx() {
       const childId = `child-${seq}`
       return {
         childId,
-        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }),
+        // #448: a live manual-owned plan attempt stays mutably active until
+        // its worker reports through the protocol; the fake Host turn stays
+        // open so tower_complete below is the one accepted terminal write.
+        result: new Promise(() => {}),
       }
     },
     sendMessage: async () => {},

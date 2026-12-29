@@ -104,7 +104,7 @@ export async function dispatchSpawnInQueue(input) {
         provisioning: 'existing',
         created: false,
         briefingChars: 0,
-        takeover: true,
+        takeover: true, // output flag only: the legacy takeover:true input field is removed and rejected
         transferred: true,
         planOwnershipAction: 'transfer',
         planOwner: attempt.owner,
@@ -134,6 +134,7 @@ export async function dispatchSpawnInQueue(input) {
       const extra = await observeActivity(ctx, tower, { parents: [parent], signal })
       observation = mergeObserved(observation, extra)
     }
+    assertLive('ownership')
     await precheckWorkerOwnership({
       role, tower, ctx, view, missionId, takeover: false,
       maxLiveWorkers: config.spawn.maxLiveWorkers, budget: backoff.budget, observeActivity, observed: observation, signal,
@@ -149,6 +150,7 @@ export async function dispatchSpawnInQueue(input) {
     })
   }
   const name = resolveRosterName({ role, missionId, requested: args.name, roster: view.roster })
+  assertLive('ownership')
   const takeover = await precheckWorkerOwnership({
     role, tower, ctx, view, missionId, takeover: replacing,
     maxLiveWorkers: config.spawn.maxLiveWorkers, budget: backoff.budget, observeActivity, observed, signal,
