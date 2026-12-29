@@ -47,7 +47,7 @@ export async function createPlanTower(overrides = {}, options = {}) {
       },
     },
     caseSensitivity: { detect: async () => false },
-    archive: { readIndex: archive.readArchiveIndex, readEntry: archive.readArchivedEntry, writeEntries: archive.writeArchiveEntries },
+    archive: { readIndex: archive.readArchiveIndex, readEntry: archive.readArchivedEntry, writeEntries: archive.writeArchiveEntries, readPlanCycle: archive.readPlanCycle, writePlanCycle: archive.writePlanCycle },
     state: { loadStateFile },
     config: { runtimeConfig: () => CONFIG, resolveRepoConfig: async () => CONFIG },
     clock: { now: () => Date.now() },

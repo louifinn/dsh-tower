@@ -77,6 +77,7 @@ app/plan-action-gate.js
 app/plan-attempt-links.js
 app/plan-choices.js
 app/plan-control.js
+app/plan-cycle.js
 app/plan-legacy.js
 app/plan-ownership.js
 app/plan-review.js
@@ -297,6 +298,7 @@ domain/plan/attempt-views.js
 domain/plan/attempts.js
 domain/plan/choices.js
 domain/plan/confirmed-stop.js
+domain/plan/cycle.js
 domain/plan/edit.js
 domain/plan/evidence-validation.js
 domain/plan/evidence.js

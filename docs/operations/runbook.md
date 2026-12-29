@@ -137,7 +137,7 @@ loses to steps that keep going.
   after `STALLED_RESERVATION_GRACE_MS` (60s), so waiting that long and retrying is one option;
   removing the checkout with `tower.repo.teardown` is the other. A kept worktree is also handled by
   `tower.repo.teardown`, which prunes the branch. For a preserved attempt, do **not** retry the same
-  name: inspect it with `tower_inspect({view: "status", missionId})` and resolve its unknown outcome
+  name: inspect it with `tower.mission.get({ missionId })` and resolve its unknown outcome
   explicitly. A refused **reviewer** spawn reports `rollback.worktree` as `kept` by design: it borrows
   the reviewed mission's completed branch worktree and creates only the detached review checkout.
   Before Host activation intent, the call disposes of that checkout itself; after intent, the checkout

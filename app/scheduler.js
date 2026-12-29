@@ -44,6 +44,7 @@ import {
 } from '../domain/plan/evidence.js'
 import { runPlanReviewRound } from './plan-review.js'
 import { withPlanActionGate } from './plan-action-gate.js'
+import { archiveClosedPlanCycle } from './plan-cycle.js'
 import { isWorkerRole, isReviewerRole } from '../domain/roles.js'
 
 /** Internal scheduler action-failure codes recorded durably (data, never thrown tool codes). */
@@ -207,9 +208,21 @@ export async function tickScheduler(tower, options = {}) {
         // Automatic notices are projected from already-durable conditions.
       }
     }
-    const changed = reconciled.changed || evaluated.changed || eventRows.length > 0
+    // #453: the existing campaign lifecycle closes the cycle when the workflow
+    // reaches `completed`. Commit the complete authoritative plan ledger to the
+    // existing archive FIRST, then compact only the hot plan pointer in this
+    // same state transaction. Archive failure leaves complete authority hot.
+    const planCycleArchive = await archiveClosedPlanCycle(tower, draft, { now })
+    // The workflow lifecycle transition itself is a durable change even when
+    // the tick changes no scheduler projection (for example the final node was
+    // merged by another path). This also persists `completed` with complete hot
+    // authority when the archive write fails, so a later tick can retry.
+    const workflowBefore = isPlainObject(state.scheduler?.workflow) ? state.scheduler.workflow : null
+    const workflowAfter = isPlainObject(draft.scheduler?.workflow) ? draft.scheduler.workflow : null
+    const workflowChanged = JSON.stringify(workflowBefore) !== JSON.stringify(workflowAfter)
+    const changed = reconciled.changed || evaluated.changed || eventRows.length > 0 || workflowChanged || planCycleArchive.archived === true
     if (!changed) {
-      phase = { changed: false, actions: [], skipped: 'unchanged', planRevision: draft.plan.revision, stateRevision: draft.revision, summary: 'tick made no change; the same revision never spawns twice' }
+      phase = { changed: false, actions: [], skipped: 'unchanged', planRevision: draft.plan.revision, stateRevision: draft.revision, summary: 'tick made no change; the same revision never spawns twice', ...(planCycleArchive.error ? { planCycleArchiveError: planCycleArchive.error } : {}) }
       return
     }
     draft.revision = (Number.isInteger(draft.revision) ? draft.revision : 0) + 1
@@ -236,6 +249,8 @@ export async function tickScheduler(tower, options = {}) {
       actions: evaluated.actions,
       planRevision: draft.plan.revision,
       stateRevision: draft.revision,
+      ...(planCycleArchive.archived ? { planCycleArchive: { archived: true, archiveId: planCycleArchive.archiveId, replay: planCycleArchive.replay === true } } : {}),
+      ...(planCycleArchive.error ? { planCycleArchiveError: planCycleArchive.error } : {}),
       decision: evaluated.decision,
       attention: allAttention.map((condition) => ({ key: condition.key, kind: condition.kind, ...(condition.missionId ? { missionId: condition.missionId } : {}) })),
       summary: evaluated.decision?.summary ?? 'scheduler projection updated',

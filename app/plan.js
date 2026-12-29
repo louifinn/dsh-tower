@@ -23,6 +23,7 @@ import { surveyStaleWarnings } from './freshness.js'
 import { readFacts } from './sharedCheckout.js'
 import { resolveBaseTip } from './landing.js'
 import { registerCreatedPlan, emitPlanRevised } from './plan-control.js'
+import { restoreClosedPlanAuthority } from './plan-cycle.js'
 import { prPreflight } from './forge-support.js'
 
 /** @typedef {{ kind: string, index?: number, message: string, nextAction?: string, entry?: string, closestPrefix?: string, candidates?: string[], code?: string, class?: string, retryable?: boolean, details?: Record<string, any> }} PlanProblem */
@@ -373,6 +374,9 @@ export async function plan(tower, input = {}, options = {}) {
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const now = Date.now()
+    // #453: extending a closed campaign cycle with newly created missions must
+    // reload its complete archived authority before appending revision N+1.
+    await restoreClosedPlanAuthority(tower, state, { now })
     if (!Array.isArray(input?.missions) || input.missions.length === 0) {
       throw new TowerToolError('invalid-argument', 'tower_plan needs at least one mission')
     }

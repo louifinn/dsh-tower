@@ -32,6 +32,7 @@ import {
 } from './evidence.js'
 import { derivePlanRecovery } from './recovery.js'
 import { derivePlanLegacyProvenance, planLegacyResolutionsError } from './legacy.js'
+import { planCycleStateError } from './cycle.js'
 
 export const PLAN_SCHEMA_VERSION = 1
 export const PLAN_MAX_NODES = 200
@@ -399,6 +400,10 @@ export function planStateError(state, where = '') {
     // #452: optional additive explicit operator legacy-resolution attestations.
     const legacyResolutionError = planLegacyResolutionsError(plan, where)
     if (legacyResolutionError) return legacyResolutionError
+    // #453: optional compact campaign-cycle archive pointer. A closed cycle
+    // carries no hot authoritative payload; fail closed on malformed records.
+    const cycleError = planCycleStateError(plan, where)
+    if (cycleError) return cycleError
   }
   const scheduler = state?.scheduler
   if (scheduler !== undefined) {
@@ -617,6 +622,10 @@ export function planReadView(state, options = {}) {
       digest: plan.digest,
       initialized: plan.exists === true,
       workflow: isPlainObject(scheduler.workflow) ? scheduler.workflow : defaultSchedulerState().workflow,
+      // #453: compact cycle pointer (closed archive reference or reopened
+      // open cycle) is shown only once a cycle lifecycle record exists. Legacy
+      // and first-open plans keep the exact pre-existing view/output budget.
+      ...(isPlainObject(state?.plan?.cycle) ? { cycle: structuredClone(state.plan.cycle) } : {}),
     },
     scheduler: {
       enabled: config.scheduler?.enabled !== false,

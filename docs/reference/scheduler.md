@@ -2111,6 +2111,112 @@ ledger, the additive `legacyProvenance` read projection on existing
 `mission.planDag`/`mission.schedulerStatus`, updated type declarations,
 regenerated facade/events references and EN+ZH operator docs.
 
+## Complete cycle retention and archive continuity (#453)
+
+**Authoritative retention for the whole cycle.** Accepted revision snapshots
+(`plan.revisionLog[]`), every attempt (`plan.attemptLog[]` + `plan.attemptSeq`)
+including active, fenced, terminal failed/interrupted/cancelled/completed and
+late/quarantined attempts, every `ownershipHistory` acquire/transfer/release or
+explicit operator choice, fence and cancellation-intent record, confirmed-stop
+evidence, first terminal receipt and its accepted evidence refs, every evidence
+ledger record (`plan.evidenceLog[]` + `plan.evidenceSeq[]`) and every immutable
+quarantine record are retained for the entire open plan cycle and its archive.
+No count, age, display-page or scheduler-history limit evicts or trims them.
+#453 removed the former 100-entry quarantine cap and the 16-ref terminal-receipt
+cap: distinct late/conflicting quarantine records and accepted evidence refs are
+append-only. Refusals and stale CAS append nothing; identical repeats stay
+idempotent and create no duplicate. Ledgers contain identifiers, digests,
+states, timestamps, bounded reasons/metadata and opaque refs only; never raw
+passwords/tokens, prompts, transcript/output bodies or chain-of-thought.
+
+**Derived projections are not authority.** `state.attempts`, `state.turns`,
+`state.roster`, `scheduler.attempts/decisions/needsHuman/holds/attentionKeys`,
+`state.reviews`, `plan.reviews`, activity logs and the paged read views
+(`planRevisions`, `planAttempts`, `planEvidence`, graph/status pages) remain
+operational or convenience projections. Rolling caps may trim only those
+projection arrays (for example scheduler attempts keeps its newest 200 derived
+rows); they never write a trim back into the authoritative ledgers. Public
+paging is bounded (default 20, max 100 metadata rows; graph default 50, max
+200) and reports complete `total`, `truncated`, `nextOffset` and monotonic
+`attemptSeq`/`evidenceSeq`. `authorityCompleteness` is the pure domain verifier
+`planAuthorityCompleteness(plan)` (`domain/plan/cycle.js`): it reads only the
+immutable ledgers and pointers, ignores derived projections/paging entirely,
+and reports `complete` plus per-ledger retained/expected counts and quarantine
+totals. `mission.planDag.planRevisions.complete` and the `planAttempts` /
+`planEvidence` totals/sequence pointers are the public completeness signals.
+Legacy absence is reported explicitly (`legacy.revisions|attempts|evidence`) and
+is never treated as complete or fabricated as empty history.
+
+**Cycle close and archive.** The existing campaign lifecycle closes the cycle
+when the scheduler workflow reaches `completed` (all nodes merged/abandoned/
+completed-survey). In that same state-lock transaction the tick:
+
+1. builds one immutable archive document from the complete authority payload:
+   `{ archiveVersion:1, kind:"plan-cycle", archiveId:"plan-cycle-<seq>",
+   cycleSeq, planRevision, closedAt, authority:{ planRevision,
+   revisionLog?, attemptLog?, attemptSeq?, evidenceLog?, evidenceSeq?,
+   legacyResolutions? }, authorityDigest }` where `authorityDigest` is the
+   canonical SHA-256 digest of the entire authority payload;
+2. commits it atomically to `<state-dir>/archive/plan-cycles/<archiveId>.json`
+   (temp file + fsync + rename); an identical retry returns the existing
+   document without rewriting, while a conflicting payload for the same cycle
+   id is refused rather than overwriting history;
+3. only after that archive commit, removes the authoritative payload fields
+   from the hot `state.plan` and records the compact pointer
+   `plan.cycle = { seq, status:"closed", openedAt, closedAt, archiveId,
+   archiveDigest }`. The terminal-mission archive (`archive/index.json`,
+   `archive/<year>.json`) is untouched and fully compatible.
+
+If the archive row is disabled or its write fails, the complete authority stays
+hot (nothing is trimmed or marked closed) and a later tick retries archival.
+Crash before archive rename or after archive commit but before `state.json`
+commit leaves a complete pre-close cycle (fresh reopen reads complete hot
+authority; retry adopts the identical archive byte-for-byte). Crash after the
+atomic state commit leaves complete post-close authority in the archive.
+Re-running the closing tick is a strict no-op with no revision bump, duplicate
+row or archive rewrite.
+
+**Readback, reopen and legal extension.** `plan.cycle.status:"closed"` means
+the archive is the sole authority copy. Public `mission.planDag` /
+`mission.schedulerStatus` reads (including replay by `revision` or `attemptId`,
+`stopGates`, recovery and provenance derivations) transparently load and verify
+the archived document in memory, returning identical revisions, attempts,
+ownership history, fences, confirmed-stop evidence, quarantine records,
+terminal receipts and evidence links with no disk write. Missing, truncated or
+digest-mismatched archive authority fails closed (`state-corrupt`), never
+returning an empty/partial cycle.
+
+The next legal plan revision (an accepted `mission.hotEdit` or `mission.plan`
+that extends the closed campaign) reloads and verifies the complete archived
+authority into the locked draft **before** appending anything. It then advances
+`plan.cycle` to `{ seq: previous+1, status:"open", openedAt, reopenedFrom:
+previousArchiveId }`; the prior archive stays immutable. Revision numbering
+continues at prior max+1 with `previousRevision` linked to prior max; attempt
+ids/sequences and evidence ids/sequences continue after prior maxima (never
+reused or reset); prior records remain byte-for-byte equal with no duplicates,
+loss, renumbering or gaps. Refused/stale edits, or a crash before the atomic
+extension write, leave the closed state and archive byte-identical. Replaying
+an already-accepted extension is refused by CAS with no write.
+
+**Schema, legacy and surface decision (2026-12-30).** `SCHEMA_VERSION` stays
+`5` and `PLAN_SCHEMA_VERSION` stays `1`: `plan.cycle` is one optional additive
+record on the existing plan slice, validated fail-closed on every load/write
+(unknown fields, bad status/sequence/id/digest/times, closed cycle with any
+authoritative field still hot, or open cycle carrying archive fields are
+rejected). No migration is needed. Legacy state without `revisionLog`,
+`attemptLog` or `evidenceLog` closes to an archive skeleton carrying only
+`planRevision` and explicit absence; reads show legacy totals 0 with
+`complete:false`/`unretainedEarlierRevisions`; a later extension starts its
+retained revision log at its own next revision and never fabricates earlier
+revisions, attempts, stops or owners. `types/index.d.ts` declares
+`PlanCycleRecord`, `PlanCycleAuthority`, `PlanCycleArchiveDocument` and
+`PlanAuthorityCompleteness`; `PlanStateRecord.cycle` carries the optional
+pointer. #453 adds no model-facing tool, config key, feature flag, approval or
+gate change. `mission.planDag.plan.cycle` appears only once a cycle pointer
+exists (closed or reopened), so legacy/first-open output stays within the same
+Host budget. The measured `scripts/surface-baseline.json` values are unchanged
+(no description/tool schema bytes changed).
+
 ## Limits, migration and known boundaries
 
 - The Host live reviewer activation path (`host/scheduler-runtime.js`) uses

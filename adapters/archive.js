@@ -19,16 +19,24 @@ import {
   dedupeById,
   indexEntryFromArchived,
 } from '../domain/state/archive.js'
+import { planCycleArchiveError } from '../domain/plan/cycle.js'
 
 /** @typedef {import('../types/index.js').Mission} Mission */
 
 /**
  * @param {{ dir: string }} paths
- * @returns {{ dir: string, index: string, year: (year: number) => string }}
+ * @returns {{ dir: string, index: string, year: (year: number) => string, cycles: string, cycle: (archiveId: string) => string }}
  */
 export function archivePaths(paths) {
   const dir = path.join(paths.dir, 'archive')
-  return { dir, index: path.join(dir, 'index.json'), year: (year) => path.join(dir, `${year}.json`) }
+  const cycles = path.join(dir, 'plan-cycles')
+  return {
+    dir,
+    index: path.join(dir, 'index.json'),
+    year: (year) => path.join(dir, `${year}.json`),
+    cycles,
+    cycle: (archiveId) => path.join(cycles, `${archiveId}.json`),
+  }
 }
 
 /**
@@ -176,6 +184,70 @@ export async function readArchivedEntry(store, paths, missionId) {
     }
   }
   return { ok: true, entry }
+}
+
+/**
+ * Read one archived plan-cycle document (#453). Tolerant like the terminal
+ * archive readers: corrupt/foreign documents return a diagnostic, never throw.
+ * @param {{ readJson: (file: string) => Promise<any> }} store
+ * @param {{ dir: string }} paths
+ * @param {string} archiveId
+ * @returns {Promise<{ ok: boolean, file: string, document?: Record<string, any>, missing?: boolean, unreadable?: boolean, error?: string }>}
+ */
+export async function readPlanCycle(store, paths, archiveId) {
+  const id = typeof archiveId === 'string' ? archiveId : ''
+  if (!/^plan-cycle-\d+$/.test(id)) {
+    return { ok: false, file: '', unreadable: true, error: `tower plan cycle archiveId ${JSON.stringify(archiveId)} is invalid` }
+  }
+  const file = archivePaths(paths).cycle(id)
+  let document
+  try {
+    document = await store.readJson(file)
+  } catch (error) {
+    if (isMissing(error)) return { ok: false, file, missing: true }
+    return { ok: false, file, unreadable: true, error: diagnostic(file, String(error?.message ?? error)) }
+  }
+  const problem = planCycleArchiveError(document, ` at ${file}`)
+  if (problem) return { ok: false, file, unreadable: true, error: problem }
+  if (document.archiveId !== id) {
+    return { ok: false, file, unreadable: true, error: `tower plan cycle archive ${file} carries archiveId ${String(document.archiveId)} instead of ${id}` }
+  }
+  return { ok: true, file, document }
+}
+
+/**
+ * Atomically write one complete plan-cycle archive document (#453). The first
+ * commit wins: an identical retry (same archive id, plan revision and authority
+ * digest) returns the existing document without rewriting a byte, while a
+ * conflicting payload for the same cycle id is refused instead of overwriting
+ * history. The caller compacts state.json only after this returns ok.
+ * @param {{ readJson: (file: string) => Promise<any>, writeJsonAtomic: (file: string, value: unknown) => Promise<void>, ensureDir: (dir: string) => Promise<void> }} store
+ * @param {{ dir: string }} paths
+ * @param {{ document: Record<string, any>, now?: number }} input
+ * @returns {Promise<{ ok: boolean, count: number, file?: string, document?: Record<string, any>, replay?: boolean, error?: string }>}
+ */
+export async function writePlanCycle(store, paths, { document }) {
+  const problem = planCycleArchiveError(document, ' for write')
+  if (problem) return { ok: false, count: 0, error: problem }
+  const target = archivePaths(paths)
+  const file = target.cycle(document.archiveId)
+  let existing
+  try {
+    existing = await store.readJson(file)
+  } catch (error) {
+    if (!isMissing(error)) return { ok: false, count: 0, error: diagnostic(file, String(error?.message ?? error)) }
+  }
+  if (existing !== undefined) {
+    const existingProblem = planCycleArchiveError(existing, ` at ${file}`)
+    if (existingProblem) return { ok: false, count: 0, file, error: existingProblem }
+    if (existing.archiveId === document.archiveId && existing.planRevision === document.planRevision && existing.authorityDigest === document.authorityDigest) {
+      return { ok: true, count: 0, file, document: existing, replay: true }
+    }
+    return { ok: false, count: 0, file, error: `tower plan cycle archive ${document.archiveId} already exists at ${file} with different authority; refusing to overwrite complete archived history` }
+  }
+  await store.ensureDir(target.cycles)
+  await store.writeJsonAtomic(file, document)
+  return { ok: true, count: 1, file, document, replay: false }
 }
 
 /**
