@@ -54,7 +54,7 @@ the `tower.review.submit` facade method and refuses reviewer spawn.
 | `tests-failed` | The latest discovery receipt failed or did not meet minCount/required checks. Fix the tests and re-run. |
 | `review-exemption-invalid` | `review.mode:required` and the mission requests `reviewPolicy:"none"` while `gates.allowReviewExemption` is off (or the reason is missing). |
 | `merge-intent-pending` | A merge intent was recorded before a crash/failure; run `tower.mission.merge` to reconcile before another gate. |
-| `plan-attempt-fenced` | The worker attempt for this plan node is durably fenced: mutation rights were revoked before Host cancellation, so late output cannot authorize review, acceptance or merge. The node stays terminating until #449 confirmed-stop recovery resolves it. |
+| `plan-attempt-fenced` | The worker attempt for this plan node is durably fenced: mutation rights were revoked before Host cancellation, so late output cannot authorize review, acceptance or merge. The node stays terminating/draining with no replacement until agent.confirmStop records fresh authoritative Host evidence bound to the attempt that the old execution stopped or can no longer write; after confirmation a fresh attempt with a new id is eligible. |
 
 ## Merge failures (15)
 
@@ -64,7 +64,7 @@ the `tower.review.submit` facade method and refuses reviewer spawn.
 | `merge-hook-failed` | A hook/process failed before a commit existed; repository restored, mission stays `completed`. Retry; `timeout: true` means the git process timed out. Raise `timeoutMs` for slow hooks. |
 | `merge-shape` | Git produced unexpected merge parents; inspect the repository, do not force. |
 | `batch-invalid` | A batch id/member/receipt/check reference is invalid or close evidence is incomplete. |
-| `plan-attempt-fenced` | The worker attempt for this plan node is durably fenced: mutation rights were revoked before Host cancellation, so late output cannot authorize review, acceptance or merge. The node stays terminating until #449 confirmed-stop recovery resolves it. |
+| `plan-attempt-fenced` | The worker attempt for this plan node is durably fenced: mutation rights were revoked before Host cancellation, so late output cannot authorize review, acceptance or merge. The node stays terminating/draining with no replacement until agent.confirmStop records fresh authoritative Host evidence bound to the attempt that the old execution stopped or can no longer write; after confirmation a fresh attempt with a new id is eligible. |
 | `review-stale` | The reviewed commit is contained in the base but the branch tip is not: the branch was partially landed or moved. Re-review or repair the branch manually; `tower.mission.merge` does not force. |
 | `landed-unrecorded` | The work is already in the base, but the record cannot be reconciled from the review alone: the latest review is not clean because the tower fixed its finding afterwards, or the work landed as a cherry-pick so the tip is not an ancestor. Record it with `tower.mission.merge({ missionId, record: { reason, commits } })` stating who resolved what; that call writes `merged` only for commits that already landed. |
 | `forge-unavailable` | PR landing was requested but its prerequisites are missing or inconsistent (forge provider/remote/config, credential seam, PR identity, or the Tower review gate). Configure them or explicitly choose `landing: "branch"`; Tower never falls back automatically. |

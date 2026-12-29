@@ -14,6 +14,7 @@ import {
   transferLivePlanAttemptInState,
 } from '../domain/plan/ownership.js'
 import { latestWorkerPlanAttempt, planAttemptById, planAttemptForAction, settlePlanAttemptInState } from '../domain/plan/attempts.js'
+import { fencedAttemptReplacementRefusal } from '../domain/plan/confirmed-stop.js'
 
 /**
  * Register the durable plan attempt for a fresh/recreated operational spawn
@@ -83,7 +84,7 @@ export async function assertFacadePlanLifecyclePatch(tower, method, legacy) {
  * Refuses ineligible/over-budget/unauthorized manual execution before any
  * provisioning, reservation or Host side effect.
  * @param {any} tower
- * @param {{ missionId: string, role: string, actor: any, config?: any, reason?: string }} input
+ * @param {{ missionId: string, role: string, actor: any, config?: any, reason?: string, source?: string, agentId?: string, rosterName?: string }} input
  */
 export async function preflightManualPlanAttempt(tower, input) {
   const state = await tower.load({ persist: false })
@@ -272,11 +273,14 @@ export async function takeoverPlanOwnership(tower, input) {
         { details: { reason: 'plan-node-terminal', missionId: input.missionId, status: mission.status } },
       )
     }
-    if (!activePlanAttemptForNode(state.plan, input.missionId)) {
+    const existingAttempt = activePlanAttemptForNode(state.plan, input.missionId)
+    if (!existingAttempt || existingAttempt.state === 'fenced') {
       // Reuse the same new-manual-attempt eligibility authority before any
       // provisioning/Host work so terminal/completed/legacy-active-unowned,
       // out-of-role, plan-review and shared-budget refusals are consistent and
-      // fail closed with their guidance.
+      // fail closed with their guidance. A fenced attempt reaches this check
+      // too: it refuses while unconfirmed and permits a fresh replacement (new
+      // attempt id, current snapshot, new runtime identity) only once confirmed.
       checkManualPlanAttemptEligibility(state, {
         missionId: input.missionId,
         role: input.role,
@@ -316,6 +320,23 @@ export async function takeoverPlanOwnership(tower, input) {
 }
 
 /**
+ * #449: early fresh-spawn/warm-resume gate for a node whose current attempt is
+ * fenced. Runs before any derived roster reconciliation write: unconfirmed is
+ * refused with the awaited confirmed-stop action; confirmed permits a fresh
+ * replacement identity only (warm resume/wake of the dead identity is refused).
+ * @param {any} tower @param {{ missionId: string, mode?: string }} input
+ */
+export async function preflightPlanReplacementGate(tower, { missionId, mode }) {
+  const state = await tower.load({ persist: false })
+  const current = activePlanAttemptForNode(state.plan, missionId)
+  if (!current || current.state !== 'fenced') return
+  const refusal = fencedAttemptReplacementRefusal(current, mode === 'worker'
+    ? { agentId: current.runtimeRefs?.agentId, rosterName: current.runtimeRefs?.rosterName }
+    : {})
+  if (refusal) throw refusal
+}
+
+/**
  * Preflight every plan-bearing recipient of a wake before the message is even
  * persisted. A currently-running owned attempt may still be steered; already
  * stopped/ineligible/unauthorized/over-budget targets refuse here with no
@@ -332,6 +353,10 @@ export async function preflightPlanWake(tower, input) {
     if (!isPlanBearingMission(state, row.missionId)) continue
     const active = activePlanAttemptForNode(state.plan, row.missionId)
     if (active) {
+      if (active.state === 'fenced') {
+        const refusal = fencedAttemptReplacementRefusal(active, { agentId: row.agentId, rosterName: row.name })
+        if (refusal) throw refusal
+      }
       if (row.state === 'active' || row.state === 'reserved') continue
       throw new TowerToolError(
         'invalid-transition',
@@ -345,6 +370,9 @@ export async function preflightPlanWake(tower, input) {
       role: row.role,
       actor: input.actor,
       config: input.config ?? tower.config,
+      agentId: row.agentId,
+      rosterName: row.name,
+      source: 'wake',
     })
   }
 }

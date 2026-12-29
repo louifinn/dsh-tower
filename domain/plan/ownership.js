@@ -30,6 +30,8 @@ import {
   planAttemptSnapshotDigest,
 } from './attempts.js'
 import { planAttemptStartedExecution } from './terminals.js'
+import { fencedAttemptReplacementRefusal, planAttemptHasConfirmedStop } from './confirmed-stop.js'
+export { planAttemptHasConfirmedStop } from './confirmed-stop.js'
 
 const RUNTIME_REF_UNKNOWN = 'unknown'
 const ACTOR_MAX = 120
@@ -70,17 +72,19 @@ export function isPlanBearingMission(state, missionId) {
 }
 
 /**
- * The node's current non-terminal attempt: `active` or `fenced`. A fenced
- * attempt (#448) still occupies its node and shared worker slot until #449's
- * confirmed-stop/replacement rules resolve it; only `terminal` releases the
- * node. Callers that only want writable attempts must check `state === 'active'`.
+ * The node's current non-terminal attempt: only the LATEST retained attempt for
+ * the node is considered, and it is returned when `active` or `fenced`. A
+ * historical fenced attempt superseded by a newer replacement (active or
+ * terminal) is immutable history, never the node's current attempt again.
+ * Callers that only want writable attempts must check `state === 'active'`.
  * @param {any} plan @param {string} missionId @returns {Record<string, any> | null}
  */
 export function activePlanAttemptForNode(plan, missionId) {
   const log = planAttemptLog(plan)
   for (let index = log.length - 1; index >= 0; index -= 1) {
     const attempt = log[index]
-    if (attempt && attempt.missionId === missionId && (attempt.state === 'active' || attempt.state === 'fenced')) return attempt
+    if (!attempt || attempt.missionId !== missionId) continue
+    return attempt.state === 'active' || attempt.state === 'fenced' ? attempt : null
   }
   return null
 }
@@ -255,9 +259,9 @@ export function liveWorkerCapacityUsage(state, options = {}) {
   const budgetRows = allLiveRows.filter((row) => row.missionId !== options.excludeMissionId && missionFor(row.missionId) && roleUsesBudget(missionFor(row.missionId), row.role))
   let usage = budgetRows.length
   for (const attempt of planAttemptLog(state?.plan)) {
-    // A fenced attempt still occupies its shared slot until an authoritative
-    // confirmed stop (#449); fencing is authority revocation, not proof of stop.
-    if (!attempt || attempt.state === 'terminal' || attempt.missionId === options.excludeMissionId) continue
+    // A fenced attempt occupies its shared slot until an authoritative
+    // confirmed stop (#449); only then does it stop counting as a live worker.
+    if (!attempt || attempt.state === 'terminal' || planAttemptHasConfirmedStop(attempt) || attempt.missionId === options.excludeMissionId) continue
     const mission = missionFor(attempt.missionId)
     if (!mission || !roleUsesBudget(mission, attempt.role)) continue
     if (attemptOnLiveRoster(state, attempt, budgetRows)) continue
@@ -299,7 +303,7 @@ export function countUnrosteredManualLiveAttempts(state) {
   const liveRows = liveRosterRows(state)
   let count = 0
   for (const attempt of planAttemptLog(state?.plan)) {
-    if (!attempt || attempt.state === 'terminal' || attempt.owner !== 'manual') continue
+    if (!attempt || attempt.state === 'terminal' || planAttemptHasConfirmedStop(attempt) || attempt.owner !== 'manual') continue
     const mission = missions.find((entry) => entry && entry.id === attempt.missionId)
     if (!mission || !roleUsesBudget(mission, attempt.role)) continue
     if (attemptOnLiveRoster(state, attempt, liveRows)) continue
@@ -424,7 +428,7 @@ function completedNodeHasFreshWork(state, mission) {
  * return null (legacy manual behavior is unchanged). Plan nodes fail closed
  * with stable guidance before any state or Host side effect.
  * @param {Record<string, any>} state
- * @param {{ missionId: string, role: string, actor: any, config?: any, reason?: string }} input
+ * @param {{ missionId: string, role: string, actor: any, config?: any, reason?: string, agentId?: string, rosterName?: string, source?: string }} input
  * @returns {{ mission: Record<string, any>, role: 'worker'|'reviewer' } | null}
  */
 export function checkManualPlanAttemptEligibility(state, input) {
@@ -455,13 +459,9 @@ export function checkManualPlanAttemptEligibility(state, input) {
   }
   const active = activePlanAttemptForNode(plan, missionId)
   if (active && active.state === 'fenced') {
-    throw new TowerToolError(
-      'invalid-transition',
-      `plan node ${missionId} has ${active.owner}-owned attempt ${active.attemptId} in a durable fenced/terminating state; fencing revoked its mutation rights and replacement stays refused until #449 confirmed-stop evidence resolves it; no duplicate manual attempt was created`,
-      { details: { reason: 'plan-attempt-fenced', missionId, attemptId: active.attemptId, owner: active.owner, state: 'fenced' } },
-    )
-  }
-  if (active) {
+    const refusal = fencedAttemptReplacementRefusal(active, input)
+    if (refusal) throw refusal
+  } else if (active) {
     throw new TowerToolError(
       'invalid-transition',
       `plan node ${missionId} already has active ${active.owner}-owned attempt ${active.attemptId}; plain agent.send steers it, while restart/replacement requires an explicit fenced stop and confirmed-stop recovery; no duplicate manual attempt was created`,
@@ -736,8 +736,8 @@ export function transferLivePlanAttemptInState(state, input) {
   if (attempt.state === 'fenced') {
     throw new TowerToolError(
       'invalid-transition',
-      `plan node ${missionId} attempt ${attempt.attemptId} is fenced (terminating/draining); a fenced attempt can never be transferred or made writable again, and replacement/confirmed-stop recovery belongs to #449; no ownership, attempt or worker changed`,
-      { details: { reason: 'plan-attempt-fenced', missionId, attemptId: attempt.attemptId, owner: attempt.owner, state: 'fenced' } },
+      `plan node ${missionId} attempt ${attempt.attemptId} is fenced (terminating/draining); a fenced attempt can never be transferred or made writable again. Replacement is a fresh attempt only after agent.confirmStop records fresh authoritative Host evidence; no ownership, attempt or worker changed`,
+      { details: { reason: 'plan-attempt-fenced', missionId, attemptId: attempt.attemptId, owner: attempt.owner, state: 'fenced', stopStatus: planAttemptHasConfirmedStop(attempt) ? 'confirmed-stopped' : 'terminating-unconfirmed', replacement: planAttemptHasConfirmedStop(attempt) ? { allowed: true, method: 'agent.spawn' } : { allowed: false, blockedBy: 'confirmed-stop-required' } } },
     )
   }
   if (input?.role !== undefined && String(input.role) !== attempt.role) {

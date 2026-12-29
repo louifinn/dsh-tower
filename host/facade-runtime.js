@@ -22,6 +22,7 @@ import { runRuleSet } from './facade-rule.js'
 import { runPlanReviseHumanGate } from './plan-review-human.js'
 import { readPlanDag, readSchedulerStatus, hotEditPlan, pauseScheduler, resumeScheduler, requestPlanReview } from '../app/plan-control.js'
 import { assertFacadePlanLifecyclePatch } from '../app/plan-ownership.js'
+import { confirmPlanAttemptStopViaHost } from './plan-confirm-stop.js'
 import { openPullRequest } from '../app/forge-open.js'
 import { prStatus, refreshPullRequest } from '../app/forge-sync.js'
 import { landPullRequest } from '../app/forge-merge.js'
@@ -318,6 +319,9 @@ async function runFacadeExecutor(ctx, call) {
   if (method === 'mission.resumeScheduler') return resumeScheduler(tower, input)
   if (method === 'mission.requestPlanReview') return requestPlanReview(tower, input)
   if (method === 'mission.revisePlan') return runPlanReviseHumanGate(ctx, { exec, tower, actor, input })
+  // #449: confirmed stop is recorded only from a fresh Host catalog
+  // observation through the injected subagents service and Tower clock.
+  if (method === 'agent.confirmStop') return confirmPlanAttemptStopViaHost(ctx, tower, actor, { attemptId: input.attemptId, signal: call.exec?.signal })
   // M327 (#266, ADR 0020): Tower-owned forge PR landing is reachable only
   // through these tower_script resource methods (or mission.merge in PR mode).
   // landing.status is a pure state read; the three actions are synchronous

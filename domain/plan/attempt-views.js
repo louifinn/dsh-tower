@@ -10,6 +10,7 @@ import {
 } from './attempt-constants.js'
 import { isTowerRole } from '../roles.js'
 import { planAttemptById, planAttemptLog } from './attempts.js'
+import { planAttemptHasConfirmedStop, planAttemptStopFacts } from './confirmed-stop.js'
 
 const RUNTIME_REF_UNKNOWN = 'unknown'
 
@@ -57,9 +58,78 @@ export function projectPlanAttemptMetadata(attempt) {
     terminalAt: attempt.terminalAt,
     ...(attempt.terminalDetail !== undefined ? { terminalDetail: attempt.terminalDetail } : {}),
     ...(attempt.fence ? { fencedAt: attempt.fence.at } : {}),
+    ...(attempt.state === 'fenced' ? { stopState: planAttemptHasConfirmedStop(attempt) ? 'confirmed-stopped' : 'terminating-unconfirmed' } : {}),
+    ...(planAttemptHasConfirmedStop(attempt) ? {
+      confirmedStopped: true,
+      confirmedStoppedAt: attempt.confirmedStop.observedAt,
+      confirmedStopSource: attempt.confirmedStop.source,
+      confirmedStopOutcome: attempt.confirmedStop.outcome,
+    } : {}),
     ...(attempt.terminalReceipt ? { terminalReceiptId: attempt.terminalReceipt.receiptId } : {}),
     ...(Array.isArray(attempt.quarantine) && attempt.quarantine.length > 0 ? { quarantineCount: attempt.quarantine.length } : {}),
   }
+}
+
+/**
+ * Role-projected confirmed-stop evidence for attempt replay / stop gates.
+ * Operators see the complete record; other roles see only the necessary stop
+ * facts for their own attempt without operator actor/role attribution.
+ * @param {Record<string, any>} record
+ * @param {boolean} operator
+ */
+export function projectConfirmedStop(record, operator) {
+  if (operator) return structuredClone(record)
+  return {
+    action: record.action,
+    attemptId: record.attemptId,
+    missionId: record.missionId,
+    source: record.source,
+    observedAt: record.observedAt,
+    recordedAt: record.recordedAt,
+    outcome: record.outcome,
+    evidence: record.evidence,
+    identity: structuredClone(record.identity),
+    actor: 'redacted',
+    role: 'redacted',
+  }
+}
+
+/**
+ * Derived legal-action projection for every node whose current non-terminal
+ * attempt is fenced. A fenced attempt without confirmedStop is visibly
+ * terminating/unconfirmed with the awaited fact and `agent.confirmStop`; a
+ * confirmed one stays fenced/stopped and exposes replacement guidance. Pure:
+ * never mutates the durable ledger and never marks a node completed.
+ * @param {any} state
+ * @param {{ operator?: boolean, actor?: any }} [options]
+ * @returns {Record<string, any>}
+ */
+export function planStopGates(state, options = {}) {
+  const operator = options.operator !== false
+  const actor = options.actor ?? null
+  /** @type {Map<string, Record<string, any>>} */
+  const latestByMission = new Map()
+  for (const attempt of planAttemptLog(state?.plan)) {
+    if (!attempt || typeof attempt.missionId !== 'string') continue
+    latestByMission.set(attempt.missionId, attempt)
+  }
+  /** @type {Record<string, any>} */
+  const gates = {}
+  for (const [missionId, attempt] of latestByMission) {
+    if (attempt.state !== 'fenced') continue
+    if (!operator && !planAttemptVisibleToActor(attempt, actor)) continue
+    const facts = planAttemptStopFacts(attempt)
+    if (!facts) continue
+    gates[missionId] = {
+      ...facts,
+      missionId,
+      role: attempt.role,
+      owner: attempt.owner,
+      fence: projectFence(attempt.fence, operator),
+      ...(attempt.confirmedStop ? { confirmedStop: projectConfirmedStop(attempt.confirmedStop, operator) } : {}),
+    }
+  }
+  return gates
 }
 
 /**
@@ -161,6 +231,7 @@ export function replayPlanAttempt(plan, attemptId, options = {}) {
     owner: attempt.owner,
     source: attempt.source,
     state: PLAN_ATTEMPT_STATES.includes(attempt.state) ? attempt.state : 'active',
+    ...(attempt.state === 'fenced' ? { stopState: planAttemptHasConfirmedStop(attempt) ? 'confirmed-stopped' : 'terminating-unconfirmed' } : {}),
     planRevision: attempt.planRevision,
     inputDigest: attempt.inputDigest,
     inputSnapshot: structuredClone(attempt.inputSnapshot),
@@ -174,6 +245,7 @@ export function replayPlanAttempt(plan, attemptId, options = {}) {
     runtimeRefs: structuredClone(attempt.runtimeRefs),
     ownershipHistory,
     ...(attempt.fence ? { fence: projectFence(attempt.fence, operator) } : {}),
+    ...(attempt.confirmedStop ? { confirmedStop: projectConfirmedStop(attempt.confirmedStop, operator) } : {}),
     ...(attempt.cancellation ? { cancellation: operator ? structuredClone(attempt.cancellation) : { ...attempt.cancellation } } : {}),
     ...(attempt.terminalReceipt ? { terminalReceipt: projectTerminalReceipt(attempt.terminalReceipt, operator) } : {}),
     ...(Array.isArray(attempt.quarantine) ? { quarantine: projectQuarantine(attempt.quarantine, operator) } : {}),

@@ -11,6 +11,7 @@ import { modelSelectionInvalidError, planModelRouteChain } from '../domain/routi
 import { readHostModelSelection } from '../host/model-routing.js'
 import { assertSpawnContextForRole, parseSpawnContext } from '../domain/collab/spawn-context.js'
 import { dispatchSpawnInQueue } from '../app/spawn-flow.js'
+import { preflightPlanReplacementGate } from '../app/plan-ownership.js'
 import {
   assertSpawnableMission,
   describeObserveDeadline,
@@ -123,6 +124,10 @@ export function registerSpawnTool(ctx, deps) {
             // #264: worker-context calls validate first and never mutate the
             // roster from a pre-delivery catalog read; the fresh/takeover path
             // keeps its historical reconcile of observed-inactive rows.
+            // #449: a fenced owning attempt gates fresh spawn/takeover BEFORE
+            // any derived roster reconciliation write: unconfirmed refuses with
+            // the awaited action and confirmed proceeds to a fresh replacement.
+            await preflightPlanReplacementGate(tower, { missionId, mode: request.mode })
             if (request.mode !== 'worker') await tower.reconcileObservedInactive(observed.activity)
             const backoff = spawnBackoffState(tower.root, config.spawn.maxLiveWorkers)
             if (backoff.blockedUntil > Date.now()) {

@@ -1141,9 +1141,9 @@ acceptance, scope-fence and merge gates remain in force — ownership transfer
 never waives a gate. Completion of a transferred attempt settles that same
 attempt atomically and returns the node to normal gated scheduler handling
 (review/merge still wait for their evidence; `autoMerge` cannot bypass a missing
-clean review). Fences, confirmed stop, quarantine and actual replacement of a
-stopped attempt belong to #448/#449; this ticket issues no stop/replacement and
-fails closed with guidance instead.
+clean review). #448 added the fenced stop, first-wins terminal arbitration,
+quarantine-only late results and ownership return; #449 adds confirmed-stop
+evidence and safe replacement of a fenced attempt (see the #449 section below).
 
 **Non-plan legacy behavior.** Missions without a plan-bearing node keep their
 existing takeover semantics: a live worker is still refused `takeover-refused`;
@@ -1212,11 +1212,15 @@ No new tool, facade method, config key or persisted schema version is added.
   reports `pending: true` with the same durable fence receipt.
 - `mission.pauseScheduler` / node pause remain scheduling-only: they never
   fence, cancel or alter a running attempt, snapshot or owner.
-- A fenced attempt still occupies its node and its shared live-worker slot.
-  The scheduler skips it, records the blocker reason `terminating`, and raises
-  a durable `scheduler.attention` notice (`plan-attempt-terminating`); a
-  replacement/manual acquisition is refused. Confirmed-stop evidence and
-  safe replacement after fresh authoritative observation belong to #449.
+- Until #449 confirmed-stop evidence exists, a fenced attempt occupies its node
+  and shared live-worker slot. The scheduler skips it, records blocker reason
+  `terminating`, and keeps a durable `plan-attempt-terminating` attention row
+  naming the awaited fresh Host evidence and `agent.confirmStop({ attemptId })`;
+  replacement/manual acquisition is refused. After confirmation the slot is
+  freed, the attempt remains `fenced` (never `terminal`), the blocker becomes
+  `awaiting-replacement` with `plan-attempt-stopped` attention, and only an
+  explicit operator replacement may start a fresh attempt. The scheduler never
+  retries or replaces the node automatically.
 
 ### First-wins terminal arbitration and receipts
 
@@ -1281,12 +1285,13 @@ No new tool, facade method, config key or persisted schema version is added.
   Quarantine writes bump the state revision for durable history but emit no
   activity/automatic event/evidence/review/ownership/scheduler action.
 - Role-projected reads (`mission.planDag`) keep the compact metadata list
-  additive (`fencedAt`, `terminalReceiptId`, `quarantineCount`; no snapshot,
-  operator reasons or quarantine payloads). Operator replay includes `fence`,
-  `cancellation`, `terminalReceipt`, `quarantine` and the full ownership
-  history; a worker/reviewer replay of its own attempt redacts operator
-  fence narratives (actor/role/ref/reason) and other-actor quarantine/terminal
-  attribution.
+  additive (`fencedAt`, `stopState`, `confirmedStopped*`, `terminalReceiptId`,
+  `quarantineCount`; no snapshot, operator reasons or quarantine payloads).
+  Operator replay includes `fence`, `cancellation`, `confirmedStop`,
+  `terminalReceipt`, `quarantine` and the full ownership history; a
+  worker/reviewer replay of its own attempt redacts operator fence and
+  confirmed-stop narratives (actor/role/ref/reason) and other-actor
+  quarantine/terminal attribution.
 
 ### Mutation entry points that enforce the authority
 
@@ -1339,8 +1344,157 @@ No new tool, facade method, config key or persisted schema version is added.
   admitted. Explicit return-for-retry / release-without-retry choices belong to
   #450; pre-delivery failed wake/spawn reservations that never started
   execution remain retryable by the existing explicit operator paths.
-- Confirmed-stop evidence, replacement start and failure-choice verbs are
-  intentionally absent here. They are #449 and #450 work.
+- Confirmed-stop evidence and replacement are implemented by #449 below.
+  Explicit failure-choice verbs (`returnForRetry`, `releaseWithoutRetry`) remain
+  intentionally absent and belong to #450.
+
+## Confirmed stop and safe attempt replacement (#449)
+
+#449 makes the physical-stop gate distinct from the authority fence. It adds
+one tower-only facade method, `agent.confirmStop({ attemptId })` (no new
+registered tool, config key, feature flag or persisted schema version), and
+additive read projections/records over the same `plan.attemptLog[]` authority.
+
+### What counts as confirmed stop
+
+- Only a **fresh authoritative Host subagent-catalog observation bound to the
+  existing attempt identity** can be recorded. `agent.confirmStop` reads the
+  bound parent session through the existing injected
+  `subagents.listDescendants(parent)` seam and stamps observation time with
+  Tower's injected `deps.clock`; no caller-supplied observation or timestamp is
+  accepted and no raw prompt/output/transcript is read or stored.
+- Admission under the state lock requires ALL of:
+  - the target is the current `fenced` attempt, not already confirmed, and not
+    `active` or `terminal`;
+  - the attempt's `runtimeRefs.agentId` is known (not `"unknown"`) and exactly
+    matches the bound roster row's `agentId`, `missionId` and `role`; a stamped
+    row's `planAttemptId` must be this attempt, the roster name must match the
+    attempt runtime identity when known, and the row carries a known parent
+    session;
+  - the observation source is `host.subagent-catalog.listDescendants`, with a
+    bounded `ref` (`subagent-catalog:<parent>:<agent>`), matching `agentId`,
+    `rosterName`, `parentSessionId` and bound attempt id;
+  - `observedAt` is a finite clock instant at or after the durable `fence.at`
+    (a pre-fence/stale observation never confirms) and is no more than 30,000 ms
+    old at recording (`recordedAt - observedAt <= 30000`);
+  - the catalog read completed `ok`, was not timed out and is authoritative
+    (`parentAuthoritative: true`, which requires the parent catalog to have
+    answered with at least one descendant);
+  - the authoritative activity map explicitly contains the bound `agentId` with
+    value `inactive` (the Host's explicit non-running reading). `running`,
+    `unknown`, any other reading, or a missing row never confirms.
+- Every other case is refused with `invalid-transition` and durable state
+  unchanged: `execution-live` (catalog says running), `catalog-unavailable`
+  (thrown/unreadable/timed-out catalog), `catalog-not-authoritative` (empty
+  or non-authoritative catalog = absence of evidence), `catalog-absence-not-proof`
+  (authoritative catalog lacks the bound row), `identity-unbound` (roster or
+  runtime identity missing), `identity-mismatch` (wrong agent/roster/parent/
+  attempt binding), `observation-stale` (pre-fence, future or older than
+  30,000 ms), `activity-not-terminal`, `source-untrusted`, or
+  `observation-missing`. A timeout, cancellation callback return or error,
+  roster absence, process restart and the fence itself are never proof and
+  never write confirmed-stop evidence.
+- On success the same state-locked transaction appends immutable
+  `confirmedStop` to the fenced attempt and bumps the state revision once:
+  `{ action: "confirmed-stop", attemptId, missionId, source:
+  "host.subagent-catalog.listDescendants", ref, observedAt, recordedAt,
+  outcome: "stopped", evidence: "catalog-activity-inactive", identity: {
+  agentId, rosterName, parentSessionId, sessionId, planAttemptId? }, actor,
+  role }`. `sessionId` is the attempt runtime value or explicit `"unknown"`.
+  No prompt, output, findings, report, reason or transcript is stored.
+- Confirmation does **not** unfence, terminalize or complete the attempt:
+  `state` stays `"fenced"`, `terminalOutcome` and `terminalAt` stay `"unknown"`,
+  there is no `terminalReceipt`, existing `fence`, `cancellation` and ownership
+  history are byte-identical. The derived roster row is marked `interrupted`
+  after the authoritative append so it stops counting as a live slot. A repeat
+  `agent.confirmStop` for an already confirmed attempt returns
+  `duplicate: true` with the stored evidence/receipt and performs no Host read
+  and no state write. Late cancellation callback annotations never change a
+  confirmed fence record.
+
+### Replacement eligibility and exclusive mutation rights
+
+- While the owning fenced attempt has no valid `confirmedStop`, every fresh
+  start path on that node is refused with the explicit awaited fact/action and
+  no attempt, roster reservation or Host activation is created:
+  `agent.spawn` and `agent.takeover` refuse `invalid-transition`
+  (`details.reason: "plan-attempt-fenced"`, `stopStatus:
+  "terminating-unconfirmed"`, `awaited`, `action: { method:
+  "agent.confirmStop", args: { attemptId } }`); scheduler claim refuses
+  (`attempt-fenced`); wake/warm-resume refuse before any message or
+  reservation. A fresh spawn refusal happens before derived roster
+  reconciliation writes.
+- A confirmed fenced attempt makes a node eligible for an operator-authorised
+  replacement through the existing `agent.spawn` or `agent.takeover` paths
+  (never automatically). Under the state lock the replacement receives a new
+  non-reused `attemptId`, the current `plan.revision`, a freshly computed
+  canonical input snapshot/digest, a fresh `manual` ownership acquire action
+  with operator actor/role/ref/reason, and a new runtime identity from its own
+  Host launch. It starts once; two concurrent replacement attempts have at most
+  one winner and one Host activation.
+- The old fenced attempt is immutable history, including its snapshot, digest,
+  fence and confirmation; it never returns to `active` or regains mutation
+  rights. Its slot is freed only once confirmed stop exists.
+- Warm resume or wake that would reuse the confirmed-dead attempt's runtime
+  agent/session identity is refused `plan-attempt-identity-reuse`: sharing the
+  old agent id would make late old-attempt output indistinguishable from the
+  replacement. Use a fresh `agent.spawn` or `agent.takeover` instead.
+- Scheduler ticks keep an unconfirmed fenced node blocked with reason
+  `terminating` and durable `plan-attempt-terminating` attention (awaited fact
+  + action), and a confirmed one blocked with `awaiting-replacement` and
+  `plan-attempt-stopped` attention (confirmed stop is not completion, no
+  automatic retry). Roster/activity/doctor-derived data never upgrades an
+  unknown record to stopped.
+
+### Late old-attempt writes after confirmation
+
+- The old fenced attempt remains bound to its old roster row/runtime identity.
+  After confirmation and/or replacement, task/lifecycle patches
+  (`mission.update`), evidence/test receipts, human acceptance, reviewer
+  verdicts and merge/landing paths from that old identity are refused; a late
+  completion/failure/verdict is appended only as bounded `quarantine[]` history
+  on the old fenced attempt (never raw report/output). No node status, task,
+  evidence, review, acceptance, merge gate, replacement attempt, scheduler
+  projection or real Git worktree result/HEAD/index is changed by that late
+  output; the replacement keeps exclusive mutation rights and can finish
+  normally. Host-side containment of an actually live OS process remains the
+  Host's responsibility; Tower refuses to confirm unless the Host catalog
+  explicitly reports the child inactive.
+
+### Durable validation, reopen, role-projected reads and action guidance
+
+- `validateState` validates `confirmedStop` on every load/write: only `fenced`
+  attempts may carry it; `attemptId`/`missionId`/`identity.agentId`/known
+  roster/session refs must match the attempt, `observedAt >= fence.at`,
+  `recordedAt >= observedAt`, source/evidence/outcome and operator role are from
+  the allowed vocabulary. Active and terminal attempts may never carry it, so
+  reopen/restart preserves confirmed versus unconfirmed evidence unchanged and
+  cannot upgrade unknown to stopped.
+- `mission.planDag` / `mission.schedulerStatus` add `stopGates` keyed by
+  mission id for the node's latest attempt when it is `fenced`: `{ attemptId,
+  missionId, role, owner, state: "fenced", status: "unconfirmed" |
+  "confirmed-stopped", condition: "terminating/draining" | "stopped",
+  confirmed, awaited, action, replacement, fence, confirmedStop? }`. Unconfirmed
+  gates expose `awaited` and `action: agent.confirmStop`; confirmed gates
+  expose `awaited: null`, `action: agent.spawn` with `{ missionId, role }`
+  (takeover alternative) and
+  `replacement: { allowed: true, requires: "new-attempt", guidance }`. The gate
+  disappears once a newer active/terminal replacement exists. Non-operators see
+  only gates for their own attempts with operator actor/role attribution
+  redacted.
+- `planAttempts.entries[]` adds `stopState: "terminating-unconfirmed" |
+  "confirmed-stopped"` on fenced attempts plus additive `confirmedStopped*`
+  summary fields; `planAttempt` replay includes `stopState` and `confirmedStop`.
+  Metadata keeps `terminalOutcome: "unknown"` for fenced attempts, so stopped,
+  failed/quarantined and completed outcomes remain distinct.
+- **Surface-budget decision (2026-12-29).** #449 adds no registered model-facing
+  tool, config key, section or component and does not change the measured
+  surface baseline. It adds one tower-only facade method over the existing
+  `agent.*` namespace (`agent.confirmStop`), additive read-projection fields
+  (`stopGates`, `stopState`, `confirmedStopped*`, replay `confirmedStop`),
+  updated type declarations, and regenerated facade/blocker references.
+  #450 explicit failure choices and #451/#452 recovery/legacy resolution are
+  not implemented here.
 
 ## Limits, migration and known boundaries
 

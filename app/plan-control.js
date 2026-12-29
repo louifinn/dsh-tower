@@ -212,6 +212,7 @@ export async function readSchedulerStatus(tower, input = {}, options = {}) {
     planAttempts: view.planAttempts,
     planEvidence: view.planEvidence,
     gateBindings: view.gateBindings,
+    stopGates: view.stopGates,
   }
 }
 

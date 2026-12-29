@@ -21,6 +21,11 @@ import {
   planAttemptTerminalReceipt,
   recordPlanAttemptCancellationOutcomeInState,
 } from '../domain/plan/terminals.js'
+import {
+  CONFIRMED_STOP_AWAITED,
+  planAttemptConfirmedStopReceipt,
+  recordPlanAttemptConfirmedStopInState,
+} from '../domain/plan/confirmed-stop.js'
 
 const AUTO_FENCE_ACTIVITY_TYPE = 'plan.fence'
 
@@ -413,6 +418,110 @@ export async function noteFencedCancellation(tower, planFence, outcome, code) {
   try {
     await recordPlanAttemptCancellationOutcome(tower, { attemptId: planFence.attemptId, hostOutcome: outcome, ...(code ? { hostCode: String(code).slice(0, 120) } : {}) })
   } catch { /* the fence is already durable; annotation is advisory */ }
+}
+
+/**
+ * The one clock used to stamp and freshness-check Host confirmed-stop
+ * observations. Uses Tower's existing injected clock port, never a caller time.
+ * @param {any} tower
+ * @returns {number}
+ */
+export function planClockNow(tower) {
+  const clock = tower?.deps?.clock
+  const raw = clock && typeof clock.now === 'function' ? Number(clock.now()) : Date.now()
+  return Number.isFinite(raw) && raw >= 0 ? raw : Date.now()
+}
+
+/**
+ * Record confirmed stop from an already-taken fresh authoritative Host
+ * observation. The caller holds no lock yet: this transaction reloads state,
+ * re-binds the observation to the current fenced attempt under the state lock
+ * and appends evidence only when every freshness/authority/identity condition
+ * holds. Refusals write nothing; duplicates are no-ops.
+ * @param {any} tower
+ * @param {{ attemptId: string, actor: any, observation: Record<string, any> | null }} input
+ */
+export async function confirmPlanAttemptStop(tower, input) {
+  return tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    const now = planClockNow(tower)
+    const result = recordPlanAttemptConfirmedStopInState(state, {
+      attemptId: typeof input?.attemptId === 'string' ? input.attemptId : '',
+      actor: input?.actor,
+      observation: input?.observation ?? null,
+      now,
+    })
+    if (result.status === 'duplicate') {
+      return {
+        changed: false,
+        duplicate: true,
+        confirmed: true,
+        attemptId: result.attempt.attemptId,
+        missionId: result.attempt.missionId,
+        stopStatus: 'confirmed-stopped',
+        confirmedStop: result.record,
+        receipt: planAttemptConfirmedStopReceipt(result.attempt),
+      }
+    }
+    if (result.status !== 'confirmed') {
+      const statusReason = result.status === 'missing'
+        ? 'plan-attempt-missing'
+        : result.status === 'not-fenced'
+          ? 'plan-attempt-active'
+          : result.status === 'terminal'
+            ? 'plan-attempt-terminal'
+            : String(result.reason ?? result.status ?? 'confirmed-stop-refused')
+      const attemptId = result.attemptId ?? (typeof input?.attemptId === 'string' ? input.attemptId : '')
+      const message = typeof result.message === 'string' && result.message.length > 0
+        ? result.message
+        : `plan attempt ${attemptId} stop is not confirmed; no confirmed-stop evidence was recorded`
+      const fencedUnconfirmed = Boolean(result.attempt && result.attempt.state === 'fenced')
+      const nextAction = statusReason === 'not-authorized'
+        ? 'only an authorised Tower/human operator can confirm a plan attempt stopped'
+        : fencedUnconfirmed
+          ? `the attempt stays fenced and terminating/draining. Retry tower.agent.confirmStop({ attemptId: "${attemptId}" }) only after a fresh authoritative Host catalog read bound to this attempt identity explicitly reports its child inactive; timeout, callback return/error, roster/catalog absence, unreadable catalog and restart are not proof`
+          : undefined
+      throw new TowerToolError(
+        statusReason === 'not-authorized' ? 'not-authorized' : 'invalid-transition',
+        `confirmed stop was not recorded for plan attempt ${attemptId}: ${message}`,
+        {
+          ...(nextAction ? { nextAction } : {}),
+          details: {
+            reason: statusReason,
+            attemptId,
+            ...(result.attempt ? { missionId: result.attempt.missionId, state: result.attempt.state } : {}),
+            ...(fencedUnconfirmed ? {
+              stopStatus: 'terminating-unconfirmed',
+              awaited: CONFIRMED_STOP_AWAITED,
+              action: { method: 'agent.confirmStop', args: { attemptId } },
+              replacement: { allowed: false, blockedBy: 'confirmed-stop-required' },
+            } : {}),
+          },
+        },
+      )
+    }
+    state.revision = (Number.isInteger(state.revision) ? state.revision : 0) + 1
+    state.updatedAt = now
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+    const record = result.record
+    await tower.appendActivity({
+      at: now,
+      type: 'plan.confirmed-stop',
+      missionId: result.attempt.missionId,
+      text: `plan attempt ${result.attempt.attemptId} confirmed stopped by ${record.actor} (${record.role}) from ${record.source} observed at ${record.observedAt}; the attempt remains fenced history and replacement is now eligible`,
+    }).catch(() => {})
+    return {
+      changed: true,
+      duplicate: false,
+      confirmed: true,
+      attemptId: result.attempt.attemptId,
+      missionId: result.attempt.missionId,
+      stopStatus: 'confirmed-stopped',
+      confirmedStop: record,
+      receipt: planAttemptConfirmedStopReceipt(result.attempt),
+    }
+  })
 }
 
 export { isReviewerRole, isTowerRole, planAttemptById }
