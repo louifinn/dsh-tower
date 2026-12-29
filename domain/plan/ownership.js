@@ -332,11 +332,46 @@ function attemptInputMatchesAcceptedRevision(attempt, acceptedJson) {
 }
 
 /**
+ * Whether a durable worker attempt counts as started execution for completed
+ * node freshness. Manual ownership is written before Host delivery, so a manual
+ * attempt settled failed/cancelled/interrupted without an accepted dispatch or
+ * a real turn binding never consumed the accepted retask input and must not
+ * mask that fresh work on retry. Any attempt with an accepted dispatch or turn
+ * binding, any active record and every scheduler-owned attempt counts, so a
+ * genuinely started manual attempt at the retask revision still consumes it.
+ * @param {Record<string, any> | null | undefined} attempt
+ * @returns {boolean}
+ */
+function workerAttemptStartedExecution(attempt) {
+  if (!isObject(attempt)) return false
+  if (attempt.owner !== 'manual') return true
+  if (attempt.state !== 'terminal') return true
+  if (!['failed', 'cancelled', 'interrupted'].includes(String(attempt.terminalOutcome))) return true
+  if (attempt.dispatchOutcome === 'accepted') return true
+  const refs = isObject(attempt.runtimeRefs) ? attempt.runtimeRefs : {}
+  return nonEmpty(refs.turnId) && refs.turnId !== RUNTIME_REF_UNKNOWN
+}
+
+/** @param {any} plan @param {string} missionId @returns {Record<string, any> | null} */
+function latestStartedWorkerPlanAttempt(plan, missionId) {
+  const log = planAttemptLog(plan)
+  for (let index = log.length - 1; index >= 0; index -= 1) {
+    const attempt = log[index]
+    if (!attempt || attempt.missionId !== missionId || !isWorkerRole(attempt.role)) continue
+    if (!workerAttemptStartedExecution(attempt)) continue
+    return attempt
+  }
+  return null
+}
+
+/**
  * A completed node has fresh work only when accepted plan revisions prove it:
  * the current accepted revisionLog snapshot for this node must differ from the
- * latest durable worker attempt's frozen input (or, with no durable worker
- * attempt, from the first accepted snapshot). Mutable live mission fields that
- * a legacy/generic writer changed outside a revision never qualify.
+ * latest durable worker attempt that actually started execution (or, with no
+ * such worker attempt, from the first accepted snapshot). Pre-delivery failed
+ * manual wake/spawn reservations do not consume the accepted input. Mutable
+ * live mission fields that a legacy/generic writer changed outside a revision
+ * never qualify.
  * @param {any} state @param {any} mission @returns {boolean}
  */
 function completedNodeHasFreshWork(state, mission) {
@@ -344,7 +379,7 @@ function completedNodeHasFreshWork(state, mission) {
   if (!isPlainObject(plan) || !Number.isInteger(plan.revision) || plan.revision < 1) return false
   const acceptedJson = acceptedRevisionNodeJson(plan, mission.id)
   if (acceptedJson === null) return false
-  const latest = latestWorkerPlanAttempt(plan, mission.id)
+  const latest = latestStartedWorkerPlanAttempt(plan, mission.id)
   if (latest) {
     if (!(Number.isInteger(latest.planRevision) && plan.revision > latest.planRevision)) return false
     return !attemptInputMatchesAcceptedRevision(latest, acceptedJson)

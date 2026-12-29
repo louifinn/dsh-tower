@@ -132,6 +132,9 @@ export async function registerManualPlanAttempt(tower, input) {
  * mutated before delivery, so the blocked/paused/completed node stays exactly
  * as it was and remains retryable; the failed attempt no longer consumes the
  * shared live-worker slot and its roster link is removed in the same write.
+ * A cancelled Host delivery has already aborted the ambient call signal, so
+ * this cleanup write disarms that inherited cancellation for its state lock
+ * (the same containment pattern as spawn rollback) and releases it in finally.
  * Only an active manual attempt on the matching mission is settled; repeats
  * are idempotent and mismatched ids are ignored.
  * @param {any} tower
@@ -139,47 +142,54 @@ export async function registerManualPlanAttempt(tower, input) {
  */
 export async function settleFailedManualWakeAttempt(tower, input) {
   if (typeof input?.attemptId !== 'string' || input.attemptId.length === 0) return null
-  return tower.withStateLock(async (_paths, held) => {
-    const state = await tower.load()
-    const now = Date.now()
-    const attempt = planAttemptById(state?.plan, input.attemptId)
-    if (!attempt || attempt.owner !== 'manual' || attempt.missionId !== input.missionId) return null
-    let changed = false
-    if (attempt.state === 'active') {
-      const detail = typeof input.detail === 'string' && input.detail.trim().length > 0
-        ? input.detail.trim()
-        : `wake delivery on ${attempt.missionId} failed before the Host confirmed the turn`
-      const settled = settlePlanAttemptInState(state, {
-        attemptId: attempt.attemptId,
-        outcome: 'failed',
-        at: now,
-        detail,
-        ...(typeof input.code === 'string' && input.code.length > 0 ? { code: input.code } : {}),
-        dispatchOutcome: 'failed',
-      })
-      changed = settled.changed
-    }
-    if (attempt.state === 'terminal') {
-      for (const row of Array.isArray(state.roster) ? state.roster : []) {
-        if (row && row.planAttemptId === attempt.attemptId) {
-          delete row.planAttemptId
-          changed = true
+  const paths = tower?.paths
+  const suppressCancellation = Boolean(paths && typeof paths === 'object' && paths.cancellationSuppressed !== true)
+  if (suppressCancellation) paths.cancellationSuppressed = true
+  try {
+    return await tower.withStateLock(async (_paths, held) => {
+      const state = await tower.load()
+      const now = Date.now()
+      const attempt = planAttemptById(state?.plan, input.attemptId)
+      if (!attempt || attempt.owner !== 'manual' || attempt.missionId !== input.missionId) return null
+      let changed = false
+      if (attempt.state === 'active') {
+        const detail = typeof input.detail === 'string' && input.detail.trim().length > 0
+          ? input.detail.trim()
+          : `wake delivery on ${attempt.missionId} failed before the Host confirmed the turn`
+        const settled = settlePlanAttemptInState(state, {
+          attemptId: attempt.attemptId,
+          outcome: 'failed',
+          at: now,
+          detail,
+          ...(typeof input.code === 'string' && input.code.length > 0 ? { code: input.code } : {}),
+          dispatchOutcome: 'failed',
+        })
+        changed = settled.changed
+      }
+      if (attempt.state === 'terminal') {
+        for (const row of Array.isArray(state.roster) ? state.roster : []) {
+          if (row && row.planAttemptId === attempt.attemptId) {
+            delete row.planAttemptId
+            changed = true
+          }
         }
       }
-    }
-    if (!changed) return attempt
-    state.revision = (Number.isInteger(state.revision) ? state.revision : 0) + 1
-    state.updatedAt = now
-    validateState(state, tower.paths.state)
-    await tower.writeState(state, held)
-    await tower.appendActivity({
-      at: now,
-      type: 'plan.ownership',
-      missionId: attempt.missionId,
-      text: `manual plan attempt ${attempt.attemptId} settled ${String(attempt.terminalOutcome)} after failed wake delivery (${String(input.code ?? 'delivery-failed')})`,
-    }).catch(() => {})
-    return attempt
-  })
+      if (!changed) return attempt
+      state.revision = (Number.isInteger(state.revision) ? state.revision : 0) + 1
+      state.updatedAt = now
+      validateState(state, tower.paths.state)
+      await tower.writeState(state, held)
+      await tower.appendActivity({
+        at: now,
+        type: 'plan.ownership',
+        missionId: attempt.missionId,
+        text: `manual plan attempt ${attempt.attemptId} settled ${String(attempt.terminalOutcome)} after failed wake delivery (${String(input.code ?? 'delivery-failed')})`,
+      }).catch(() => {})
+      return attempt
+    })
+  } finally {
+    if (suppressCancellation) delete paths.cancellationSuppressed
+  }
 }
 
 /** Register a stopped/ended worker wake and return its additive public receipt. */

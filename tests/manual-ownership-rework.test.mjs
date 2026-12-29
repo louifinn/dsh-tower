@@ -83,6 +83,24 @@ async function firstStoppedWorker(harness) {
   return settled.row
 }
 
+async function completedRetasked(harness) {
+  await planOne(harness)
+  const row = await firstStoppedWorker(harness)
+  await editState(harness.tower, (state, now) => {
+    const mission = state.missions.find((entry) => entry.id === 'M1')
+    mission.status = 'completed'
+    mission.completedAt = now
+  })
+  const edited = await hotEdit(harness, {
+    expectedRevision: 1,
+    operations: [{ op: 'retask', missionId: 'M1', tasks: ['a', 'fresh accepted work'] }],
+    note: 'accepted retask supplies fresh work for completed M1',
+  })
+  assert.equal(edited.ok, true, edited.output)
+  assert.equal(edited.fields.planRevision, 2)
+  return row
+}
+
 test('F365-1: Host rejection settles the wake attempt failed, preserves the paused gate and allows a clean retry', async () => {
   await withHarness({ spawn: { maxLiveWorkers: 1 } }, async (harness) => {
     await planOne(harness)
@@ -443,6 +461,220 @@ test('F365-3: mutable live mission drift outside accepted revisions never makes 
     assert.equal(harness.subagents.sendCalls.length, 0)
     assert.equal(after.missions.find((entry) => entry.id === 'M1').status, 'completed')
     assert.doesNotThrow(() => validateState(structuredClone(after)))
+  })
+})
+
+test('F365-4: rejected wake on a completed retasked node stays retryable; a started attempt at that revision blocks repeats', async () => {
+  await withHarness({ spawn: { maxLiveWorkers: 1 } }, async (harness) => {
+    const row = await completedRetasked(harness)
+    harness.subagents.state.onSendMessage = async () => {
+      const error = new Error('No supported continuation state for agent')
+      error.code = 'NOT_RESUMABLE'
+      throw error
+    }
+    const rejected = await send(harness, {
+      to: row.name,
+      subject: 'rejected wake after retask',
+      body: 'execute the accepted retask',
+      wake: true,
+      reason: 'operator tries the accepted retask but the Host rejects the wake',
+    })
+    assert.equal(rejected.ok, false)
+    assert.equal(rejected.fields.code, 'agent-not-resumable')
+    let state = await harness.tower.load({ persist: false })
+    assert.equal(state.plan.attemptLog.length, 2)
+    const failed = state.plan.attemptLog[1]
+    assert.equal(failed.state, 'terminal')
+    assert.equal(failed.terminalOutcome, 'failed')
+    assert.equal(failed.dispatchOutcome, 'failed')
+    assert.equal(failed.planRevision, 2)
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'completed', 'a rejected wake never changes the completed gate')
+    assert.equal(liveWorkerCapacityUsage(state), 0)
+
+    harness.subagents.state.onSendMessage = null
+    const retried = await send(harness, {
+      to: row.name,
+      subject: 'retry rejected wake after retask',
+      body: 'execute the accepted retask now',
+      wake: true,
+      reason: 'operator retries the same accepted retask after the Host recovers',
+    })
+    assert.equal(retried.ok, true, retried.output)
+    assert.equal(retried.fields.deliveries[0].woke, true)
+    assert.equal(retried.fields.deliveries[0].planAttemptId, 'plan-attempt-3-M1-worker')
+    state = await harness.tower.load({ persist: false })
+    const started = state.plan.attemptLog[2]
+    assert.equal(started.state, 'active')
+    assert.equal(started.planRevision, 2)
+    assert.equal(started.dispatchOutcome, 'accepted')
+    assert.deepEqual(started.inputSnapshot.tasks.map((task) => task.text), ['a', 'fresh accepted work'])
+    assert.equal(started.runtimeRefs.turnId, state.turns.at(-1).id)
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'active')
+
+    // A genuine started execution at the retask revision consumes the fresh
+    // work. Once it completes the node, a trivial repeat is still refused until
+    // another accepted revision supplies new input.
+    const startedId = started.attemptId
+    await editState(harness.tower, (draft, now) => {
+      const settled = settlePlanAttemptInState(draft, {
+        attemptId: startedId,
+        outcome: 'completed',
+        at: now,
+        detail: 'started execution at the accepted retask revision completed',
+      })
+      assert.equal(settled.changed, true)
+      const mission = draft.missions.find((entry) => entry.id === 'M1')
+      mission.status = 'completed'
+      mission.completedAt = now
+      mission.updatedAt = now
+      draft.roster.find((entry) => entry.name === row.name).state = 'inactive'
+    })
+    const beforeRepeat = await harness.tower.load({ persist: false })
+    const callsBeforeRepeat = harness.subagents.sendCalls.length
+    const repeatWake = await send(harness, {
+      to: row.name,
+      subject: 'repeat started retask',
+      body: 'do it again without a new revision',
+      wake: true,
+    })
+    assert.equal(repeatWake.ok, false)
+    assert.equal(repeatWake.fields.code, 'invalid-transition')
+    assert.match(repeatWake.output, /completed|new revision|mission\.hotEdit|retask/i)
+    const repeatSpawn = await spawn(harness, { missionId: 'M1' })
+    assert.equal(repeatSpawn.ok, false)
+    const afterRepeat = await harness.tower.load({ persist: false })
+    assert.equal(afterRepeat.plan.attemptLog.length, 3, 'the started attempt at revision 2 consumed the accepted retask; no repeat attempt was minted')
+    assert.equal(afterRepeat.revision, beforeRepeat.revision, 'refused repeats wrote nothing')
+    assert.equal(harness.subagents.sendCalls.length, callsBeforeRepeat, 'refused repeats reach no Host delivery')
+    assert.equal(afterRepeat.missions.find((entry) => entry.id === 'M1').status, 'completed')
+    assert.doesNotThrow(() => validateState(structuredClone(afterRepeat)))
+  })
+})
+
+test('F365-4: timed-out wake on a completed retasked node can be retried by warm in-place resume', async (t) => {
+  await withHarness({ spawn: { maxLiveWorkers: 1 } }, async (harness) => {
+    const row = await completedRetasked(harness)
+    const worktree = (await harness.tower.load({ persist: false })).missions[0].worktree
+    fs.writeFileSync(path.join(worktree.path, 'retask-progress.txt'), 'progress\n')
+    git(worktree.path, ['add', 'retask-progress.txt'])
+    git(worktree.path, ['commit', '-m', 'progress before timed-out wake'])
+    let startedResolve = null
+    const started = new Promise((resolve) => { startedResolve = resolve })
+    harness.subagents.state.onSendMessage = async () => {
+      startedResolve()
+      return new Promise(() => {})
+    }
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    let timedOut = null
+    try {
+      const pending = send(harness, {
+        to: row.name,
+        subject: 'timed-out wake after retask',
+        body: 'execute the accepted retask but the Host never answers',
+        wake: true,
+        reason: 'operator tries the accepted retask against a silent Host',
+      })
+      await started
+      t.mock.timers.tick(SEND_DELIVERY_DEADLINE_MS)
+      timedOut = await pending
+    } finally {
+      t.mock.timers.reset()
+    }
+    assert.equal(timedOut.ok, true, timedOut.output)
+    const receipt = timedOut.fields.deliveries[0]
+    assert.equal(receipt.timedOut, true)
+    assert.equal(receipt.woke, false)
+    assert.equal(receipt.planAttemptId, undefined)
+    let state = await harness.tower.load({ persist: false })
+    assert.equal(state.plan.attemptLog.length, 2)
+    const failed = state.plan.attemptLog[1]
+    assert.equal(failed.state, 'terminal')
+    assert.equal(failed.terminalOutcome, 'failed')
+    assert.equal(failed.dispatchOutcome, 'failed')
+    assert.equal(failed.terminalCode, 'send-timeout')
+    assert.equal(failed.planRevision, 2)
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'completed', 'a timed-out wake never changes the completed gate')
+    assert.equal(liveWorkerCapacityUsage(state), 0)
+
+    harness.subagents.state.onSendMessage = null
+    const resumed = await spawn(harness, {
+      missionId: 'M1',
+      context: `worker:${row.name}`,
+      environment: 'reuse',
+      attemptId: 'warm-retry-after-timeout',
+      reason: 'operator retries the accepted retask by warm resume after the timed-out wake',
+    })
+    assert.equal(resumed.ok, true, resumed.output)
+    assert.equal(resumed.fields.resumed, true)
+    assert.equal(resumed.fields.planAttemptId, 'plan-attempt-3-M1-worker')
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.plan.attemptLog.length, 3)
+    const active = state.plan.attemptLog[2]
+    assert.equal(active.state, 'active')
+    assert.equal(active.owner, 'manual')
+    assert.equal(active.planRevision, 2)
+    assert.equal(active.dispatchOutcome, 'accepted')
+    assert.deepEqual(active.inputSnapshot.tasks.map((task) => task.text), ['a', 'fresh accepted work'])
+    assert.equal(active.runtimeRefs.turnId, state.turns.at(-1).id)
+    assert.equal(state.turns.at(-1).planAttemptId, active.attemptId)
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'active')
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+  })
+})
+
+test('F365-4: cancelled wake on a completed retasked node can be retried by fresh manual spawn', async () => {
+  await withHarness({ spawn: { maxLiveWorkers: 1 } }, async (harness) => {
+    const row = await completedRetasked(harness)
+    let startedResolve = null
+    const started = new Promise((resolve) => { startedResolve = resolve })
+    harness.subagents.state.onSendMessage = async () => {
+      startedResolve()
+      return new Promise(() => {})
+    }
+    const controller = new AbortController()
+    const exec = { ...harness.exec, signal: controller.signal }
+    const pending = harness.tools.get('tower_send').execute({
+      repoRoot: harness.repo,
+      to: row.name,
+      subject: 'cancelled wake after retask',
+      body: 'execute the accepted retask but the caller cancels delivery',
+      wake: true,
+      reason: 'operator cancels the wake while it is in delivery',
+    }, exec).then(() => null, (error) => error)
+    await started
+    controller.abort(new Error('caller went away'))
+    const cancelError = await pending
+    assert.ok(cancelError && typeof cancelError === 'object', 'the cancelled delivery rejects')
+    assert.equal(cancelError.code, 'cancelled')
+    let state = await harness.tower.load({ persist: false })
+    assert.equal(state.plan.attemptLog.length, 2)
+    const failed = state.plan.attemptLog[1]
+    assert.equal(failed.state, 'terminal')
+    assert.equal(failed.terminalOutcome, 'failed')
+    assert.equal(failed.dispatchOutcome, 'failed')
+    assert.equal(failed.terminalCode, 'send-cancelled')
+    assert.equal(failed.planRevision, 2)
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'completed', 'a cancelled wake never changes the completed gate')
+    assert.equal(liveWorkerCapacityUsage(state), 0)
+
+    harness.subagents.state.onSendMessage = null
+    harness.subagents.setHold(true)
+    const spawned = await spawn(harness, {
+      missionId: 'M1',
+      reason: 'operator retries the accepted retask with a fresh manual spawn after the cancelled wake',
+    })
+    assert.equal(spawned.ok, true, spawned.output)
+    assert.equal(spawned.fields.planAttemptId, 'plan-attempt-3-M1-worker')
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.plan.attemptLog.length, 3)
+    const active = state.plan.attemptLog[2]
+    assert.equal(active.state, 'active')
+    assert.equal(active.owner, 'manual')
+    assert.equal(active.planRevision, 2)
+    assert.equal(active.dispatchOutcome, 'accepted')
+    assert.deepEqual(active.inputSnapshot.tasks.map((task) => task.text), ['a', 'fresh accepted work'])
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'active')
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
   })
 })
 
