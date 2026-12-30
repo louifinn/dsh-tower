@@ -16,19 +16,22 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-archive-home-'))
 process.env.DSH_HOME = home
 
 const { makeTransferHarness, execForAgent, planMissions } = await import('./helpers/ownership-transfer-harness.mjs')
-const { callFacade, workerRow, script } = await import('./helpers/manual-ownership-harness.mjs')
+const { callFacade, workerRow, script, git } = await import('./helpers/manual-ownership-harness.mjs')
 const { validateState } = await import('../domain/state.js')
 const { Tower } = await import('../host/tower.js')
 const { registerComponent } = await import('../host/capability-registry.js')
 const { appendScheduledPlanAttempt } = await import('../domain/plan/ownership.js')
 const { appendPlanEvidence, currentPlanInputDigest } = await import('../domain/plan/evidence.js')
-const { appendPlanAttemptQuarantineInState } = await import('../domain/plan/terminals.js')
-const { settlePlanAttemptInState } = await import('../domain/plan/attempts.js')
+const { appendPlanAttemptQuarantineInState, fencePlanAttemptInState } = await import('../domain/plan/terminals.js')
+const { settlePlanAttemptInState, linkPlanAttemptRuntimeInState } = await import('../domain/plan/attempts.js')
 const { appendPlanRevision } = await import('../domain/plan/revisions.js')
 const { syncPlanState } = await import('../domain/plan/state.js')
 const { sweepArchive } = await import('../app/archive.js')
 const { hotEditPlan } = await import('../app/plan-control.js')
-const { planAuthorityCompleteness } = await import('../domain/plan/cycle.js')
+const { planAuthorityCompleteness, buildPlanCycleArchiveDocument } = await import('../domain/plan/cycle.js')
+const { hydrateClosedPlanForRead } = await import('../app/plan-cycle.js')
+const { evaluateWorkerCompletionInState, evaluateReviewSubmissionInState, completionRequestDigest, reviewRequestDigest, recordPlanAttemptCancellationOutcome } = await import('../app/plan-terminals.js')
+const { writePlanCycle } = await import('../adapters/archive.js')
 
 after(() => removeTemp(home))
 
@@ -83,6 +86,17 @@ async function readDag(harness, input, projection = DAG_SUMMARY) {
     harness.exec,
   )
   if (result.ok !== true) throw new Error(String(result.output ?? 'mission.planDag failed'))
+  return JSON.parse(String(result.output).trim().split('\n')[0])
+}
+
+/**
+ * Call one public facade expression through tower_script and return only a
+ * small projection of its result, so full completion payloads never overflow
+ * the script output budget.
+ */
+async function callProjected(harness, expression, exec, projection) {
+  const result = await script(harness.tools, `const r = await ${expression}; inspect(JSON.stringify(${projection})); return true`, exec)
+  if (result.ok !== true) throw new Error(String(result.output ?? 'projected facade call failed'))
   return JSON.parse(String(result.output).trim().split('\n')[0])
 }
 
@@ -920,5 +934,609 @@ test('#453 non-plan terminal archive/restore behavior is unchanged and creates n
     assert.equal(entry.entry.mission.completionReport.report, 'PLAIN_ARCHIVE_PAYLOAD')
     assert.equal(entry.entry.reviews.length, 1)
     assert.equal(fs.existsSync(path.join(tower.paths.dir, 'archive', 'plan-cycles')), false, 'non-plan archive creates no plan-cycle archive')
+  })
+})
+
+/**
+ * Realistic cycle with one accepted manual worker completion archived by a
+ * real closing tick. The worker row/attempt stay bound so late payloads are
+ * arbitrated against the archived terminal receipt.
+ */
+async function completeManualCycle(harness, report = 'accepted completion for the archived cycle') {
+  await planMissions(harness, [{ title: 'Archive completion M1', scope: ['src/a.js'], tasks: ['a'] }])
+  const manual = await spawnManual(harness, 'M1')
+  const state0 = await harness.tower.load({ persist: false })
+  const worktree = state0.missions.find((mission) => mission.id === 'M1').worktree
+  fs.writeFileSync(path.join(worktree.path, 'src', 'a.js'), 'export const a = 42\n')
+  git(worktree.path, ['add', 'src/a.js'])
+  git(worktree.path, ['commit', '-m', 'archived cycle completion work'])
+  const taskDone = await callFacade(harness.tools, 'tower.mission.update({ missionId: "M1", taskDone: "a" })', manual.workerExec)
+  assert.equal(taskDone.ok, true, taskDone.output)
+  const completed = await callFacade(harness.tools, `tower.mission.complete(${JSON.stringify({ missionId: 'M1', report, async: false })})`, manual.workerExec)
+  assert.equal(completed.ok, true, completed.output)
+  const after = await harness.tower.load({ persist: false })
+  const mission = after.missions.find((entry) => entry.id === 'M1')
+  const attempt = after.plan.attemptLog.find((entry) => entry.attemptId === manual.attempt.attemptId)
+  assert.equal(mission.status, 'completed')
+  assert.equal(attempt.state, 'terminal')
+  assert.equal(attempt.terminalOutcome, 'completed')
+  const closeNow = Date.now() + 50_000
+  await closeCampaign(harness, closeNow)
+  const closed = await harness.tower.load({ persist: false })
+  assert.equal(closed.plan.cycle.status, 'closed')
+  assert.equal(closed.plan.attemptLog, undefined)
+  return { manual, missionId: 'M1', report, attemptId: attempt.attemptId, closeNow }
+}
+
+test('#453 F372-1 late conflicting completion after close is arbitrated against the archived attempt, quarantined and retained; duplicate receipt replays without reopening', async () => {
+  await withHarness(async (harness) => {
+    const fx = await completeManualCycle(harness)
+    const file = cycleFile(harness.tower, 'plan-cycle-1')
+    const archivedBytes = fs.readFileSync(file)
+    const closedText = stateText(harness.tower)
+    const closed = await harness.tower.load({ persist: false })
+    const archivedDoc = readJson(file)
+    const archivedAttempt = archivedDoc.authority.attemptLog.find((entry) => entry.attemptId === fx.attemptId)
+    assert.equal(archivedAttempt.state, 'terminal')
+    assert.equal(archivedAttempt.terminalOutcome, 'completed')
+    assert.equal(archivedAttempt.terminalReceipt.requestDigest, completionRequestDigest({ missionId: 'M1', report: fx.report, async: false }))
+    assert.equal(archivedAttempt.quarantine, undefined, 'archived terminal receipt starts with no quarantine')
+
+    // Accepted duplicate retry after close: the archived receipt is returned
+    // with no state write and without reopening the compact closed cycle.
+    const duplicatePayload = { missionId: 'M1', report: fx.report, async: false }
+    const dupProjection = '({ ok: r.ok, duplicate: r.fields?.duplicate === true, receiptId: r.fields?.receipt?.receiptId, attemptId: r.fields?.planAttemptReceipt?.attemptId, code: r.fields?.code })'
+    const duplicate = await callProjected(harness, `tower.mission.complete(${JSON.stringify(duplicatePayload)})`, fx.manual.workerExec, dupProjection)
+    assert.equal(duplicate.ok, true, JSON.stringify(duplicate))
+    assert.equal(duplicate.duplicate, true, JSON.stringify(duplicate))
+    assert.equal(duplicate.receiptId, archivedAttempt.terminalReceipt.receiptId, 'duplicate retry after close returns the archived receipt')
+    assert.equal(duplicate.attemptId, fx.attemptId)
+    assert.equal(stateText(harness.tower), closedText, 'duplicate retry after close writes no state')
+    assert.deepEqual(fs.readFileSync(file), archivedBytes, 'duplicate retry after close leaves the archive byte-identical')
+
+    // Direct post-close arbitration regression: the hydrated read sees the
+    // exact archived attempt the pre-close evaluation saw; the pure input is
+    // never mutated and raw closed state keeps only the compact pointer.
+    const conflictingPayload = { missionId: 'M1', report: 'late conflicting completion after close', async: false }
+    const hydrated = await hydrateClosedPlanForRead(harness.tower, closed)
+    const guard = evaluateWorkerCompletionInState(hydrated, hydrated.missions.find((entry) => entry.id === 'M1'), { ...conflictingPayload, agentId: fx.manual.row.agentId })
+    assert.equal(guard.action, 'reject')
+    assert.equal(guard.quarantine?.attemptId, fx.attemptId)
+    assert.equal(guard.quarantine?.input?.kind, 'conflicting-terminal')
+    assert.equal(hydrated.plan.attemptLog.filter((entry) => entry.attemptId === fx.attemptId).length, 1)
+    assert.equal(closed.plan.attemptLog, undefined, 'hydration never mutates the compact closed snapshot')
+
+    // Public late conflicting completion after close: refused, and the
+    // quarantine is appended to the archived attempt after reloading the
+    // complete archived authority into a reopened subsequent cycle.
+    const refusalProjection = '({ ok: r.ok, code: r.fields?.code, reason: r.fields?.details?.reason, output: String(r.output ?? "") })'
+    const conflict = await callProjected(harness, `tower.mission.complete(${JSON.stringify(conflictingPayload)})`, fx.manual.workerExec, refusalProjection)
+    assert.equal(conflict.ok, false, JSON.stringify(conflict))
+    assert.equal(conflict.code, 'invalid-transition')
+    assert.equal(conflict.reason, 'plan-attempt-terminal')
+    assert.match(String(conflict.output), /already recorded terminal outcome completed|conflicting|quarantin/i)
+    const reopened = await harness.tower.load({ persist: false })
+    assert.equal(reopened.plan.cycle.status, 'open')
+    assert.equal(reopened.plan.cycle.seq, 2)
+    assert.equal(reopened.plan.cycle.reopenedFrom, 'plan-cycle-1')
+    assert.deepEqual(fs.readFileSync(file), archivedBytes, 'the closed epoch archive stays immutable when a late record reopens authority')
+    const restored = reopened.plan.attemptLog.filter((entry) => entry.attemptId === fx.attemptId)
+    assert.equal(restored.length, 1, 'archived attempt restored exactly once, never duplicated')
+    assert.equal(restored[0].terminalOutcome, 'completed')
+    assert.equal(restored[0].terminalReceipt.requestDigest, archivedAttempt.terminalReceipt.requestDigest, 'terminal receipt retained verbatim')
+    assert.equal(restored[0].quarantine.length, 1, 'late conflicting completion is retained as one quarantine record')
+    assert.equal(restored[0].quarantine[0].kind, 'conflicting-terminal')
+    assert.equal(restored[0].quarantine[0].requestDigest, completionRequestDigest(conflictingPayload))
+    assert.equal(reopened.plan.attemptSeq, archivedDoc.authority.attemptSeq)
+    assert.deepEqual(reopened.plan.revisionLog, archivedDoc.authority.revisionLog)
+    assert.deepEqual(reopened.plan.evidenceLog, archivedDoc.authority.evidenceLog)
+    assert.equal(reopened.plan.legacyResolutions, archivedDoc.authority.legacyResolutions)
+
+    // A duplicate original retry on the reopened cycle still returns its
+    // recorded receipt without mutating the retained quarantine record.
+    const beforeDuplicate = stateText(harness.tower)
+    const duplicateAgain = await callProjected(harness, `tower.mission.complete(${JSON.stringify(duplicatePayload)})`, fx.manual.workerExec, dupProjection)
+    assert.equal(duplicateAgain.ok, true, JSON.stringify(duplicateAgain))
+    assert.equal(duplicateAgain.duplicate, true, JSON.stringify(duplicateAgain))
+    assert.equal(stateText(harness.tower), beforeDuplicate, 'duplicate receipt after reopen writes nothing')
+
+    // The next closing tick archives the reopened cycle as the next immutable
+    // archive: the earlier archive is untouched and the quarantine record is
+    // retained exactly once in the complete new archive.
+    const ticked = await harness.tick({ now: Date.now() + 130_000, executeActions: false })
+    assert.equal(ticked.changed, true, JSON.stringify(ticked))
+    assert.equal(ticked.planCycleArchive?.archiveId, 'plan-cycle-2')
+    assert.deepEqual(fs.readFileSync(file), archivedBytes, 'plan-cycle-1 remains byte-identical after the next close')
+    const doc2 = readJson(cycleFile(harness.tower, 'plan-cycle-2'))
+    assert.equal(doc2.cycleSeq, 2)
+    assert.equal(doc2.authority.planRevision, archivedDoc.authority.planRevision)
+    const archivedAgain = doc2.authority.attemptLog.filter((entry) => entry.attemptId === fx.attemptId)
+    assert.equal(archivedAgain.length, 1)
+    assert.equal(archivedAgain[0].quarantine.length, 1)
+    assert.equal(archivedAgain[0].quarantine[0].kind, 'conflicting-terminal')
+    assert.deepEqual(doc2.authority.revisionLog, archivedDoc.authority.revisionLog)
+    assert.equal(doc2.authority.attemptSeq, archivedDoc.authority.attemptSeq)
+    const closedAgain = await harness.tower.load({ persist: false })
+    assert.equal(closedAgain.plan.cycle.status, 'closed')
+    assert.equal(closedAgain.plan.cycle.seq, 2)
+    assert.equal(closedAgain.plan.cycle.archiveId, 'plan-cycle-2')
+    assert.equal(closedAgain.plan.cycle.reopenedFrom, 'plan-cycle-1')
+    const settledText = stateText(harness.tower)
+    const laterTick = await harness.tick({ now: Date.now() + 140_000, executeActions: false })
+    assert.equal(laterTick.changed, false)
+    assert.equal(stateText(harness.tower), settledText)
+  })
+})
+
+test('#453 F372-1 operator choices after close resolve the archived attempt: duplicate receipt returns, new choice refuses truthfully as terminal (never "not retained")', async () => {
+  await withHarness(async (harness) => {
+    const { ids } = await buildHistory(harness, { revisions: 4, attempts: 6, evidence: 3, terminalQuarantine: 2, fencedQuarantine: 1 })
+    await closeCampaign(harness, Date.now() + 90_000)
+    const file = cycleFile(harness.tower, 'plan-cycle-1')
+    const archivedBytes = fs.readFileSync(file)
+    const closedText = stateText(harness.tower)
+    const archivedDoc = readJson(file)
+
+    // The released archived fenced attempt already recorded return-for-retry
+    // before close: repeating that choice after close returns its recorded
+    // receipt (duplicate:true) without writing or reopening the cycle.
+    const duplicateChoice = await callFacade(
+      harness.tools,
+      `tower.agent.returnForRetry(${JSON.stringify({ attemptId: ids.m1AttemptId, reason: 'repeat archived choice after close', callRef: 'after-close-duplicate' })})`,
+      harness.exec,
+    )
+    assert.equal(duplicateChoice.ok, true, duplicateChoice.output)
+    assert.equal(duplicateChoice.fields.duplicate, true, JSON.stringify(duplicateChoice))
+    const archivedReleased = archivedDoc.authority.attemptLog.find((entry) => entry.attemptId === ids.m1AttemptId)
+    assert.equal(duplicateChoice.fields.receiptId, `plan-choice-return-for-retry-${archivedReleased.seq}`)
+    assert.equal(stateText(harness.tower), closedText, 'duplicate operator choice after close writes no state')
+    assert.deepEqual(fs.readFileSync(file), archivedBytes)
+
+    // A new choice on the archived confirmed-stopped fenced attempt is refused
+    // for its real domain reason (terminal mission), never with the misleading
+    // "not retained" missing-attempt refusal produced by a stripped hot plan.
+    const refusedChoice = await callFacade(
+      harness.tools,
+      `tower.agent.returnForRetry(${JSON.stringify({ attemptId: ids.m2AttemptId, reason: 'attempt new choice on archived fenced attempt', callRef: 'after-close-new-choice' })})`,
+      harness.exec,
+    )
+    assert.equal(refusedChoice.ok, false, refusedChoice.output)
+    assert.equal(refusedChoice.fields.code, 'invalid-transition')
+    assert.equal(refusedChoice.fields.details?.reason, 'plan-node-terminal')
+    assert.doesNotMatch(String(refusedChoice.output), /not retained|plan-attempt-missing/i)
+    assert.equal(stateText(harness.tower), closedText, 'refused operator choice after close writes no state')
+    assert.deepEqual(fs.readFileSync(file), archivedBytes, 'refused operator choice after close leaves the archive unchanged')
+
+    // Read-side rehydration shows the archived fenced attempt and its confirmed stop.
+    const hydrated = await hydrateClosedPlanForRead(harness.tower, await harness.tower.load({ persist: false }))
+    const fenced = hydrated.plan.attemptLog.find((entry) => entry.attemptId === ids.m2AttemptId)
+    assert.ok(fenced, 'archived fenced attempt is resolvable from the archive')
+    assert.equal(fenced.state, 'fenced')
+    assert.ok(fenced.fence && fenced.confirmedStop)
+  })
+})
+
+/**
+ * Plan M1 merged with one active scheduler-owned attempt that reconciliation
+ * observes with tick-local timestamps. Used to reproduce the crash between
+ * archive commit and compact state commit that previously wedged the cycle.
+ */
+async function activeAttemptCloseFixture(harness) {
+  await planMissions(harness, [{ title: 'Archive continuity active attempt M1', scope: ['src/a.js'], tasks: ['a'] }])
+  const T0 = Date.now() + 1000
+  await editState(harness.tower, (state, now) => {
+    const at = Number.isFinite(now) ? now : Date.now()
+    const minted = appendScheduledPlanAttempt(state, { actionId: 'closing-active-attempt', missionId: 'M1', role: 'worker', requestedAt: at }, at)
+    assert.equal(minted.created, true)
+    linkPlanAttemptRuntimeInState(state, {
+      planAttemptId: minted.attempt.attemptId,
+      agentId: 'agent-live-at-close',
+      rosterName: 'worker-m1',
+      dispatchOutcome: 'accepted',
+    })
+    const mission = state.missions.find((entry) => entry.id === 'M1')
+    mission.status = 'merged'
+    mission.mergedAt = at
+    mission.mergedCommit = 'a'.repeat(40)
+    mission.updatedAt = at
+  })
+  return { attemptId: 'plan-attempt-1-M1-worker', T0 }
+}
+
+function liveObservationAt(now, attemptId) {
+  return {
+    status: 'available',
+    source: 'host.subagent-catalog.listDescendants',
+    observedAt: now,
+    checkedAt: now,
+    attempts: { [attemptId]: { outcome: 'live', reason: 'catalog-activity-running' } },
+  }
+}
+
+test('#453 F372-1 post-close review arbitration sees the archived reviewer attempt: identical retry returns its receipt, a late conflicting verdict quarantines on that attempt', async () => {
+  await withHarness(async (harness) => {
+    await planMissions(harness, [{ title: 'Archived reviewer arbitration M1', scope: ['src/a.js'], tasks: ['a'] }])
+    const tip = 'a'.repeat(40)
+    const accepted = { missionId: 'M1', status: 'clean', merge: 'merge', findings: [], checks: [], notes: [], tip }
+    const acceptedDigest = reviewRequestDigest(accepted)
+    let workerId = ''
+    let reviewerId = ''
+    await editState(harness.tower, (state, now) => {
+      const at = now
+      const mintedWorker = appendScheduledPlanAttempt(state, { actionId: 'review-fixture-worker', missionId: 'M1', role: 'worker', requestedAt: at }, at)
+      assert.equal(mintedWorker.created, true)
+      workerId = mintedWorker.attempt.attemptId
+      linkPlanAttemptRuntimeInState(state, { planAttemptId: workerId, agentId: 'agent-worker-rv', rosterName: 'worker-rv', dispatchOutcome: 'accepted' })
+      const workerSettled = settlePlanAttemptInState(state, {
+        attemptId: workerId,
+        outcome: 'completed',
+        at: at + 1,
+        detail: 'archived worker completion',
+        terminalActor: 'worker-rv',
+        terminalRole: 'worker',
+        requestDigest: completionRequestDigest({ missionId: 'M1', report: 'archived worker completion' }),
+        evidenceRefs: ['completion:M1'],
+        ref: 'tower_complete',
+      })
+      assert.equal(workerSettled.status, 'terminalized')
+      const mintedReviewer = appendScheduledPlanAttempt(state, { actionId: 'review-fixture-reviewer', missionId: 'M1', role: 'reviewer', requestedAt: at + 2 }, at + 2)
+      assert.equal(mintedReviewer.created, true, 'reviewer attempt is minted against the archived worker subject')
+      reviewerId = mintedReviewer.attempt.attemptId
+      linkPlanAttemptRuntimeInState(state, { planAttemptId: reviewerId, agentId: 'agent-reviewer-rv', rosterName: 'reviewer-rv', dispatchOutcome: 'accepted' })
+      const reviewerSettled = settlePlanAttemptInState(state, {
+        attemptId: reviewerId,
+        outcome: 'completed',
+        at: at + 3,
+        detail: 'archived reviewer verdict clean/merge',
+        terminalActor: 'reviewer-rv',
+        terminalRole: 'reviewer',
+        requestDigest: acceptedDigest,
+        rawRequestDigest: acceptedDigest,
+        evidenceRefs: ['review:rv-1', `worker:${workerId}`],
+        ref: 'review:rv-1',
+      })
+      assert.equal(reviewerSettled.status, 'terminalized')
+      state.roster = [...(state.roster ?? []), { name: 'reviewer-rv', agentId: 'agent-reviewer-rv', role: 'reviewer', missionId: 'M1', state: 'inactive', planAttemptId: reviewerId }]
+    })
+    await closeCampaign(harness, Date.now() + 100_000)
+    const file = cycleFile(harness.tower, 'plan-cycle-1')
+    const archivedBytes = fs.readFileSync(file)
+    const archivedDoc = readJson(file)
+    const archivedReviewer = archivedDoc.authority.attemptLog.find((entry) => entry.attemptId === reviewerId)
+    assert.equal(archivedReviewer.state, 'terminal')
+    assert.equal(archivedReviewer.terminalOutcome, 'completed')
+    assert.equal(archivedReviewer.terminalReceipt.requestDigest, acceptedDigest)
+    const rawClosed = await harness.tower.load({ persist: false })
+    assert.equal(rawClosed.plan.cycle.status, 'closed')
+    assert.equal(rawClosed.plan.attemptLog, undefined)
+    const hydrated = await hydrateClosedPlanForRead(harness.tower, rawClosed)
+    const mission = hydrated.missions.find((entry) => entry.id === 'M1')
+    const caller = { name: 'reviewer-rv', agentId: 'agent-reviewer-rv', role: 'reviewer', missionId: 'M1' }
+    const reviewer = hydrated.plan.attemptLog.find((entry) => entry.attemptId === reviewerId)
+    assert.ok(reviewer, 'archived reviewer attempt is visible to post-close arbitration')
+    assert.equal(reviewer.inputSnapshot.review.subject.attemptId, workerId, 'archived reviewer subject still names the worker attempt')
+
+    const duplicate = evaluateReviewSubmissionInState(hydrated, mission, caller, { ...accepted, reviewerName: 'reviewer-rv', reviewerRole: 'reviewer', rawRequestDigest: acceptedDigest })
+    assert.equal(duplicate.action, 'duplicate')
+    assert.equal(duplicate.receipt.attemptId, reviewerId)
+    assert.equal(duplicate.receipt.requestDigest, acceptedDigest)
+
+    const conflicting = { ...accepted, merge: 'hold', rawRequestDigest: 'b'.repeat(64), reviewerName: 'reviewer-rv', reviewerRole: 'reviewer' }
+    const guard = evaluateReviewSubmissionInState(hydrated, mission, caller, conflicting)
+    assert.equal(guard.action, 'reject')
+    assert.equal(guard.quarantine?.attemptId, reviewerId)
+    assert.equal(guard.quarantine?.input?.kind, 'conflicting-terminal')
+    assert.equal(guard.quarantine?.input?.role, 'reviewer')
+    assert.match(String(guard.error?.message), /already recorded terminal outcome completed|conflicting second verdict/i)
+    assert.equal(rawClosed.plan.attemptLog, undefined, 'arbitration hydration never mutates the compact closed snapshot')
+    assert.deepEqual(fs.readFileSync(file), archivedBytes, 'post-close review arbitration writes nothing to the archive')
+  })
+})
+
+test('#453 F372-1 late Host cancellation annotation on an archived fenced attempt reloads authority and appends without rewriting the archive', async () => {
+  await withHarness(async (harness) => {
+    await planMissions(harness, [{ title: 'Fence annotation M1', scope: ['src/a.js'], tasks: ['a'] }])
+    const manual = await spawnManual(harness, 'M1')
+    await editState(harness.tower, (state, now) => {
+      const fenced = fencePlanAttemptInState(state, {
+        attemptId: manual.attempt.attemptId,
+        actor: { name: 'tower', role: 'tower' },
+        ref: 'operator:fence-before-archive',
+        reason: 'simulated crash after fence before Host cancellation outcome was annotated',
+        at: now,
+      })
+      assert.equal(fenced.changed, true)
+    })
+    await closeCampaign(harness, Date.now() + 110_000)
+    const file = cycleFile(harness.tower, 'plan-cycle-1')
+    const archivedBytes = fs.readFileSync(file)
+    const archivedDoc = readJson(file)
+    const archivedFenced = archivedDoc.authority.attemptLog.find((entry) => entry.attemptId === manual.attempt.attemptId)
+    assert.equal(archivedFenced.state, 'fenced')
+    assert.equal(archivedFenced.cancellation.hostOutcome, 'pending')
+    assert.equal(archivedFenced.confirmedStop, undefined)
+
+    const at = Date.now() + 120_000
+    const annotated = await recordPlanAttemptCancellationOutcome(harness.tower, { attemptId: manual.attempt.attemptId, hostOutcome: 'timeout', at, hostRef: 'host-cancel-late-1' })
+    assert.equal(annotated.changed, true, 'archived pending fenced attempt accepts its late Host outcome annotation')
+    assert.deepEqual(fs.readFileSync(file), archivedBytes, 'the closed epoch archive remains immutable')
+    const reopened = await harness.tower.load({ persist: false })
+    assert.equal(reopened.plan.cycle.status, 'open')
+    assert.equal(reopened.plan.cycle.seq, 2)
+    assert.equal(reopened.plan.cycle.reopenedFrom, 'plan-cycle-1')
+    assert.deepEqual(reopened.plan.revisionLog, archivedDoc.authority.revisionLog)
+    assert.equal(reopened.plan.attemptSeq, archivedDoc.authority.attemptSeq)
+    const restored = reopened.plan.attemptLog.filter((entry) => entry.attemptId === manual.attempt.attemptId)
+    assert.equal(restored.length, 1, 'archived fenced attempt restored exactly once')
+    assert.equal(restored[0].state, 'fenced')
+    assert.deepEqual(restored[0].fence, archivedFenced.fence, 'fence record retained verbatim')
+    assert.deepEqual(restored[0].ownershipHistory, archivedFenced.ownershipHistory)
+    assert.equal(restored[0].cancellation.hostOutcome, 'timeout')
+    assert.equal(restored[0].cancellation.hostRecordedAt, at)
+    assert.equal(restored[0].cancellation.hostRef, 'host-cancel-late-1')
+    assert.equal(restored[0].cancellation.intent, archivedFenced.cancellation.intent)
+    assert.equal(restored[0].cancellation.requested, true)
+  })
+})
+
+test('#453 F372-2 closing tick commits reconciled recovery authority before the archive; crash after archive commit retries by adopting it (no timestamp wedge, no duplicate/lost record)', async () => {
+  await withHarness(async (harness) => {
+    const { attemptId, T0 } = await activeAttemptCloseFixture(harness)
+    const file = cycleFile(harness.tower, 'plan-cycle-1')
+    const realWriteState = harness.tower.writeState
+    let crashed = false
+    harness.tower.writeState = async function crashCompactAfterArchive(state, held) {
+      if (!crashed && state?.plan?.cycle?.status === 'closed') {
+        crashed = true
+        throw new Error('simulated crash after archive commit before compact state write')
+      }
+      return realWriteState.call(this, state, held)
+    }
+    await assert.rejects(() => harness.tick({ now: T0, executeActions: false }), /simulated crash after archive commit/)
+    harness.tower.writeState = realWriteState
+    assert.equal(crashed, true, 'the compact state write after the archive commit was reached')
+
+    // The reconciled pre-close snapshot was durably committed before the
+    // archive write, so disk and archive carry the SAME complete authority.
+    assert.equal(fs.existsSync(file), true, 'complete archive committed before the state crash')
+    const archivedBytes = fs.readFileSync(file)
+    const document = readJson(file)
+    assert.equal(document.archiveId, 'plan-cycle-1')
+    assert.equal(document.cycleSeq, 1)
+    assert.equal(document.authority.attemptLog.length, 1)
+    const archivedAttempt = document.authority.attemptLog[0]
+    assert.equal(archivedAttempt.attemptId, attemptId)
+    assert.equal(archivedAttempt.state, 'active')
+    assert.equal(archivedAttempt.recovery.recordedAt, T0, 'archive records the first reconciled observation time')
+    const diskAfterCrash = readJson(harness.tower.paths.state)
+    assert.equal(diskAfterCrash.scheduler.workflow.status, 'completed')
+    assert.equal(diskAfterCrash.plan.cycle, undefined, 'compact state commit crashed; cycle not marked closed yet')
+    assert.equal(diskAfterCrash.plan.attemptLog.length, 1)
+    assert.deepEqual(diskAfterCrash.plan.attemptLog[0].recovery, archivedAttempt.recovery, 'committed hot authority equals archived authority exactly')
+    const preState = await Tower.open(harness.repo)
+    const readableBefore = await preState.load({ persist: false })
+    assert.equal(readableBefore.plan.attemptLog.length, 1, 'fresh reopen after crash sees the complete hot snapshot, never partial history')
+
+    // Retry at a later tick time with a DIFFERENT fresh observation (live):
+    // the committed archive is adopted byte-for-byte and its observation is
+    // never rewritten or duplicated by the retry.
+    const T1 = T0 + 4000
+    const retry = await harness.tick({ now: T1, executeActions: false, recoveryObservation: liveObservationAt(T1, attemptId) })
+    assert.equal(retry.changed, true, JSON.stringify(retry))
+    assert.equal(retry.planCycleArchive?.archived, true)
+    assert.equal(retry.planCycleArchive?.archiveId, 'plan-cycle-1')
+    assert.equal(retry.planCycleArchive?.replay, true)
+    assert.equal(retry.planCycleArchive?.adopted, true)
+    assert.deepEqual(fs.readFileSync(file), archivedBytes, 'retry adopts the existing archive without rewriting a byte')
+    const closed = await Tower.open(harness.repo)
+    const disk = await closed.load({ persist: false })
+    assert.equal(disk.plan.cycle.status, 'closed')
+    assert.equal(disk.plan.cycle.seq, 1)
+    assert.equal(disk.plan.cycle.archiveId, 'plan-cycle-1')
+    assert.equal(disk.plan.cycle.archiveDigest, document.authorityDigest)
+    assert.equal(disk.plan.cycle.closedAt, T0)
+    assert.equal(disk.plan.attemptLog, undefined)
+    assert.equal(disk.scheduler.workflow.status, 'completed')
+
+    // Later ticks are strict no-ops: no duplicate archive, record, rewrite or revision.
+    const settledText = stateText(harness.tower)
+    const later = await harness.tick({ now: T1 + 5000, executeActions: false, recoveryObservation: liveObservationAt(T1 + 5000, attemptId) })
+    assert.equal(later.changed, false)
+    assert.equal(later.skipped, 'plan-cycle-closed')
+    assert.equal(stateText(harness.tower), settledText)
+    assert.deepEqual(fs.readFileSync(file), archivedBytes)
+    const reread = readJson(file)
+    assert.equal(reread.authority.attemptLog.length, 1)
+    assert.equal(reread.authority.attemptLog[0].attemptId, attemptId)
+    assert.equal(reread.authority.attemptLog[0].recovery.recordedAt, T0)
+    const view = await readDag(harness, { limit: 1, attemptLimit: 5, evidenceOffset: 0, evidenceLimit: 1 })
+    assert.equal(view.plan.cycle.status, 'closed')
+    assert.equal(view.planAttempts.total, 1)
+  })
+})
+
+test('#453 F372-2 crash after the persisted reconciliation phase but before archive commit retries cleanly and archives the committed snapshot once', async () => {
+  await withHarness(async (harness) => {
+    const { attemptId, T0 } = await activeAttemptCloseFixture(harness)
+    const file = cycleFile(harness.tower, 'plan-cycle-1')
+    const archive = harness.tower.deps.archive
+    const realWritePlanCycle = archive.writePlanCycle
+    let failed = false
+    archive.writePlanCycle = async (...args) => {
+      if (!failed) {
+        failed = true
+        return { ok: false, count: 0, error: 'simulated archive crash before rename' }
+      }
+      return realWritePlanCycle.apply(archive, args)
+    }
+    const failedTick = await harness.tick({ now: T0, executeActions: false })
+    archive.writePlanCycle = realWritePlanCycle
+    assert.equal(failed, true, 'archive write was attempted after persisting the reconciled phase')
+    assert.equal(failedTick.changed, true)
+    assert.match(String(failedTick.planCycleArchiveError), /simulated archive crash before rename/)
+    assert.equal(fs.existsSync(file), false, 'no partial archive exists after the failed write')
+    const disk = readJson(harness.tower.paths.state)
+    assert.equal(disk.scheduler.workflow.status, 'completed')
+    assert.equal(disk.plan.cycle, undefined, 'failed archive never marks the cycle closed')
+    assert.equal(disk.plan.attemptLog.length, 1, 'complete hot authority is retained while closing is incomplete')
+    assert.equal(disk.plan.attemptLog[0].recovery.recordedAt, T0, 'reconciled observation was persisted while authority was still hot')
+
+    // Retry succeeds once; the archive is built from the committed snapshot
+    // and keeps its reconciliation timestamp instead of a later tick time.
+    const retry = await harness.tick({ now: T0 + 6000, executeActions: false })
+    assert.equal(retry.changed, true, JSON.stringify(retry))
+    assert.equal(retry.planCycleArchive?.archived, true)
+    assert.equal(retry.planCycleArchive?.archiveId, 'plan-cycle-1')
+    assert.equal(fs.existsSync(file), true)
+    const document = readJson(file)
+    assert.equal(document.authority.attemptLog.length, 1)
+    assert.equal(document.authority.attemptLog[0].attemptId, attemptId)
+    assert.equal(document.authority.attemptLog[0].recovery.recordedAt, T0)
+    const closed = await Tower.open(harness.repo)
+    const settled = await closed.load({ persist: false })
+    assert.equal(settled.plan.cycle.status, 'closed')
+    assert.equal(settled.plan.cycle.seq, 1)
+    assert.equal(settled.plan.cycle.archiveDigest, document.authorityDigest)
+    assert.equal(settled.plan.attemptLog, undefined)
+    const bytes = fs.readFileSync(file)
+    const later = await harness.tick({ now: T0 + 12000, executeActions: false })
+    assert.equal(later.changed, false)
+    assert.deepEqual(fs.readFileSync(file), bytes)
+    assert.equal(readJson(file).authority.attemptLog.length, 1)
+  })
+})
+
+test('#453 F372-2 a legal late record landing after an archive-only crash is preserved by the next cycle archive (never silently lost or overwritten)', async () => {
+  // Realistic archive-only crash window: archive commits first, compact state
+  // write crashes, disk still keeps the complete hot authority of the
+  // pre-close snapshot with workflow active.
+  const second = await makeTransferHarness(CONFIG)
+  registerComponent('tower-archive')
+  try {
+      await planMissions(second, [{ title: 'Archive crash extension M1', scope: ['src/a.js'], tasks: ['a'] }])
+      const manual = await spawnManual(second, 'M1')
+      const st0 = await second.tower.load({ persist: false })
+      const worktree = st0.missions.find((mission) => mission.id === 'M1').worktree
+      fs.writeFileSync(path.join(worktree.path, 'src', 'a.js'), 'export const a = 43\n')
+      git(worktree.path, ['add', 'src/a.js'])
+      git(worktree.path, ['commit', '-m', 'archive-only crash work'])
+      const done = await callFacade(second.tools, 'tower.mission.update({ missionId: "M1", taskDone: "a" })', manual.workerExec)
+      assert.equal(done.ok, true, done.output)
+      const completed = await callFacade(second.tools, `tower.mission.complete(${JSON.stringify({ missionId: 'M1', report: 'accepted archive crash completion', async: false })})`, manual.workerExec)
+      assert.equal(completed.ok, true, completed.output)
+      const attemptId = manual.attempt.attemptId
+      const closeNow = Date.now() + 50_000
+      await editState(second.tower, (state, now) => {
+        const mission = state.missions.find((entry) => entry.id === 'M1')
+        mission.status = 'merged'
+        mission.mergedAt = now
+        mission.mergedCommit = 'a'.repeat(40)
+        mission.updatedAt = now
+      })
+      const file1 = cycleFile(second.tower, 'plan-cycle-1')
+      const realWriteState = second.tower.writeState
+      let crashed = false
+      second.tower.writeState = async function crashArchiveOnlyCompact(state, held) {
+        if (!crashed && state?.plan?.cycle?.status === 'closed') {
+          crashed = true
+          throw new Error('simulated crash after archive commit before compact state write')
+        }
+        return realWriteState.call(this, state, held)
+      }
+      await assert.rejects(() => second.tick({ now: closeNow, executeActions: false }), /simulated crash after archive commit/)
+      second.tower.writeState = realWriteState
+      assert.equal(crashed, true)
+      const firstBytes = fs.readFileSync(file1)
+      const firstDoc = readJson(file1)
+      assert.equal(firstDoc.authority.attemptLog.length, 1)
+      assert.equal(firstDoc.authority.attemptLog[0].quarantine, undefined)
+      const diskAfterCrash = readJson(second.tower.paths.state)
+      assert.equal(diskAfterCrash.scheduler.workflow.status, 'active')
+      assert.equal(diskAfterCrash.plan.cycle, undefined)
+      assert.equal(diskAfterCrash.plan.attemptLog.length, 1)
+
+      // A legitimate late conflicting completion lands while the crashed
+      // close has not compacted the still-open hot authority: it is retained
+      // as quarantine on the durable attempt.
+      const late = await callFacade(second.tools, `tower.mission.complete(${JSON.stringify({ missionId: 'M1', report: 'legitimate late conflicting report during crash window', async: false })})`, manual.workerExec)
+      assert.equal(late.ok, false, late.output)
+      const afterLate = await second.tower.load({ persist: false })
+      assert.equal(afterLate.scheduler.workflow.status, 'active')
+      assert.equal(afterLate.plan.cycle, undefined)
+      const hotAttempt = afterLate.plan.attemptLog.find((entry) => entry.attemptId === attemptId)
+      assert.equal(hotAttempt.quarantine?.length, 1, 'late quarantine landed on the still-open hot authority')
+      assert.equal(hotAttempt.quarantine[0].kind, 'conflicting-terminal')
+
+      // Retry at a later time: archive plan-cycle-1 is immutable and already
+      // committed for the earlier snapshot, so the complete current authority
+      // is archived as plan-cycle-2 (reopenedFrom plan-cycle-1) and the state
+      // closes on it. No record is lost, duplicated or overwritten.
+      const retry = await second.tick({ now: closeNow + 7000, executeActions: false })
+      assert.equal(retry.changed, true, JSON.stringify(retry))
+      assert.equal(retry.planCycleArchive?.archiveId, 'plan-cycle-2')
+      assert.deepEqual(fs.readFileSync(file1), firstBytes, 'first archive stays immutable')
+      const file2 = cycleFile(second.tower, 'plan-cycle-2')
+      const doc2 = readJson(file2)
+      assert.equal(doc2.cycleSeq, 2)
+      assert.equal(doc2.authority.planRevision, firstDoc.authority.planRevision)
+      const secondAttempts = doc2.authority.attemptLog.filter((entry) => entry.attemptId === attemptId)
+      assert.equal(secondAttempts.length, 1, 'no duplicate attempt record')
+      assert.equal(secondAttempts[0].state, 'terminal')
+      assert.equal(secondAttempts[0].quarantine.length, 1, 'legal late quarantine record is preserved in the next archive')
+      assert.equal(secondAttempts[0].quarantine[0].kind, 'conflicting-terminal')
+      assert.deepEqual(doc2.authority.revisionLog, firstDoc.authority.revisionLog)
+      assert.equal(doc2.authority.evidenceLog.length, firstDoc.authority.evidenceLog.length)
+      const closed = await second.tower.load({ persist: false })
+      assert.equal(closed.plan.cycle.status, 'closed')
+      assert.equal(closed.plan.cycle.seq, 2)
+      assert.equal(closed.plan.cycle.archiveId, 'plan-cycle-2')
+      assert.equal(closed.plan.cycle.reopenedFrom, 'plan-cycle-1')
+      assert.equal(closed.plan.attemptLog, undefined)
+      const bytes2 = fs.readFileSync(file2)
+      const later = await second.tick({ now: closeNow + 15000, executeActions: false })
+      assert.equal(later.changed, false)
+      assert.deepEqual(fs.readFileSync(file1), firstBytes)
+      assert.deepEqual(fs.readFileSync(file2), bytes2)
+  } finally {
+    second.disposeAll()
+    removeTemp(second.root)
+  }
+})
+
+test('#453 first-commit-wins archive rejects a genuinely different payload for the same cycle id without rewriting it', async () => {
+  await withHarness(async (harness) => {
+    const { preClose } = await buildHistory(harness, { revisions: 4, attempts: 3, evidence: 2, terminalQuarantine: 2, fencedQuarantine: 1 })
+    const closeNow = Date.now() + 95_000
+    await closeCampaign(harness, closeNow)
+    const file = cycleFile(harness.tower, 'plan-cycle-1')
+    const originalBytes = fs.readFileSync(file)
+    const original = readJson(file)
+    const alteredState = structuredClone(preClose)
+    const firstAttempt = alteredState.plan.attemptLog[0]
+    appendPlanAttemptQuarantineInState(alteredState, firstAttempt.attemptId, {
+      kind: 'late-completion',
+      reportedOutcome: 'completed',
+      at: closeNow + 5000,
+      actor: 'conflict-probe-worker',
+      role: 'worker',
+      ref: 'tower_complete',
+      detail: 'a genuinely different complete authority payload for the same cycle id',
+    })
+    const alteredPlan = alteredState.plan
+    const conflicting = buildPlanCycleArchiveDocument(alteredPlan, { now: closeNow + 5000, cycleSeq: 1 })
+    assert.equal(conflicting.archiveId, original.archiveId)
+    assert.equal(conflicting.planRevision, original.planRevision)
+    assert.notEqual(conflicting.authorityDigest, original.authorityDigest)
+    const refused = await writePlanCycle(harness.tower.deps.store, harness.tower.paths, { document: conflicting, now: closeNow + 5000 })
+    assert.equal(refused.ok, false)
+    assert.match(String(refused.error), /already exists|different authority|refusing to overwrite/i)
+    assert.deepEqual(fs.readFileSync(file), originalBytes, 'conflicting payload never overwrites or mutates the committed archive')
+    const reread = readJson(file)
+    assert.deepEqual(reread, original)
+    // The identical payload for the same cycle id is an idempotent replay.
+    const replay = await writePlanCycle(harness.tower.deps.store, harness.tower.paths, { document: original, now: closeNow + 9000 })
+    assert.equal(replay.ok, true)
+    assert.equal(replay.replay, true)
+    assert.deepEqual(fs.readFileSync(file), originalBytes)
   })
 })

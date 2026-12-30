@@ -8,6 +8,7 @@ import { validateState } from '../domain/state.js'
 import { PLAN_ATTEMPT_ID_MAX } from '../domain/plan/attempts.js'
 import { applyManualOwnershipChoice as applyChoiceInState } from '../domain/plan/choices.js'
 import { planClockNow } from './plan-terminals.js'
+import { restoreClosedPlanAuthority } from './plan-cycle.js'
 
 /**
  * Bounded call/session reference recorded in the audited ownership choice.
@@ -39,6 +40,10 @@ export async function applyManualOwnershipChoice(tower, input) {
   const ref = choiceRef({ ...input, actor: input?.actor })
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: an explicit choice targets an attempt in the authoritative ledger.
+    // A closed cycle reloads its archived authority under the lock first; an
+    // identical repeat returns its receipt without writing the reopened draft.
+    await restoreClosedPlanAuthority(tower, state, { now: at })
     const result = applyChoiceInState(state, {
       attemptId: input?.attemptId,
       action: input?.action,

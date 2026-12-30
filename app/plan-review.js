@@ -32,6 +32,7 @@ import { applyHotEdit } from '../domain/plan/edit.js'
 import { appendPlanReviewEvidence } from '../domain/plan/evidence.js'
 import { armPlanReview, emitPlanRevised } from './plan-control.js'
 import { withPlanActionGate } from './plan-action-gate.js'
+import { restoreClosedPlanAuthority } from './plan-cycle.js'
 
 /**
  * Run one plan-reviewer round if the current revision is pending. Safe to call
@@ -56,6 +57,10 @@ export async function runPlanReviewRound(tower, options = {}) {
       claim = { ran: false, status: 'unreviewed', reason: 'no plan revision exists yet' }
       return
     }
+    // #453: a plan-review round appends authoritative verdict evidence. A
+    // closed cycle reloads its complete archived authority and reopens under
+    // this lock before any review claim/evidence can mutate the plan.
+    await restoreClosedPlanAuthority(tower, state, { now })
     ensurePlanState(state, now)
     ensureSchedulerState(state, now)
     syncPlanState(state, now)
@@ -194,6 +199,10 @@ export async function runPlanReviewRound(tower, options = {}) {
   const finishedAt = Number.isFinite(options.now) ? Number(options.now) + 1 : Date.now()
   const result = await tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: finishing a round appends plan-review evidence to the authoritative
+    // ledger; reload/reopen archived authority first. A stale result writes
+    // nothing and leaves the committed closed state untouched.
+    await restoreClosedPlanAuthority(tower, state, { now: finishedAt })
     const current = state.plan?.review
     if (
       !isPlainObject(state.plan) || state.plan.revision !== revision ||
@@ -518,6 +527,10 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
     if (!isPlainObject(state.plan) || !Number.isInteger(state.plan.revision) || state.plan.revision < 1) {
       throw new TowerToolError('plan-review-blocked', 'no plan revision exists to decide')
     }
+    // #453: a human pass/reject appends plan-review evidence and a human revise
+    // appends a new revision. A closed cycle reloads and reopens its complete
+    // archived authority under this lock before any decision record is written.
+    await restoreClosedPlanAuthority(tower, state, { now })
     const plan = state.plan
     // A detached dialog's Revise selection has no structured edits but its
     // free-text opinion is durable on review.humanOpinion; an explicit

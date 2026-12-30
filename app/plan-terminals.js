@@ -26,6 +26,7 @@ import {
   planAttemptConfirmedStopReceipt,
   recordPlanAttemptConfirmedStopInState,
 } from '../domain/plan/confirmed-stop.js'
+import { restoreClosedPlanAuthority } from './plan-cycle.js'
 
 const AUTO_FENCE_ACTIVITY_TYPE = 'plan.fence'
 
@@ -211,6 +212,10 @@ export async function recordPlanAttemptQuarantine(tower, target) {
   const at = Number.isFinite(target?.at) ? Number(target.at) : Date.now()
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: quarantine is appended to the attempt ledger. For a closed cycle
+    // reload the complete archived authority and reopen it first; a repeat that
+    // appends nothing returns without writing and leaves the closed pointer.
+    await restoreClosedPlanAuthority(tower, state, { now: at })
     const appended = appendPlanAttemptQuarantineInState(state, target.attemptId, { ...target.input, at })
     if (!appended.changed) return appended
     state.revision = (Number.isInteger(state.revision) ? state.revision : 0) + 1
@@ -230,6 +235,9 @@ export async function recordPlanAttemptQuarantine(tower, target) {
  */
 export async function appendQuarantineAndPersist(tower, state, held, target) {
   const at = Number.isFinite(target?.at) ? Number(target.at) : Date.now()
+  // #453: defensive reload for any caller that holds a locked draft: a closed
+  // cycle restores archived authority and reopens before the append below.
+  await restoreClosedPlanAuthority(tower, state, { now: at })
   const appended = appendPlanAttemptQuarantineInState(state, target.attemptId, { ...target.input, at })
   if (!appended.changed) return appended
   state.revision = (Number.isInteger(state.revision) ? state.revision : 0) + 1
@@ -251,6 +259,9 @@ export async function fencePlanAttemptForStop(tower, input) {
   const at = Number.isFinite(input?.at) ? Number(input.at) : Date.now()
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: binding and fencing read/mutate the authoritative attempt ledger;
+    // reload a closed cycle's archive under this lock before resolving the row.
+    await restoreClosedPlanAuthority(tower, state, { now: at })
     const row = (Array.isArray(state.roster) ? state.roster : []).find((entry) => entry && (
       input?.agentId !== undefined && input.agentId !== null && String(entry.agentId) === String(input.agentId)
         ? true
@@ -300,6 +311,9 @@ export async function recordPlanAttemptCancellationOutcome(tower, input) {
   const at = Number.isFinite(input.at) ? Number(input.at) : Date.now()
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: cancellation outcomes annotate the fenced attempt record; a closed
+    // cycle reloads its archived authority before the annotation.
+    await restoreClosedPlanAuthority(tower, state, { now: at })
     const updated = recordPlanAttemptCancellationOutcomeInState(state, {
       attemptId: input.attemptId,
       hostOutcome: input.hostOutcome,
@@ -445,6 +459,9 @@ export async function confirmPlanAttemptStop(tower, input) {
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const now = planClockNow(tower)
+    // #453: confirmed-stop evidence appends to the archived attempt record; a
+    // closed cycle reloads its complete authority under the lock first.
+    await restoreClosedPlanAuthority(tower, state, { now })
     const result = recordPlanAttemptConfirmedStopInState(state, {
       attemptId: typeof input?.attemptId === 'string' ? input.attemptId : '',
       actor: input?.actor,

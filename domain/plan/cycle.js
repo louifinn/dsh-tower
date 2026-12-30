@@ -205,12 +205,20 @@ export function stripPlanCycleAuthority(plan) {
 /**
  * Mark a closed plan cycle record as compact: authority has left hot state and
  * the archive document is the sole copy until a legal extension reloads it.
+ * `reopenedFrom` names the immutable prior archive when a close promotes hot
+ * authority that legally diverged from an already committed archive after a
+ * crash (recovery of a committed close + later mutation).
  * @param {Record<string, any>} plan
- * @param {{ document: Record<string, any>, openedAt: number }} input
+ * @param {{ document: Record<string, any>, openedAt: number, reopenedFrom?: string }} input
  */
 export function closePlanCycle(plan, input) {
   const prior = isPlainObject(plan.cycle) ? plan.cycle : null
   stripPlanCycleAuthority(plan)
+  const reopenedFrom = typeof input.reopenedFrom === 'string' && ARCHIVE_ID.test(input.reopenedFrom) && input.reopenedFrom !== input.document.archiveId
+    ? input.reopenedFrom
+    : typeof prior?.reopenedFrom === 'string' && prior.reopenedFrom !== input.document.archiveId
+      ? prior.reopenedFrom
+      : undefined
   plan.cycle = {
     seq: input.document.cycleSeq,
     status: 'closed',
@@ -218,7 +226,7 @@ export function closePlanCycle(plan, input) {
     closedAt: input.document.closedAt,
     archiveId: input.document.archiveId,
     archiveDigest: input.document.authorityDigest,
-    ...(typeof prior?.reopenedFrom === 'string' ? { reopenedFrom: prior.reopenedFrom } : {}),
+    ...(reopenedFrom !== undefined ? { reopenedFrom } : {}),
   }
   return plan
 }

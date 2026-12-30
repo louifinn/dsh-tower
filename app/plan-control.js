@@ -378,6 +378,9 @@ async function requestPlanReviewBody(tower, input = {}) {
     if (!isPlainObject(draft.plan) || !Number.isInteger(draft.plan.revision) || draft.plan.revision < 1) {
       throw new TowerToolError('plan-review-blocked', 'no plan revision exists to review yet; record a plan with mission.plan or mission.hotEdit first')
     }
+    // #453: review projection validates the pass against authoritative
+    // plan-review evidence; reload/reopen a closed cycle's archived authority.
+    await restoreClosedPlanAuthority(tower, draft, { now })
     const plan = ensurePlanState(draft, now)
     if (input.expectedRevision !== undefined) {
       if (!Number.isInteger(input.expectedRevision) || input.expectedRevision !== plan.revision) {

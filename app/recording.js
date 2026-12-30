@@ -4,6 +4,7 @@ import { checkResolutions } from '../domain/gate.js'
 import { MAX_RED_PROOFS, isRedProofReceipt, missionBaseCommit } from '../domain/evidence-red.js'
 import { validateState } from '../domain/state.js'
 import { appendEvidenceRunEvidence, evidenceRunBindingForState } from '../domain/plan/evidence.js'
+import { restoreClosedPlanAuthorityForNodes } from './plan-cycle.js'
 
 /** A receipt binds to a full lowercase sha; anything else is not evidence (#310). */
 const RECORDED_COMMIT = /^[0-9a-f]{40}$/
@@ -91,6 +92,10 @@ export async function recordTestRun(tower, input = {}) {
   const work = async (_paths, held) => {
     const state = await tower.load()
     throwIfCancelled(`${facts.tool} was cancelled after acquiring the state lock and before the test receipt write began; no receipt was written`)
+    // #453: a plan-node receipt binds to the authoritative attempt and appends
+    // immutable evidence-run evidence. A closed cycle reloads/reopens its
+    // archived authority under this lock before binding or append.
+    await restoreClosedPlanAuthorityForNodes(tower, state, { now: Date.now() }, input.missionId)
     const mission = state.missions.find((entry) => entry.id === input.missionId)
     if (!mission) fail(`unknown mission "${input.missionId}"`)
     // #206: receipts carry a durable id so `tower_complete` checks can cite the
@@ -200,6 +205,9 @@ export async function recordRedProof(tower, input = {}) {
   const work = async (_paths, held) => {
     const state = await tower.load()
     throwIfCancelled(`${facts.tool} was cancelled after acquiring the state lock and before the red-proof write began; no red proof was recorded`)
+    // #453: red-proof evidence binds to the authoritative attempt; a closed
+    // cycle reloads/reopens its archived authority before the append.
+    await restoreClosedPlanAuthorityForNodes(tower, state, { now: Date.now() }, input.missionId)
     const mission = state.missions.find((entry) => entry.id === input.missionId)
     if (!mission) fail(`unknown mission "${input.missionId}"`)
     const source = receiptSource(input.source ?? input.actor)
@@ -311,6 +319,9 @@ export async function recordCheckRun(tower, input = {}) {
   const detail = typeof requested.detail === 'string' ? requested.detail.trim().slice(0, 4000) : ''
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: an outside check-run receipt binds to the authoritative attempt and
+    // appends immutable evidence; a closed cycle reloads/reopens its archive.
+    await restoreClosedPlanAuthorityForNodes(tower, state, { now: Date.now() }, missionId)
     const mission = state.missions.find((entry) => entry.id === missionId)
     if (!mission) fail(`unknown mission "${missionId}"`)
     const declared = declaredCheckNames(mission)

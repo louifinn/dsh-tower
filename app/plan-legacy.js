@@ -7,6 +7,7 @@
 import { validateState } from '../domain/state.js'
 import { PLAN_LEGACY_REF_MAX, resolveLegacyPlanNodeInState } from '../domain/plan/legacy.js'
 import { planClockNow } from './plan-terminals.js'
+import { restoreClosedPlanAuthority } from './plan-cycle.js'
 
 /**
  * Bounded call/session reference recorded in the audited attestation. Supplied
@@ -38,6 +39,9 @@ export async function resolvePlanLegacyNode(tower, input) {
   const ref = legacyResolutionRef({ ...input, actor: input?.actor })
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: legacy resolutions append to the authoritative legacyResolutions
+    // ledger. A closed cycle reloads its archived authority under the lock first.
+    await restoreClosedPlanAuthority(tower, state, { now: at })
     const result = resolveLegacyPlanNodeInState(state, {
       missionId: input?.missionId,
       outcome: input?.outcome,

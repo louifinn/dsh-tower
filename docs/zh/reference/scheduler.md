@@ -558,15 +558,23 @@ rc.4 时代的计划、审查与执行记录保持原样可读，并被显式标
 
 **周期关闭与归档。** 当调度器工作流进入 `completed`（所有节点 merged/abandoned/completed-survey）时，既有战役生命周期关闭周期。同一次状态锁事务中 tick 会：
 
-1. 从完整权威载荷构建一个不可变归档文档：`{ archiveVersion:1, kind:"plan-cycle", archiveId:"plan-cycle-<seq>", cycleSeq, planRevision, closedAt, authority:{ planRevision, revisionLog?, attemptLog?, attemptSeq?, evidenceLog?, evidenceSeq?, legacyResolutions? }, authorityDigest }`，其中 `authorityDigest` 是整个权威载荷的规范 SHA-256 摘要；
-2. 原子提交到 `<state-dir>/archive/plan-cycles/<archiveId>.json`（临时文件 + fsync + rename）；相同重试返回既有文档且不重写，同周期 id 的冲突载荷被拒绝而不会覆盖历史；
-3. 仅在该归档提交之后，从热 `state.plan` 移除权威载荷字段，并记录紧凑指针 `plan.cycle = { seq, status:"closed", openedAt, closedAt, archiveId, archiveDigest }`。终态任务归档（`archive/index.json`、`archive/<year>.json`）保持不变且完全兼容。
+1. 若 reconciliation 即将写入带 tick 本地时间戳的权威（例如按 `now` 结算 attempt，或写入原地恢复观测 `observedAt`/`recordedAt`），先把该已对账草稿提交到 `state.json`，此时权威仍在热状态、周期仍开放（工作流 `completed`，完整账本保留，尚无归档）。这样关闭载荷对重试将读取的状态是确定性的，而不是对易变的草稿时间戳取哈希；
+2. 从该已提交的完整权威快照构建一个不可变归档文档：`{ archiveVersion:1, kind:"plan-cycle", archiveId:"plan-cycle-<seq>", cycleSeq, planRevision, closedAt, authority:{ planRevision, revisionLog?, attemptLog?, attemptSeq?, evidenceLog?, evidenceSeq?, legacyResolutions? }, authorityDigest }`，其中 `authorityDigest` 是整个权威载荷的规范 SHA-256 摘要，并原子提交到 `<state-dir>/archive/plan-cycles/<archiveId>.json`（临时文件 + fsync + rename）。首写获胜：归档适配器对相同既有文档直接按原样返回且不重写；对同一周期 id 真正不同的载荷拒绝写入，绝不覆盖历史；
+3. 仅在该归档提交之后，从热 `state.plan` 移除权威载荷字段，并提交紧凑指针 `plan.cycle = { seq, status:"closed", openedAt, closedAt, archiveId, archiveDigest }`。终态任务归档（`archive/index.json`、`archive/<year>.json`）保持不变且完全兼容。
 
-若归档组件行被禁用或写入失败，完整权威留在热状态（不裁剪也不标记关闭），后续 tick 重试归档。归档 rename 前崩溃或归档提交后、`state.json` 提交前崩溃，都留下完整的关闭前周期（新开实例读取完整热权威；重试按字节采用相同归档）。原子状态提交后崩溃则归档持有完整关闭后权威。重复执行关闭 tick 是严格无操作，不增加修订、不产生重复行、不重写归档。
+若归档组件行被禁用或写入失败，完整权威留在热状态（不裁剪也不标记关闭），后续 tick 重试归档。归档 rename 前崩溃会在 `state.json` 留下完整的已对账热快照（新开实例读取完整历史；下一个 tick 从已提交状态生成归档）。归档提交后、紧凑状态写入前崩溃，会留下修订号与摘要都与归档文档完全相等的已提交热权威：重试直接按字节采用该校验过的归档并压缩状态，不再重新执行观测对账，因此更晚的 tick 时间不会产生冲突载荷。紧凑状态提交后崩溃则留下已关闭指针与完整归档。对已关闭周期重复执行关闭 tick 是严格无操作，不增加修订、不产生重复行、不重写归档。
+
+已提交归档绝不被覆盖或静默延长。若合法迟到记录在仅归档崩溃之后落到仍未关闭的热权威（例如迟到冲突完成在周期尚未标记关闭时追加隔离记录），重试保持旧归档不可变，并把完整当前权威归档为下一个周期 id（`plan-cycle-<N+1>`，指针 `seq` 前进，`reopenedFrom` 指向前一个不可变归档）。任何记录都不会丢失、重复或重编号。
 
 **回读、重开与合法扩展。** `plan.cycle.status:"closed"` 表示归档是唯一权威副本。公共 `mission.planDag` / `mission.schedulerStatus` 读取（包括按 `revision` 或 `attemptId` 重放、`stopGates`、恢复与来源推导）在内存中透明加载并校验归档文档，返回与关闭前相同的修订、尝试、所有权历史、围栏、确认停止证据、隔离记录、终态回执与证据链接，且不写盘。归档权威缺失、截断或摘要不匹配时失败关闭（`state-corrupt`），绝不返回空/部分周期。
 
+其余承载权威的读取也在内存中复原同一份已校验归档（不写盘）：merge/preflight 门禁与 merge 准备（围栏尝试、绑定审查/验收/证据、plan-review 门禁）、完成与审查准入、手动 spawn/takeover/wake/恢复预检、confirm-stop 目标观测，以及读取侧调度规划。
+
 下一次合法计划修订（已接受的 `mission.hotEdit` 或扩展已关闭战役的 `mission.plan`）会先把完整归档权威重载并校验到锁内草稿，**然后**才追加任何记录。随后 `plan.cycle` 推进为 `{ seq: previous+1, status:"open", openedAt, reopenedFrom: previousArchiveId }`，旧归档保持不可变。修订号从先前最大值 +1 继续且 `previousRevision` 链接到先前最大值；尝试 id/序号与证据 id/序号在先前最大值之后继续（绝不复用或重置）；旧记录逐字节保持相等，无重复、丢失、重编号或空缺。被拒绝/陈旧编辑或原子扩展写入前崩溃，都会让已关闭状态与归档逐字节不变；已接受扩展的重放被 CAS 拒绝且不写入。
+
+**关闭后的迟到记录与变更。** 在状态锁内，每一条会变更权威的路径都会先重新加载并校验已关闭周期的归档权威、开启下一个周期序号，然后才追加任何记录：完成/审查仲裁及其仅隔离拒绝、停止围栏、取消结果注记、确认停止证据、操作者所有权选择、遗留解析、未启动尝试取消、plan-review 证据与人工 pass/revise/reject、hot edit 与新计划、手动获取/takeover/失败结算以及 wake/resume/回滚结算、运行性 attempt 链接/结算/对账与实体死亡写入、merge 授权证据、evidence-run/test/red-proof/外部 check 回执，以及验收证据。已关闭纪元归档保持不可变；新记录随完整先前记录一起持久化到重开周期（仅复原一次：无重复、丢失、重置或重编号），之后关闭 tick 会把它归档为下一个不可变归档。
+
+不追加记录的调用（相同已接受重复返回既有回执、相同操作者选择返回 duplicate 回执、陈旧/被拒绝请求）不写状态：紧凑关闭指针与归档字节保持不变，周期仍为已关闭。针对归档 terminal/fenced attempt 的迟到冲突完成或审查会被拒绝，其隔离记录保留在重开周期的归档 attempt 上。针对归档 attempt 的操作者选择按该 attempt 仲裁：同动作重复返回回执；领域拒绝的新选择（例如已终态归档 mission）返回真实领域原因（`plan-node-terminal`、`plan-attempt-not-held` 等），绝不是误导性的“not retained”/attempt 不存在拒绝。对已关闭周期的调度 tick 是严格无操作，绝不读取或写入已剥离的热 plan；无关的非 plan 遗留工作不会重开已关闭周期。
 
 **Schema、遗留与表面决定（2026-12-30）。** `SCHEMA_VERSION` 仍为 `5`，`PLAN_SCHEMA_VERSION` 仍为 `1`：`plan.cycle` 是既有计划切片上的一个可选增量记录，每次加载/写入失败关闭校验（未知字段、错误 status/seq/id/digest/时间、已关闭周期仍留有任何权威字段、或开放周期携带归档字段均被拒绝）。无需迁移。没有 `revisionLog`、`attemptLog` 或 `evidenceLog` 的遗留状态关闭时归档骨架只携带 `planRevision` 与显式缺失；读取显示遗留 total 0、`complete:false`/`unretainedEarlierRevisions`；后续扩展从自己的下一个修订开始保留日志，绝不伪造更早修订、尝试、停止或所有者。`types/index.d.ts` 声明 `PlanCycleRecord`、`PlanCycleAuthority`、`PlanCycleArchiveDocument` 与 `PlanAuthorityCompleteness`，`PlanStateRecord.cycle` 承载可选指针。#453 不新增模型工具、配置键、功能开关、审批或门禁变更。`mission.planDag.plan.cycle` 仅在周期指针存在（已关闭或已重开）时出现，因此遗留/首次开放输出保持在同一 Host 预算内。测得的 `scripts/surface-baseline.json` 值不变（工具描述/schema 字节未变）。
 

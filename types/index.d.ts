@@ -2944,8 +2944,11 @@ export type PlanGateBinding =
  * stay in `PlanStateRecord`. When the existing scheduler workflow completes,
  * `closed` records only the archive reference/digest after the complete
  * authority was moved to `archive/plan-cycles/<archiveId>.json`; a legal
- * extension reloads that archive before opening the next `seq` with
- * `reopenedFrom`.
+ * extension (or an authority mutation such as a late quarantine after close)
+ * reloads that archive before opening the next `seq` with `reopenedFrom`.
+ * `reopenedFrom` also links a promoted next-cycle archive created when a
+ * legitimate late record landed on still-hot authority after an archive-only
+ * crash; the prior archive stays immutable in both cases.
  */
 export interface PlanCycleRecord {
   seq: number
@@ -2977,6 +2980,9 @@ export interface PlanCycleAuthority {
  * `<state-dir>/archive/plan-cycles/<archiveId>.json`. `authorityDigest` is the
  * canonical SHA-256 digest of the complete `authority` payload; readback,
  * reopen and legal extension validate it fail-closed before trusting any row.
+ * First commit wins for an archive id: identical retry replays it, a genuinely
+ * different payload is refused, and a close whose hot authority legitimately
+ * diverged after an archive-only crash promotes the next `plan-cycle-<N+1>`.
  */
 export interface PlanCycleArchiveDocument {
   archiveVersion: 1

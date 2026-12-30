@@ -57,6 +57,7 @@ import { changedPaths, dirtyPaths } from './gate.js'
 import { missionLandingMode } from '../domain/forge/model.js'
 import { mergePullRequest } from './forge-merge.js'
 import { appendMergeAuthorizationEvidence, evaluateReviewEvidence } from '../domain/plan/evidence.js'
+import { hydrateClosedPlanForRead, restoreClosedPlanAuthority } from './plan-cycle.js'
 
 // A revision CAS that loses a race is retried this many times before the merge
 // reports the same retryable stale-base the previous revision policy produced.
@@ -201,7 +202,10 @@ async function prepareMerge(tower, input, deps) {
 
 async function prepareFromState(tower, input, deps) {
   const { mergeTimeoutMs, MERGE_MAX_BUFFER } = deps
-  let state = await tower.load()
+  // #453: merge preparation reads authoritative plan authority (fenced
+  // attempts, bound review evidence). A closed cycle rehydrates its complete
+  // archived history in memory for these reads; no state is written here.
+  let state = await hydrateClosedPlanForRead(tower, await tower.load())
   let mission = state.missions.find((entry) => entry.id === input.missionId)
   if (!mission) {
     // An archived terminal mission still answers `alreadyMerged` (or the same
@@ -224,7 +228,7 @@ async function prepareFromState(tower, input, deps) {
       const applied = await applyMergeIntentReconcile(tower, state.revision, mission.id, evidence)
       if (applied.retry) return applied
       if (applied.result) return applied
-      state = applied.state
+      state = await hydrateClosedPlanForRead(tower, applied.state)
       mission = state.missions.find((entry) => entry.id === input.missionId)
       if (!mission) return { result: missionMissingResult(input.missionId) }
     }
@@ -361,6 +365,9 @@ async function recordMergeIntent(tower, plan, signal) {
       return { result: pendingMergeIntentResult(plan.missionId, state.mergeIntent) }
     }
     const now = Date.now()
+    // #453: merge authorization is authoritative evidence. A closed cycle
+    // reloads its archived authority under this lock before the append.
+    await restoreClosedPlanAuthority(tower, state, { now })
     // #445: authorize this merge against the exact bound tuple/reviewed commit.
     appendMergeAuthorizationEvidence(state, mission, { at: now, reviewedCommit: plan.branchTip, source: 'manual' })
     state.mergeIntent = buildMergeIntent({

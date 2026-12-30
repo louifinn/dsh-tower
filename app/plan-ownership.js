@@ -15,6 +15,7 @@ import {
 } from '../domain/plan/ownership.js'
 import { latestWorkerPlanAttempt, planAttemptById, planAttemptForAction, settlePlanAttemptInState } from '../domain/plan/attempts.js'
 import { fencedAttemptReplacementRefusal } from '../domain/plan/confirmed-stop.js'
+import { hydrateClosedPlanForRead, restoreClosedPlanAuthorityForNodes } from './plan-cycle.js'
 
 /**
  * Register the durable plan attempt for a fresh/recreated operational spawn
@@ -87,7 +88,9 @@ export async function assertFacadePlanLifecyclePatch(tower, method, legacy) {
  * @param {{ missionId: string, role: string, actor: any, config?: any, reason?: string, source?: string, agentId?: string, rosterName?: string }} input
  */
 export async function preflightManualPlanAttempt(tower, input) {
-  const state = await tower.load({ persist: false })
+  // #453: eligibility reads the authoritative attempt ledger; hydrate a closed
+  // cycle's complete archived authority in memory for this preflight.
+  const state = await hydrateClosedPlanForRead(tower, await tower.load({ persist: false }))
   return checkManualPlanAttemptEligibility(state, { ...input, config: input.config ?? tower.config })
 }
 
@@ -101,6 +104,9 @@ export async function registerManualPlanAttempt(tower, input) {
   const attempt = await tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const now = Date.now()
+    // #453: manual acquisition appends to the authoritative ledger; reload and
+    // reopen a closed cycle's archived authority under the lock before append.
+    await restoreClosedPlanAuthorityForNodes(tower, state, { now }, input.missionId)
     const registered = appendManualPlanAttempt(state, {
       ...input,
       config: input.config ?? tower.config,
@@ -152,6 +158,9 @@ export async function settleFailedManualWakeAttempt(tower, input) {
     return await tower.withStateLock(async (_paths, held) => {
       const state = await tower.load()
       const now = Date.now()
+      // #453: settling a failed manual wake appends a terminal record to the
+      // archived attempt; reload a closed cycle's authority under the lock.
+      await restoreClosedPlanAuthorityForNodes(tower, state, { now }, input.missionId)
       const attempt = planAttemptById(state?.plan, input.attemptId)
       if (!attempt || attempt.owner !== 'manual' || attempt.missionId !== input.missionId) return null
       let changed = false
@@ -229,7 +238,9 @@ export async function assertSchedulerPlanDispatch(tower, input) {
       { details: { reason: 'scheduler-dispatch-mismatch', missionId: input.missionId, actionId: schedulerActionId } },
     )
   }
-  const state = await tower.load()
+  // #453: dispatch verification is a read of the authoritative attempt ledger;
+  // rehydrate a closed cycle's archived authority in memory.
+  const state = await hydrateClosedPlanForRead(tower, await tower.load())
   if (!isPlanBearingMission(state, input.missionId)) return false
   const attempt = planAttemptForAction(state.plan, { actionId: schedulerActionId, missionId: input.missionId, role: input.role })
   if (!attempt || attempt.state !== 'active') {
@@ -263,6 +274,11 @@ export async function assertSchedulerPlanDispatch(tower, input) {
 export async function takeoverPlanOwnership(tower, input) {
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    const now = Number.isFinite(input.at) ? Number(input.at) : Date.now()
+    // #453: takeover eligibility and transfer read/mutate the authoritative
+    // attempt ledger; a closed cycle reloads its archived authority under the
+    // lock first (it persists only if a transfer actually writes).
+    await restoreClosedPlanAuthorityForNodes(tower, state, { now }, input.missionId)
     if (!isPlanBearingMission(state, input.missionId)) return { kind: 'not-plan' }
     const mission = (Array.isArray(state.missions) ? state.missions : []).find((entry) => entry && entry.id === input.missionId)
     if (!mission) throw new TowerToolError('mission-not-found', `unknown mission "${input.missionId}"`)
@@ -289,7 +305,6 @@ export async function takeoverPlanOwnership(tower, input) {
       })
       return { kind: 'unstarted' }
     }
-    const now = Number.isFinite(input.at) ? Number(input.at) : Date.now()
     const actorId = typeof input.actor?.agentId === 'string' && input.actor.agentId.length > 0 ? input.actor.agentId : ''
     const fallbackRef = actorId.length > 0 ? actorId : `takeover-${input.missionId}`
     const rawRef = typeof input.callRef === 'string' && input.callRef.trim().length > 0 ? input.callRef.trim() : fallbackRef
@@ -327,7 +342,8 @@ export async function takeoverPlanOwnership(tower, input) {
  * @param {any} tower @param {{ missionId: string, mode?: string }} input
  */
 export async function preflightPlanReplacementGate(tower, { missionId, mode }) {
-  const state = await tower.load({ persist: false })
+  // #453: read-side rehydration so archived fenced/active attempts still gate.
+  const state = await hydrateClosedPlanForRead(tower, await tower.load({ persist: false }))
   const current = activePlanAttemptForNode(state.plan, missionId)
   if (!current || current.state !== 'fenced') return
   const refusal = fencedAttemptReplacementRefusal(current, mode === 'worker'
@@ -345,7 +361,8 @@ export async function preflightPlanReplacementGate(tower, { missionId, mode }) {
  * @param {{ actor: any, to: string, roster: Array<Record<string, any>>, config?: any }} input
  */
 export async function preflightPlanWake(tower, input) {
-  const state = await tower.load({ persist: false })
+  // #453: read-side rehydration so archived active/fenced attempts still gate.
+  const state = await hydrateClosedPlanForRead(tower, await tower.load({ persist: false }))
   if (!Array.isArray(state.missions) || !state.plan) return
   const broadcast = input.to === 'all'
   const rows = (Array.isArray(input.roster) ? input.roster : []).filter((row) => row && (broadcast || row.name === input.to) && (isWorkerRole(row.role) || isReviewerRole(row.role)))
