@@ -204,7 +204,7 @@ export function planOwnershipDiscrepancies(state, options = {}) {
     let attempt = stamp ? attemptsById.get(stamp) ?? null : null
     if (stamp && !attempt) {
       discrepancies.push({
-        id: 'derived-operational-unknown-attempt',
+        id: 'derived-operational-attempt-unknown-attempt',
         kind: 'discrepancy',
         source: 'operational-attempt',
         missionId: typeof op.missionId === 'string' ? op.missionId : 'unknown',

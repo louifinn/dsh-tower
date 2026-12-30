@@ -27,8 +27,8 @@ import { linkWorktreeDependencies } from './dependency-links.js'
 import { describeModelAssignment, isValidModelAssignment } from '../domain/routing/provenance.js'
 import { restoreClosedPlanAuthorityForTargets } from './plan-cycle.js'
 import { derivedInterruptInputFor } from './plan-attempt-links.js'
+import { sanitizePlanAuditText } from '../domain/plan/audit-text.js'
 export { linkTargetIdentity, linkTargetKeepReason } from './dependency-links.js'
-
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
 }
@@ -290,7 +290,7 @@ export async function recordTurnInterrupt(tower, input) {
     if (!entry) fail(`unknown roster agent "${input.name ?? input.agentId}"`)
     const now = Date.now()
     entry.turnInterruptedAt = now
-    entry.turnInterruptReason = String(input.reason ?? 'interrupted by tower').slice(0, 1000)
+    entry.turnInterruptReason = sanitizePlanAuditText(derivedInterruptInputFor(state, entry, input).reason ?? 'interrupted by tower', 1000)
     // #295: a confirmed turn stop closes its turn. `unconfirmed` is the
     // #287/R248 non-authoritative quiet read: the stop was only requested, so
     // the row, any open attempt AND its turn stay open — a weak read never

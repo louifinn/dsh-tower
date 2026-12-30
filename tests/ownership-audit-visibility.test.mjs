@@ -656,3 +656,62 @@ test('#454 privacy boundary: credential-shaped hot-edit notes, pause reasons and
     for (const secret of [EDIT_SECRET, PAUSE_SECRET, RESUME_SECRET]) assert.equal(JSON.stringify(dag).includes(secret), false, 'operator planDag view never contains narrative credential sentinels')
   })
 })
+
+test('#454 R501: a quiet plan-bound interrupt stores only neutral wording in roster state and activity', async () => {
+  await withHarness(REVIEW_CONFIG, async (harness) => {
+    installClock(harness)
+    const { operatorExec } = await addOperator(harness, 'operator-quiet-interrupt-454', 'operator-agent-quiet-interrupt-454')
+    await planMissions(harness, [{ title: 'Quiet interrupt privacy node', scope: ['src/a.js'], tasks: ['a'] }])
+    const spawned = await spawnManual(harness, { missionId: 'M1', hold: true, exec: operatorExec })
+    await commitWork(harness, 'M1')
+    // An empty catalog is a non-authoritative read, so the stop is only quiet.
+    harness.subagents.setCatalog([])
+    const secret = 'ghp_QUIETLEAKSENTINEL501abcdefghijklmnop'
+    const narrative = `operator stop narrative ${secret}`
+    const quiet = await callFacade(harness.tools, `(async () => { const result = await tower.agent.interrupt(${JSON.stringify({ to: spawned.row.name, reason: narrative })}); return { ok: result.ok, requested: result.fields.requested, interrupted: result.fields.interrupted, verdict: result.fields.liveness && result.fields.liveness.verdict, entryReason: result.fields.entry && result.fields.entry.turnInterruptReason, resultHasSecret: JSON.stringify(result).includes(${JSON.stringify(secret)}) } })()`, operatorExec)
+    assert.equal(quiet.ok, true, JSON.stringify(quiet))
+    assert.equal(quiet.requested, true, JSON.stringify(quiet))
+    assert.equal(quiet.interrupted, false)
+    assert.equal(quiet.verdict, 'quiet')
+    const neutral = 'plan attempt stop recorded in the durable ownership audit'
+    assert.equal(quiet.entryReason, neutral, 'the receipt echoes only neutral wording')
+    assert.equal(quiet.resultHasSecret, false, 'the receipt never echoes the raw narrative')
+    const state = await harness.tower.load({ persist: false })
+    const row = state.roster.find((entry) => entry.agentId === spawned.row.agentId)
+    assert.equal(row.turnInterruptReason, neutral)
+    assert.equal(JSON.stringify(state).includes(secret), false, 'raw narrative never reaches serialized state')
+    const activity = fs.readFileSync(harness.tower.paths.activity, 'utf8')
+    assert.equal(activity.includes(secret), false, 'activity never contains the credential sentinel')
+    assert.equal(activity.includes('operator stop narrative'), false, 'activity never copies the operator narrative')
+    assert.match(activity, /plan attempt stop recorded in the durable ownership audit/)
+  })
+})
+
+test('#454 R501: tower_send interrupt:true does not copy its message-derived reason into roster state or activity', async () => {
+  await withHarness(REVIEW_CONFIG, async (harness) => {
+    installClock(harness)
+    const { operatorExec } = await addOperator(harness, 'operator-send-interrupt-454', 'operator-agent-send-interrupt-454')
+    await planMissions(harness, [{ title: 'Send interrupt privacy node', scope: ['src/a.js'], tasks: ['a'] }])
+    const spawned = await spawnManual(harness, { missionId: 'M1', hold: true, exec: operatorExec })
+    await commitWork(harness, 'M1')
+    harness.subagents.setCatalog([])
+    const secret = 'ghp_SENDINTERRUPTLEAK501abcdefghijklmnop'
+    const subject = `send narrative ${secret}`
+    // The public facade calls it preempt; it maps to tower_send({interrupt:true}).
+    const sent = await callFacade(harness.tools, `(async () => { const result = await tower.agent.send(${JSON.stringify({ to: spawned.row.name, subject, body: 'continue the work', preempt: true })}); return { subject: result.fields.message && result.fields.message.subject, deliveries: result.fields.deliveries } })()`, operatorExec)
+    assert.equal(sent.subject, subject, 'the inbox message keeps the operator subject')
+    assert.equal(sent.deliveries.length, 1, JSON.stringify(sent))
+    assert.equal(sent.deliveries[0].interrupted, true, JSON.stringify(sent))
+    const state = await harness.tower.load({ persist: false })
+    const row = state.roster.find((entry) => entry.agentId === spawned.row.agentId)
+    assert.equal(row.turnInterruptReason, 'plan attempt stop recorded in the durable ownership audit')
+    const activity = fs.readFileSync(harness.tower.paths.activity, 'utf8')
+    // The ordinary message activity already records the inbox subject; the
+    // interrupt row itself must not copy that subject into its reason.
+    const interruptRows = activity.trim().split('\n').map((line) => JSON.parse(line)).filter((entry) => entry.type === 'roster' && String(entry.text).includes('turn interrupted'))
+    assert.equal(interruptRows.length, 1, 'the interrupt wrote one non-vacuous roster activity row')
+    assert.equal(interruptRows[0].text.includes(secret), false, 'the interrupt activity never contains the subject credential sentinel')
+    assert.equal(interruptRows[0].text.includes('send narrative'), false, 'the interrupt activity never copies the message-derived reason')
+    assert.match(interruptRows[0].text, /plan attempt stop recorded in the durable ownership audit/)
+  })
+})
