@@ -715,3 +715,89 @@ test('#454 R501: tower_send interrupt:true does not copy its message-derived rea
     assert.match(interruptRows[0].text, /plan attempt stop recorded in the durable ownership audit/)
   })
 })
+
+test('#454 R502: a quiet interrupt on an un-stamped runtime-bound row keeps request evidence and roster state neutral', async () => {
+  await withHarness(REVIEW_CONFIG, async (harness) => {
+    installClock(harness)
+    const { operatorExec } = await addOperator(harness, 'operator-quiet-runtime-454', 'operator-agent-quiet-runtime-454')
+    await planMissions(harness, [{ title: 'Quiet runtime-bound privacy node', scope: ['src/a.js'], tasks: ['a'] }])
+    const spawned = await spawnManual(harness, { missionId: 'M1', hold: true, exec: operatorExec })
+    const agentId = spawned.row.agentId
+    await editState(harness.tower, (state) => {
+      const row = state.roster.find((entry) => entry.agentId === agentId)
+      delete row.planAttemptId
+    })
+    const unbound = await harness.tower.load({ persist: false })
+    assert.equal(unbound.roster.find((entry) => entry.agentId === agentId).planAttemptId, undefined)
+    assert.equal(unbound.plan.attemptLog.find((entry) => entry.attemptId === spawned.attempt.attemptId).runtimeRefs.agentId, agentId)
+    await commitWork(harness, 'M1')
+    harness.subagents.setCatalog([])
+    const secret = 'ghp_RUNTIMEQUIETLEAK502abcdefghijklmnop'
+    const narrative = `un-stamped quiet narrative ${secret}`
+    const quiet = await callFacade(harness.tools, `(async () => { const result = await tower.agent.interrupt(${JSON.stringify({ to: spawned.row.name, reason: narrative })}); return { ok: result.ok, requested: result.fields.requested, interrupted: result.fields.interrupted, fenced: result.fields.fenced, verdict: result.fields.liveness && result.fields.liveness.verdict, entryReason: result.fields.entry && result.fields.entry.turnInterruptReason, resultHasSecret: JSON.stringify(result).includes(${JSON.stringify(secret)}) } })()`, operatorExec)
+    assert.equal(quiet.ok, true, JSON.stringify(quiet))
+    assert.equal(quiet.requested, true, JSON.stringify(quiet))
+    assert.equal(quiet.interrupted, false)
+    assert.equal(quiet.fenced, true, 'the durable fence runs before the request evidence and roster write')
+    assert.equal(quiet.verdict, 'quiet')
+    const neutral = 'plan attempt stop recorded in the durable ownership audit'
+    assert.equal(quiet.entryReason, neutral, 'the receipt echoes only neutral wording')
+    assert.equal(quiet.resultHasSecret, false)
+    const state = await harness.tower.load({ persist: false })
+    const row = state.roster.find((entry) => entry.agentId === agentId)
+    assert.equal(row.planAttemptId, undefined, 'the row stays the un-stamped runtime-identified shape')
+    assert.equal(state.plan.attemptLog.find((entry) => entry.attemptId === spawned.attempt.attemptId).state, 'fenced')
+    assert.equal(row.turnInterruptReason, neutral)
+    assert.equal(JSON.stringify(state).includes(secret), false)
+    const activity = fs.readFileSync(harness.tower.paths.activity, 'utf8')
+    assert.equal(activity.includes(secret), false)
+    assert.equal(activity.includes('un-stamped quiet narrative'), false)
+    const requested = activity.trim().split('\n').map((line) => JSON.parse(line)).filter((entry) => entry.type === 'interrupt.requested')
+    assert.equal(requested.length, 1)
+    assert.equal(requested[0].reason, neutral)
+    assert.equal(requested[0].actor, null)
+    assert.equal(String(requested[0].text).includes(secret), false)
+  })
+})
+
+test('#454 R502: a running interrupt on an un-stamped runtime-bound row never stores the operator narrative as terminal outcome', async () => {
+  await withHarness(REVIEW_CONFIG, async (harness) => {
+    installClock(harness)
+    const { operatorExec } = await addOperator(harness, 'operator-running-runtime-454', 'operator-agent-running-runtime-454')
+    await planMissions(harness, [{ title: 'Running runtime-bound privacy node', scope: ['src/a.js'], tasks: ['a'] }])
+    const spawned = await spawnManual(harness, { missionId: 'M1', hold: true, exec: operatorExec })
+    const agentId = spawned.row.agentId
+    await editState(harness.tower, (state) => {
+      const row = state.roster.find((entry) => entry.agentId === agentId)
+      delete row.planAttemptId
+    })
+    await commitWork(harness, 'M1')
+    harness.subagents.setActivity(agentId, 'running')
+    const secret = 'ghp_RUNTIMETERMINALLEAK502abcdefghijklmnop'
+    const narrative = `un-stamped terminal narrative ${secret}`
+    const stopped = await callFacade(harness.tools, `(async () => { const result = await tower.agent.interrupt(${JSON.stringify({ to: spawned.row.name, reason: narrative })}); return { ok: result.ok, requested: result.fields.requested, interrupted: result.fields.interrupted, fenced: result.fields.fenced, entryOutcome: result.fields.entry && result.fields.entry.outcome, entryReason: result.fields.entry && result.fields.entry.turnInterruptReason, resultHasSecret: JSON.stringify(result).includes(${JSON.stringify(secret)}) } })()`, operatorExec)
+    assert.equal(stopped.ok, true, JSON.stringify(stopped))
+    assert.equal(stopped.fenced, true, 'the durable fence still ran first')
+    const neutral = 'plan attempt stop recorded in the durable ownership audit'
+    assert.equal(stopped.entryOutcome, neutral, 'the terminal receipt carries only neutral wording')
+    assert.equal(stopped.resultHasSecret, false)
+    const state = await harness.tower.load({ persist: false })
+    const row = state.roster.find((entry) => entry.agentId === agentId)
+    assert.equal(row.planAttemptId, undefined, 'the row stays the un-stamped runtime-identified shape')
+    assert.equal(row.state, 'interrupted')
+    assert.equal(row.outcome, neutral, 'terminal roster outcome is neutral')
+    assert.equal(row.turnInterruptReason, undefined, 'the terminal interrupt writes an outcome, not a turn-stop reason')
+    assert.equal(JSON.stringify(state).includes(secret), false)
+    const activity = fs.readFileSync(harness.tower.paths.activity, 'utf8')
+    assert.equal(activity.includes(secret), false)
+    assert.equal(activity.includes('un-stamped terminal narrative'), false)
+    const requested = activity.trim().split('\n').map((line) => JSON.parse(line)).filter((entry) => entry.type === 'interrupt.requested')
+    assert.equal(requested.length, 1)
+    assert.equal(requested[0].reason, neutral)
+    assert.equal(requested[0].actor, null)
+    const terminalRows = activity.trim().split('\n').map((line) => JSON.parse(line)).filter((entry) => entry.type === 'spawn' && String(entry.text).includes(' interrupted:'))
+    assert.equal(terminalRows.length, 1)
+    assert.equal(String(terminalRows[0].text).includes(secret), false)
+    assert.match(terminalRows[0].text, new RegExp(neutral))
+  })
+})

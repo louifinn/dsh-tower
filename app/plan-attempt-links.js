@@ -11,15 +11,16 @@ export { restoreClosedPlanAuthorityForOpenAttempts, restoreClosedPlanAuthorityFo
 
 /**
  * #454: whether a roster row is tied to a durable plan attempt (stamped id or
- * active attempt runtime identity). Derived interrupt rows must not copy the
- * operator narrative for such plan-bound rows.
+ * active/fenced attempt runtime identity). Derived interrupt rows must not
+ * copy the operator narrative for such plan-bound rows, including immediately
+ * after the stop's durable fence has moved an un-stamped attempt to fenced.
  * @param {Record<string, any>} state
  * @param {Record<string, any>} row
  * @returns {boolean}
  */
 export function planBoundRosterRowForNarrative(state, row) {
   if (!row) return false
-  return Boolean((typeof row.planAttemptId === 'string' && row.planAttemptId.length > 0) || planAttemptBoundToRosterRow(state?.plan, row))
+  return Boolean((typeof row.planAttemptId === 'string' && row.planAttemptId.length > 0) || planAttemptBoundToRosterRow(state?.plan, row, { includeFenced: true }))
 }
 
 /**
