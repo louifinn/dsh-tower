@@ -75,8 +75,12 @@ offline/property suites.
 ## 3. Property-based durable time-domain invariants (#455)
 
 `tests/property/ownership-durability.prop.mjs` adds 7 cases. Each claim is
-bounded for the PR tier (fast-check `numRuns` 30–45 with explicit sequence
-generators; measured suite runtime sub-second for this file).
+registered through the shared `runProperty` harness in
+`tests/property/helpers/harness.mjs`, with explicit bounded sequence
+generators. The cases follow the PR tier (three seeds at 100 runs each) and
+the long tier (one random seed at 2,000 runs), and inherit the harness's
+seed/path replay, failure artifacts and tier logs. A local PR-tier run of
+this file takes about 1.5 seconds.
 
 | Property case | Invariant proven |
 |---|---|
@@ -96,8 +100,13 @@ transfer identity/audit chain, unbound reviewer no-op, survey freeze, monotonic
 ids/counters) and `plan-scheduler.prop.mjs` (5: atomic acyclic hot-edit,
 topological ranks, idempotent budget ticks, starvation fairness, scope overlap).
 Measured property inventory: **16 files / 150 cases** (up from 15/143 before
-#455), so the PR tier generates 150 × 3 seeds × 100 = 45,000 inputs and the
-long tier 150 × 2000 = 300,000.
+#455). Of those 150 cases, 119 register through `runProperty` and the 13
+older `plan-*` cases call `fc.assert` directly with fixed run counts totalling
+1,390 per run; the remaining 18 are deterministic static/frozen assertions.
+Accordingly a green PR-tier run generates 119 × 3 seeds × 100 runs + 1,390 =
+**37,090 inputs**, and a green long-tier run 119 × 2,000 + 1,390 = **239,390
+inputs**. R504 review caught the original direct `fc.assert` calls here and
+an unmeasured blanket formula; both are corrected at this tip.
 
 ## 4. ADR 0031–0033 decision enforcement map
 
@@ -246,18 +255,23 @@ red/green mutation record for this closure.
 
 ## 8. Final clean-tip verification record
 
-The committed candidate is tested at its clean final tip (no source mutation,
-no temporary `node_modules` junction left; the dependency junction used during
-the run points only at the already-installed main `node_modules` with verified
-TypeScript/fast-check and is removed before completion). The table records the
-measured final clean-tip gate outcomes and exact counts; no release, tag, push
-or publish is performed.
+The original clean candidate `3de67e3a` was tested at its clean tip (no source
+mutation, no temporary `node_modules` junction left; the dependency junction
+used during the run points only at the already-installed main `node_modules`
+with verified TypeScript/fast-check and is removed before completion). The
+R504 follow-up changes only `tests/property/ownership-durability.prop.mjs`,
+this page and `tests/README.md`: no production file or offline `*.test.mjs`
+file changed. The full offline-suite row is therefore retained from
+`3de67e3a`, while the follow-up tip reran the affected property, docs, type
+and consistency gates listed below. No release, tag, push or publish is
+performed.
 
 | Gate / command (worktree root) | Result |
 |---|---|
-| `node --test tests/ownership-adversarial.test.mjs tests/property/ownership-durability.prop.mjs tests/ownership-transfer.test.mjs tests/plan-revisions.test.mjs` | **exit 0 — 39 tests, 39 pass, 0 fail** (new matrix 13 + new properties 7 + transfer/revisions regression). |
-| `npm run test:property` | **exit 0 — 150 tests, 150 pass, 0 fail**, PR tier includes all 16 property files / 150 cases. |
-| `node scripts/test-shards.mjs --summary <outside-worktree-json> -- --test-concurrency=1` | **exit 0 — 10/10 batches passed, 249 files, 0 failed batches/files**. 25 files per batch for batches 1–9 and 24 for batch 10, each batch run sequentially with `--test-concurrency=1`; summary written outside the worktree. The exploratory first pass exposed one docs-truth failure caused solely by a surface-figure adjacency phrase in this new closure page (the deny-surface registration count wording, now reworded without adjacency); `tests/docs-truth.test.mjs` was fixed and re-run 54/54 green before this clean-tip rerun. |
+| `node --test tests/ownership-adversarial.test.mjs tests/property/ownership-durability.prop.mjs tests/ownership-transfer.test.mjs tests/plan-revisions.test.mjs` | **exit 0 — 39 tests, 39 pass, 0 fail** (new matrix 13 + new properties 7 + transfer/revisions regression); re-run on the R504 follow-up tip. |
+| `npm run test:property` | **exit 0 — 150 tests, 150 pass, 0 fail on the R504 follow-up tip**, PR tier includes all 16 property files / 150 cases: 119 harness cases at 3 seeds × 100 runs plus 13 direct fixed-run cases and 18 deterministic checks. |
+| `TOWER_PROPERTY_TIER=long node --test tests/property/ownership-durability.prop.mjs` | **exit 0 — 7 tests, 7 pass, 0 fail**, each of the seven cases logged `tier=long runs=2000` (about 7.7 s locally). |
+| `node scripts/test-shards.mjs --summary <outside-worktree-json> -- --test-concurrency=1` | **exit 0 at `3de67e3a` — 10/10 batches passed, 249 files, 0 failed batches/files**. 25 files per batch for batches 1–9 and 24 for batch 10, each batch run sequentially with `--test-concurrency=1`; summary written outside the worktree. The follow-up changes no offline `*.test.mjs` file. The exploratory first pass exposed one docs-truth failure caused solely by a surface-figure adjacency phrase in this new closure page (the deny-surface registration count wording, now reworded without adjacency); the page wording was fixed and `tests/docs-truth.test.mjs` re-run 54/54 green before this clean-tip rerun. |
 | `node scripts/check-docs.mjs` | **exit 0** — docs ok: 3 tools, 49 blocker codes, 60 error codes, 28 events, 83 config keys, 12 visible components, version 3.0.0-rc.5. |
 | `npm run docs:check:generated`, `:tools`, `:facade`, `:config`, `:events`, `:blockers`, `:types`, `:components`, `:locale`, `:shapes` | **all exit 0** — 60 error codes, 3 tools, 71 methods across 5 roles, 83 keys, 28 events, 49 blockers, 11 type aliases, component 83 keys, 26 locale files (13 specifiers en/zh), 3 shapes all in sync. |
 | `npm run surface:check` (`node scripts/surface-baseline.mjs`) | **exit 0** — 83 config keys / 24 sections / 3 tools; 12 visible components; profiles tower 2/931 B, worker 1/386 B, reviewer 1/386 B; build 1,874 B / 3 tools (2 mounted); counts match committed baseline; no delta/decision edit. |

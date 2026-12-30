@@ -3,9 +3,9 @@
 // These bounded PR-tier properties exercise the pure state-transition authority
 // where exhaustive event sequences are cheap. Public facade + real temporary Git
 // coverage lives in tests/ownership-adversarial.test.mjs.
-import test from 'node:test'
 import assert from 'node:assert/strict'
 import fc from 'fast-check'
+import { runProperty } from './helpers/harness.mjs'
 import { applyHotEdit } from '../../domain/plan/edit.js'
 import { validateState } from '../../domain/state.js'
 import {
@@ -58,12 +58,11 @@ const safeWordArb = fc.string({ minLength: 1, maxLength: 20 })
   .filter((text) => text.trim().length > 0 && /^[a-zA-Z0-9 _-]+$/.test(text))
   .map((text) => text.trim())
 
-test('#455 property: revisions are monotonic and consume-only-on-accepted; refusals leave bytes unchanged and old records immutable', () => {
-  const stepArb = fc.constantFrom('retitle', 'annotate', 'stale', 'invalid')
-  fc.assert(fc.property(
-    fc.array(stepArb, { minLength: 1, maxLength: 10 }),
-    safeWordArb,
-    (steps, word) => {
+const stepArb = fc.constantFrom('retitle', 'annotate', 'stale', 'invalid')
+runProperty({
+  name: '#455 property: revisions are monotonic and consume-only-on-accepted; refusals leave bytes unchanged and old records immutable',
+  arbitrary: fc.tuple(fc.array(stepArb, { minLength: 1, maxLength: 10 }), safeWordArb),
+  predicate: ([steps, word]) => {
       let state = plannedState('Revision property', 'do')
       let accepted = 1
       const frozen = new Map([[1, JSON.stringify(state.plan.revisionLog[0])]])
@@ -112,13 +111,12 @@ test('#455 property: revisions are monotonic and consume-only-on-accepted; refus
       }
       assert.doesNotThrow(() => validateState(structuredClone(state)))
     },
-  ), { numRuns: 45 })
 })
 
-test('#455 property: historical attempt snapshots, terminal records and evidence stay byte-identical across later edits and attempts', () => {
-  fc.assert(fc.property(
-    fc.array(safeWordArb, { minLength: 1, maxLength: 4 }),
-    (words) => {
+runProperty({
+  name: '#455 property: historical attempt snapshots, terminal records and evidence stay byte-identical across later edits and attempts',
+  arbitrary: fc.array(safeWordArb, { minLength: 1, maxLength: 4 }),
+  predicate: (words) => {
       let state = plannedState('Frozen snapshot node', 'initial task')
       const revisionOneBytes = JSON.stringify(state.plan.revisionLog[0])
       const first = appendScheduledPlanAttempt(state, { actionId: 'act-prop-A', missionId: 'M1', role: 'worker', requestedAt: 1200 }, 1200)
@@ -194,12 +192,13 @@ test('#455 property: historical attempt snapshots, terminal records and evidence
       assert.equal(state.plan.evidenceLog[0].inputDigest, digestA)
       assert.doesNotThrow(() => validateState(structuredClone(state)))
     },
-  ), { numRuns: 35 })
 })
 
-test('#455 property: at most one owning attempt per live node, unique monotonic ids, and every owner transition is audited', () => {
-  const modes = fc.constantFrom('scheduler', 'scheduler-transfer', 'manual', 'manual-return')
-  fc.assert(fc.property(fc.array(modes, { minLength: 1, maxLength: 7 }), (series) => {
+const modes = fc.constantFrom('scheduler', 'scheduler-transfer', 'manual', 'manual-return')
+runProperty({
+  name: '#455 property: at most one owning attempt per live node, unique monotonic ids, and every owner transition is audited',
+  arbitrary: fc.array(modes, { minLength: 1, maxLength: 7 }),
+  predicate: (series) => {
     const state = plannedState('Owner property', 'do')
     const snapshots = new Map()
     let at = 2000
@@ -303,17 +302,19 @@ test('#455 property: at most one owning attempt per live node, unique monotonic 
     assert.equal(state.plan.attemptLog.length, series.length)
     assert.equal(new Set(state.plan.attemptLog.map((entry) => entry.attemptId)).size, series.length)
     assert.doesNotThrow(() => validateState(structuredClone(state)))
-  }), { numRuns: 45 })
+  },
 })
 
-test('#455 property: first terminal write wins once; compatible duplicates write nothing and conflicting/late outcomes never mint another receipt', () => {
-  const submissionArb = fc.record({
-    outcome: fc.constantFrom('completed', 'failed', 'interrupted', 'cancelled'),
-    at: fc.integer({ min: 3000, max: 9000 }),
-    key: fc.constantFrom('none', 'first', 'other'),
-  })
-  const digestFor = (key) => key === 'first' ? SHA_A : key === 'other' ? SHA_B : undefined
-  fc.assert(fc.property(fc.array(submissionArb, { minLength: 1, maxLength: 7 }), (submissions) => {
+const submissionArb = fc.record({
+  outcome: fc.constantFrom('completed', 'failed', 'interrupted', 'cancelled'),
+  at: fc.integer({ min: 3000, max: 9000 }),
+  key: fc.constantFrom('none', 'first', 'other'),
+})
+const digestFor = (key) => key === 'first' ? SHA_A : key === 'other' ? SHA_B : undefined
+runProperty({
+  name: '#455 property: first terminal write wins once; compatible duplicates write nothing and conflicting/late outcomes never mint another receipt',
+  arbitrary: fc.array(submissionArb, { minLength: 1, maxLength: 7 }),
+  predicate: (submissions) => {
     const state = plannedState('Terminal property', 'do')
     const launched = appendScheduledPlanAttempt(state, { actionId: 'act-prop-terminal', missionId: 'M1', role: 'worker', requestedAt: 1100 }, 1100).attempt
     const snapshotBytes = JSON.stringify(launched.inputSnapshot)
@@ -391,7 +392,7 @@ test('#455 property: first terminal write wins once; compatible duplicates write
       (error) => error.code === 'invalid-transition' && error.details?.reason === 'plan-attempt-terminal',
     )
     assert.equal(JSON.stringify(state.plan), planBytes, 'terminal attempt can never be fenced or reopened')
-  }), { numRuns: 45 })
+  },
 })
 
 function manualAttemptState({ fencedAt = null, rewardAt = 4000 } = {}) {
@@ -431,8 +432,7 @@ function manualAttemptState({ fencedAt = null, rewardAt = 4000 } = {}) {
   return { state, attempt }
 }
 
-test('#455 property: missing, stale, unreadable or mismatched evidence never forges confirmed stop or replaces the durable fence owner', () => {
-  const badKinds = [
+const badKinds = [
     'missing-observation',
     'wrong-source',
     'unreadable',
@@ -447,8 +447,8 @@ test('#455 property: missing, stale, unreadable or mismatched evidence never for
     'before-fence',
     'wrong-actor',
     'missing-activity',
-  ]
-  const observationFor = (kind, fenceAt, valid) => {
+]
+const observationFor = (kind, fenceAt, valid) => {
     if (kind === 'missing-observation') return null
     if (kind === 'wrong-source') return { ...valid, source: 'roster-derived-guess' }
     if (kind === 'unreadable') return { ...valid, status: 'error', timedOut: 1 }
@@ -462,9 +462,12 @@ test('#455 property: missing, stale, unreadable or mismatched evidence never for
     if (kind === 'future-observation') return { ...valid, observedAt: fenceAt + 5000 }
     if (kind === 'before-fence') return { ...valid, observedAt: fenceAt - 1 }
     if (kind === 'missing-activity') return { ...valid, activity: undefined }
-    return valid
-  }
-  fc.assert(fc.property(fc.array(fc.constantFrom(...badKinds), { minLength: 1, maxLength: 9 }), (kinds) => {
+  return valid
+}
+runProperty({
+  name: '#455 property: missing, stale, unreadable or mismatched evidence never forges confirmed stop or replaces the durable fence owner',
+  arbitrary: fc.array(fc.constantFrom(...badKinds), { minLength: 1, maxLength: 9 }),
+  predicate: (kinds) => {
     const fenceAt = 5000
     const now = fenceAt + 500
     const { state, attempt } = manualAttemptState({ fencedAt: fenceAt, rewardAt: now + 1000 })
@@ -543,12 +546,14 @@ test('#455 property: missing, stale, unreadable or mismatched evidence never for
     assert.equal(active.attempt.confirmedStop, undefined)
     const missing = recordPlanAttemptConfirmedStopInState(state, { attemptId: 'plan-attempt-missing', actor: OPERATOR, observation: valid, now })
     assert.equal(missing.status, 'missing')
-  }), { numRuns: 35 })
+  },
 })
 
-test('#455 property: derived or unreadable recovery observations never grant, transfer, release or confirm durable ownership', () => {
-  const tokens = ['missing', 'unavailable', 'unreadable', 'absent', 'live', 'unknown', 'forged-owner-field']
-  fc.assert(fc.property(fc.array(fc.constantFrom(...tokens), { minLength: 1, maxLength: 8 }), (observations) => {
+const tokens = ['missing', 'unavailable', 'unreadable', 'absent', 'live', 'unknown', 'forged-owner-field']
+runProperty({
+  name: '#455 property: derived or unreadable recovery observations never grant, transfer, release or confirm durable ownership',
+  arbitrary: fc.array(fc.constantFrom(...tokens), { minLength: 1, maxLength: 8 }),
+  predicate: (observations) => {
     const { state, attempt } = manualAttemptState({ rewardAt: 4000 })
     const snapshotBytes = JSON.stringify(attempt.inputSnapshot)
     const ownershipBytes = JSON.stringify(attempt.ownershipHistory)
@@ -591,11 +596,13 @@ test('#455 property: derived or unreadable recovery observations never grant, tr
       }
       assert.doesNotThrow(() => validateState(structuredClone(draft)))
     }
-  }), { numRuns: 35 })
+  },
 })
 
-test('#455 property: close/archive/reopen/legal extension preserves every record, sequence and digest with no loss, renumber or reuse', () => {
-  fc.assert(fc.property(fc.integer({ min: 1, max: 4 }), safeWordArb, (extensions, word) => {
+runProperty({
+  name: '#455 property: close/archive/reopen/legal extension preserves every record, sequence and digest with no loss, renumber or reuse',
+  arbitrary: fc.tuple(fc.integer({ min: 1, max: 4 }), safeWordArb),
+  predicate: ([extensions, word]) => {
     let state = plannedState('Cycle property', 'do')
     let at = 1500
     const first = appendScheduledPlanAttempt(state, { actionId: 'act-prop-cycle-0', missionId: 'M1', role: 'worker', requestedAt: at }, at)
@@ -696,5 +703,5 @@ test('#455 property: close/archive/reopen/legal extension preserves every record
       at += 100
     }
     assert.doesNotThrow(() => validateState(structuredClone(state)))
-  }), { numRuns: 30 })
+  },
 })
