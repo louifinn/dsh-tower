@@ -33,6 +33,7 @@ import {
 import { derivePlanRecovery } from './recovery.js'
 import { derivePlanLegacyProvenance, planLegacyResolutionsError } from './legacy.js'
 import { planCycleStateError } from './cycle.js'
+import { planOwnershipAudit, requiredOperatorActionForNode } from './audit.js'
 
 export const PLAN_SCHEMA_VERSION = 1
 export const PLAN_MAX_NODES = 200
@@ -555,6 +556,39 @@ function operatorSafeAttention(entry) {
 }
 
 /**
+ * #454 role projection for plan auto-review state. Operators retain the full
+ * persisted review record/projection; workers and reviewers see only minimal
+ * execution state (revision/status/round/digest/timing flags), never human
+ * opinions, previous findings/suggestions or reviewer identity/route data.
+ * @param {any} review
+ * @param {boolean} operator
+ */
+export function projectPlanReviewForReader(review, operator) {
+  if (!isPlainObject(review)) return operator ? review ?? null : null
+  if (operator) return review
+  const keys = ['enabled', 'status', 'revision', 'round', 'pendingSince', 'startedAt', 'digest', 'stale', 'waitingForHuman']
+  /** @type {Record<string, any>} */
+  const out = {}
+  for (const key of keys) if (review[key] !== undefined) out[key] = review[key]
+  return out
+}
+
+/**
+ * #454 non-operator hold projection: scheduling/ownership facts only, never a
+ * free-form reason/detail that may carry another actor's narrative or raw
+ * error text.
+ * @param {Record<string, any>} row
+ * @param {boolean} operator
+ */
+export function projectPlanSchedulerRow(row, operator) {
+  if (operator || !isPlainObject(row)) return row
+  const clone = { ...row }
+  delete clone.reason
+  delete clone.detail
+  return clone
+}
+
+/**
  * Plan/scheduler read view from persisted state. Bounded: at most `limit`
  * graph nodes and their incident edges, with totals and `truncated` reported.
  * #444 adds bounded authoritative `planRevisions` metadata (never the whole
@@ -567,7 +601,7 @@ function operatorSafeAttention(entry) {
  * their own attempt identity/frozen input/digest and evidence, never another
  * actor's attempts or narratives.
  * @param {Record<string, any>} state
- * @param {{ config?: any, offset?: number, limit?: number, includeGraph?: boolean, revision?: number, revisionOffset?: number, revisionLimit?: number, attemptOffset?: number, attemptLimit?: number, attemptId?: string, evidenceOffset?: number, evidenceLimit?: number, operator?: boolean, actor?: any }} [options]
+ * @param {{ config?: any, offset?: number, limit?: number, includeGraph?: boolean, revision?: number, revisionOffset?: number, revisionLimit?: number, attemptOffset?: number, attemptLimit?: number, attemptId?: string, evidenceOffset?: number, evidenceLimit?: number, auditOffset?: number, auditLimit?: number, actionOffset?: number, actionLimit?: number, now?: number, operator?: boolean, actor?: any }} [options]
  */
 export function planReadView(state, options = {}) {
   const plan = viewPlanState(state)
@@ -616,12 +650,60 @@ export function planReadView(state, options = {}) {
       testsRequired: config.gates?.requireTests === true,
     })
   }
+  const now = Number.isFinite(options.now) ? Number(options.now) : undefined
+  const stopGates = planStopGates(state, { operator, actor })
+  const recovery = derivePlanRecovery(state, { operator, actor })
+  const legacyProvenance = derivePlanLegacyProvenance(state, { operator, actor })
+  const auditRequested = options.auditOffset !== undefined || options.auditLimit !== undefined
+  const ownershipAudit = auditRequested
+    ? planOwnershipAudit(state, {
+        operator,
+        offset: options.auditOffset,
+        limit: options.auditLimit,
+        includeEntries: true,
+        now,
+        recoveryMap: recovery,
+        stopGates,
+        legacyView: legacyProvenance,
+      })
+    : undefined
+  let planAttempt = null
+  if (typeof requestedAttemptId === 'string' && requestedAttemptId.length > 0) {
+    planAttempt = replayPlanAttempt(state?.plan, requestedAttemptId, {
+      operator,
+      actor,
+      now,
+      actionOffset: options.actionOffset,
+      actionLimit: options.actionLimit,
+      includeAudit: Number.isInteger(options.actionOffset) || Number.isInteger(options.actionLimit),
+    })
+    if (operator && planAttempt.available === true) {
+      const replay = /** @type {Record<string, any>} */ (planAttempt)
+      if (replay.audit) {
+        replay.audit.requiredOperatorAction = requiredOperatorActionForNode(state, replay.missionId, {
+          now,
+          recoveryMap: recovery,
+          stopGates,
+          legacyView: legacyProvenance,
+        })
+      }
+    }
+  }
+  const planReviewView = operator ? (plan.review ?? null) : projectPlanReviewForReader(plan.review, false)
   return {
     plan: {
       revision: plan.revision,
       digest: plan.digest,
       initialized: plan.exists === true,
-      workflow: isPlainObject(scheduler.workflow) ? scheduler.workflow : defaultSchedulerState().workflow,
+      // Non-operators receive only minimal scheduling state; operator pause
+      // narratives stay on the Tower role's durable/read audit surface.
+      workflow: isPlainObject(scheduler.workflow)
+        ? (operator ? scheduler.workflow : (() => {
+            const wf = { ...scheduler.workflow }
+            delete wf.pauseReason
+            return wf
+          })())
+        : defaultSchedulerState().workflow,
       // #453: compact cycle pointer (closed archive reference or reopened
       // open cycle) is shown only once a cycle lifecycle record exists. Legacy
       // and first-open plans keep the exact pre-existing view/output budget.
@@ -649,8 +731,8 @@ export function planReadView(state, options = {}) {
     queue: (scheduler.queue ?? []).slice(0, SCHEDULER_QUEUE_LIMIT),
     needsHuman: (scheduler.needsHuman ?? []).slice(0, SCHEDULER_NEEDS_HUMAN_LIMIT).map((entry) => operator ? entry : operatorSafeAttention(entry)),
     attempts: byMission,
-    planReview: plan.review ?? null,
-    reviews: plan.reviews.slice(-10),
+    planReview: planReviewView,
+    reviews: operator ? plan.reviews.slice(-10) : [],
     planRevisions: planRevisionPage(state?.plan, {
       offset: options.revisionOffset,
       limit: options.revisionLimit,
@@ -665,9 +747,7 @@ export function planReadView(state, options = {}) {
       operator,
       actor,
     }),
-    ...(typeof requestedAttemptId === 'string' && requestedAttemptId.length > 0
-      ? { planAttempt: replayPlanAttempt(state?.plan, requestedAttemptId, { operator, actor }) }
-      : {}),
+    ...(planAttempt ? { planAttempt } : {}),
     planEvidence: planEvidencePage(state?.plan, {
       offset: options.evidenceOffset,
       limit: options.evidenceLimit,
@@ -678,14 +758,18 @@ export function planReadView(state, options = {}) {
       includeEntries: options.evidenceOffset !== undefined || options.evidenceLimit !== undefined,
     }),
     gateBindings,
-    stopGates: planStopGates(state, { operator, actor }),
+    stopGates,
     // #451: wall-clock-independent recovery derivation from durable attempt
     // ownership/fence/confirmation/terminal/choice records plus the last fresh
     // observation overlay. Never mutates state or depends on Date.now.
-    recovery: derivePlanRecovery(state, { operator, actor }),
+    recovery,
     // #452: read-time legacy/unknown-provenance labels plus durable explicit
     // legacy-resolution attestations. Pure: persisted rc.4 records are never
     // rewritten and no owner/attempt/timestamp/confirmed stop is fabricated.
-    legacyProvenance: derivePlanLegacyProvenance(state, { operator, actor }),
+    legacyProvenance,
+    // #454: opt-in operator ownership chain (auditOffset/auditLimit) keeps the
+    // default combined planDag output inside its existing Host budget; a
+    // non-operator explicit audit request gets only the restricted marker.
+    ...(ownershipAudit !== undefined ? { ownershipAudit } : {}),
   }
 }

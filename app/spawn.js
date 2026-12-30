@@ -26,6 +26,7 @@ import { planAttemptBoundToRosterRow, settlePlanAttemptInState } from '../domain
 import { linkWorktreeDependencies } from './dependency-links.js'
 import { describeModelAssignment, isValidModelAssignment } from '../domain/routing/provenance.js'
 import { restoreClosedPlanAuthorityForTargets } from './plan-cycle.js'
+import { derivedInterruptInputFor } from './plan-attempt-links.js'
 export { linkTargetIdentity, linkTargetKeepReason } from './dependency-links.js'
 
 function fail(message, code = 'invalid-argument') {
@@ -221,8 +222,9 @@ export async function recordInterrupt(tower, input) {
     if (!entry) fail(`unknown roster agent "${input.name ?? input.agentId}"`)
     const now = Date.now()
     await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: entry.missionId, planAttemptId: entry.planAttemptId }) // #453
-    applyInterrupt(entry, input, now)
-    endAttemptForInterrupt(state, input, entry, now, lastTip)
+    const derivedInput = derivedInterruptInputFor(state, entry, input) // #454 plan-bound derived rows stay narrative-neutral
+    applyInterrupt(entry, derivedInput, now)
+    endAttemptForInterrupt(state, derivedInput, entry, now, lastTip)
     // #446/R481 F365-2: settle only the durable plan attempt explicitly bound
     // to THIS roster row (entry.planAttemptId, or an active attempt whose
     // runtimeRefs name this row's agent when unstamped). Never fall back to

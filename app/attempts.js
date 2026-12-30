@@ -30,7 +30,7 @@ import { blocker } from '../domain/shapes/blockers.js'
 import { validateState } from '../domain/state.js'
 import { closeTurnInState } from './turns.js'
 import { duplicateAttemptTokenError, findAttemptByRequestId, normalizeRequestId, rememberAttemptToken, updateAttemptToken } from './attempt-tokens.js'
-import { linkOperationalAttemptToPlan, linkPlanAttemptChild, restoreClosedPlanAuthorityForOpenAttempts, restoreClosedPlanAuthorityForTargets, settleOperationalPlanAttempt } from './plan-attempt-links.js'
+import { isPlanBoundInterruptTarget, linkOperationalAttemptToPlan, linkPlanAttemptChild, restoreClosedPlanAuthorityForOpenAttempts, restoreClosedPlanAuthorityForTargets, settleOperationalPlanAttempt } from './plan-attempt-links.js'
 import { attachManualPlanOwnershipToOperational } from './plan-ownership.js'
 /** Keep the ledger bounded without ever discarding an attempt still in flight. */
 export const ATTEMPT_HISTORY_LIMIT = 500
@@ -56,7 +56,6 @@ function text(value, max = OUTCOME_MAX) {
   if (rendered.length === 0) return null
   return rendered.slice(0, max)
 }
-
 /** An AbortSignal is the usual `signal` on an activation; store name/code only, never the object. @param {unknown} value @returns {string | null} */
 function signalName(value) {
   if (value === null || value === undefined) return null
@@ -147,14 +146,15 @@ export async function recordInterruptRequest(tower, input = {}) {
   const agentId = text(input.agentId, FIELD_MAX)
   const name = text(input.name, FIELD_MAX) ?? text(input.to, FIELD_MAX)
   const target = name ?? agentId ?? 'unknown agent'
-  const reason = text(input.reason, OUTCOME_MAX)
+  const planBound = await isPlanBoundInterruptTarget(tower, input)
+  const reason = planBound ? 'plan attempt stop recorded in the durable ownership audit' : text(input.reason, OUTCOME_MAX)
   /** @type {any} */
   const row = {
     at: Number.isFinite(input.at) ? Number(input.at) : Date.now(),
     type: 'interrupt.requested',
     agentId,
     name,
-    actor: text(input.actor, FIELD_MAX),
+    actor: planBound ? null : text(input.actor, FIELD_MAX),
     reason,
     text: `interrupt requested for ${target}${reason ? `: ${text(reason, FIELD_MAX)}` : ''}`,
   }

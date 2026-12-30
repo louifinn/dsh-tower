@@ -491,6 +491,38 @@ no repository and appears only as process-wide detail. The row is warn-only: hea
 cannot depend on a remote catalog answering, so an unread catalog is never reported
 as absence.
 
+The `plan-ownership` row (#454) is the warn-only read-only plan execution
+ownership discrepancy check. It appears only when a plan/attempt ledger exists
+(non-plan repositories keep the previous doctor rows unchanged). It compares
+derived `roster[]`, operational `attempts[]`, `scheduler.running[]`/
+`scheduler.attempts[]` and `missions[].status` projections against the durable
+`plan.attemptLog[]` authority and reports actionable facts with current field
+values: live/active/reserved derived rows claiming live against a durable
+terminal or fenced attempt (including confirmed-stop state), ended/open derived
+activity rows against the opposite durable state, rows stamped for unknown
+attempt ids, mission/role binding mismatches, live plan-node rows with no
+durable attempt/owner (legacy/unknown provenance, never fabricated), and
+terminal mission status against a still-active/fenced attempt. It also reports
+liveness truthfully: active attempts with no fresh Host observation
+(`active-liveness-unconfirmed`), unknown observation outcomes
+(`active-liveness-unknown`), live observations older than the 30s freshness
+window (`active-live-observation-stale`, with age/freshness), and fenced
+attempts without confirmed stop (`fenced-stop-unconfirmed`, terminating/
+draining). Unknown/unconfirmed/stale states are never collapsed to healthy or
+dead. The row is `pass` when durable ownership agrees with derived rows and no
+observation is stale/unknown; otherwise `warn` with bounded sanitized `detail`
+(up to 12 facts, `+N more` if any) and a read-only `action` naming
+`mission.planDag({ auditLimit })`. It never `fail`s, never changes doctor `ok`
+or blocks ownership truth, never auto-repairs derived rows, never edits
+ownership/attempt/mission/scheduler/roster state and never appends activity:
+doctor leaves `state.json` and the activity log byte-identical. A legacy plan
+without an authoritative attempt ledger is warned as `legacy /
+unknown-provenance` (not verified healthy or dead) with explicit
+`agent.resolveLegacy` guidance; a closed cycle's archived authority is hydrated
+in memory read-only and an unreadable archive is warned without repair. See
+[scheduler.md](scheduler.md#role-separated-audit-visibility-and-doctor-discrepancy-reporting-454)
+for the full role visibility matrix and redaction boundary.
+
 The `findings` row (#343) is the warn-only stale-ledger advisory. It covers high and
 critical findings that are still `open` or `triaged` and either claimed fixed by a merged
 mission's `resolves` list (or persisted `resolvedFindings` receipt) while still open —

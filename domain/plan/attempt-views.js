@@ -12,6 +12,13 @@ import { isTowerRole } from '../roles.js'
 import { planAttemptById, planAttemptLog } from './attempts.js'
 import { planAttemptHasConfirmedStop, planAttemptStopFacts } from './confirmed-stop.js'
 import { planAttemptOwnershipChoice, planAttemptReleasedByChoice } from './attempt-choices.js'
+import {
+  planAttemptAuditActionPage,
+  planAttemptObservationAudit,
+  planAttemptPreviousOwner,
+  planObservationFreshness,
+} from './audit.js'
+import { sanitizePlanAuditText } from './audit-text.js'
 
 const RUNTIME_REF_UNKNOWN = 'unknown'
 
@@ -58,7 +65,7 @@ export function projectPlanAttemptMetadata(attempt) {
     inputDigest: attempt.inputDigest,
     terminalOutcome: attempt.terminalOutcome,
     terminalAt: attempt.terminalAt,
-    ...(attempt.terminalDetail !== undefined ? { terminalDetail: attempt.terminalDetail } : {}),
+    ...(attempt.terminalDetail !== undefined ? { terminalDetail: sanitizePlanAuditText(attempt.terminalDetail, 400) } : {}),
     ...(attempt.fence ? { fencedAt: attempt.fence.at } : {}),
     ...(attempt.state === 'fenced' ? { stopState: planAttemptHasConfirmedStop(attempt) ? 'confirmed-stopped' : 'terminating-unconfirmed' } : {}),
     ...(planAttemptHasConfirmedStop(attempt) ? {
@@ -172,7 +179,11 @@ export function planAttemptPage(plan, options = {}) {
 
 /** @param {Record<string, any>} entry @param {boolean} operator */
 function projectOwnershipAction(entry, operator) {
-  if (operator) return structuredClone(entry)
+  if (operator) {
+    const clone = structuredClone(entry)
+    if (typeof clone.reason === 'string') clone.reason = sanitizePlanAuditText(clone.reason, 400)
+    return clone
+  }
   return entry.actor === 'scheduler' && entry.role === 'scheduler'
     ? { action: entry.action, owner: entry.owner, actor: 'scheduler', role: 'scheduler', at: entry.at }
     : { action: entry.action, owner: entry.owner, actor: 'redacted', role: 'redacted', at: entry.at }
@@ -216,7 +227,7 @@ function projectTerminalReceipt(receipt, operator) {
  * unavailable without leaking identity.
  * @param {any} plan
  * @param {unknown} attemptId
- * @param {{ operator?: boolean, actor?: any }} [options]
+ * @param {{ operator?: boolean, actor?: any, now?: number, actionOffset?: number, actionLimit?: number, includeAudit?: boolean, requiredOperatorAction?: any }} [options]
  */
 export function replayPlanAttempt(plan, attemptId, options = {}) {
   const attempt = planAttemptById(plan, attemptId)
@@ -228,11 +239,17 @@ export function replayPlanAttempt(plan, attemptId, options = {}) {
   // input/digest and necessary state. Operator fence narratives (actor, role,
   // call ref, bounded reason) and other actors' submission details stay hidden.
   const ownershipHistory = attempt.ownershipHistory.map((entry) => projectOwnershipAction(entry, operator))
+  const runtimeRefs = operator
+    ? structuredClone(attempt.runtimeRefs)
+    : projectOwnRuntimeRefs(attempt.runtimeRefs)
+  const terminalDetail = attempt.terminalDetail !== undefined
+    ? sanitizePlanAuditText(attempt.terminalDetail, 400)
+    : undefined
   return {
     available: true,
     attemptId: attempt.attemptId,
     seq: attempt.seq,
-    actionId: attempt.actionId,
+    actionId: operator ? attempt.actionId : 'redacted',
     missionId: attempt.missionId,
     role: attempt.role,
     missionKind: attempt.missionKind,
@@ -247,16 +264,79 @@ export function replayPlanAttempt(plan, attemptId, options = {}) {
     startedAt: attempt.startedAt,
     terminalOutcome: attempt.terminalOutcome,
     terminalAt: attempt.terminalAt,
-    ...(attempt.terminalDetail !== undefined ? { terminalDetail: attempt.terminalDetail } : {}),
-    ...(attempt.terminalCode !== undefined ? { terminalCode: attempt.terminalCode } : {}),
+    ...(terminalDetail !== undefined ? { terminalDetail } : {}),
+    ...(attempt.terminalCode !== undefined ? { terminalCode: sanitizePlanAuditText(attempt.terminalCode, 120) } : {}),
     dispatchOutcome: attempt.dispatchOutcome,
-    runtimeRefs: structuredClone(attempt.runtimeRefs),
+    runtimeRefs,
     ownershipHistory,
     ...(attempt.fence ? { fence: projectFence(attempt.fence, operator) } : {}),
     ...(attempt.confirmedStop ? { confirmedStop: projectConfirmedStop(attempt.confirmedStop, operator) } : {}),
-    ...(attempt.cancellation ? { cancellation: operator ? structuredClone(attempt.cancellation) : { ...attempt.cancellation } } : {}),
+    ...(attempt.cancellation ? { cancellation: operator ? structuredClone(attempt.cancellation) : projectCancellation(attempt.cancellation) } : {}),
     ...(attempt.terminalReceipt ? { terminalReceipt: projectTerminalReceipt(attempt.terminalReceipt, operator) } : {}),
     ...(Array.isArray(attempt.quarantine) ? { quarantine: projectQuarantine(attempt.quarantine, operator) } : {}),
-    ...(isPlainObject(attempt.recovery) ? { recovery: structuredClone(attempt.recovery) } : {}),
+    ...(isPlainObject(attempt.recovery) ? { recovery: projectRecovery(attempt.recovery, operator) } : {}),
+    ...(operator && options.includeAudit === true ? {
+      audit: {
+        scope: 'operator',
+        currentOwner: attempt.owner ?? 'unknown',
+        previousOwner: planAttemptPreviousOwner(attempt),
+        actions: planAttemptAuditActionPage(attempt, {
+          now: Number.isFinite(options.now) ? Number(options.now) : undefined,
+          offset: options.actionOffset,
+          limit: options.actionLimit,
+        }),
+        confirmedStopFreshness: isPlainObject(attempt.confirmedStop)
+          ? planObservationFreshness(attempt.confirmedStop.observedAt, Number.isFinite(options.now) ? Number(options.now) : undefined)
+          : 'unknown',
+        observation: planAttemptObservationAudit(attempt, Number.isFinite(options.now) ? Number(options.now) : undefined),
+        ...(options.requiredOperatorAction ? { requiredOperatorAction: options.requiredOperatorAction } : {}),
+      },
+    } : {}),
+  }
+}
+
+/**
+ * Non-operator runtime identity projection for the caller's own attempt.
+ * Request/action tokens are call references and stay operator-only.
+ * @param {Record<string, any>} refs
+ */
+function projectOwnRuntimeRefs(refs) {
+  const source = isPlainObject(refs) ? refs : {}
+  const keys = ['operationalAttemptId', 'rosterName', 'agentId', 'sessionId', 'turnId']
+  /** @type {Record<string, any>} */
+  const out = {}
+  for (const key of keys) if (source[key] !== undefined) out[key] = source[key]
+  out.requestToken = 'redacted'
+  return out
+}
+
+/**
+ * Non-operator cancellation overlay: necessary state only (requested/time/host
+ * outcome), never the operator call/session reference or Host callback ref.
+ * @param {Record<string, any>} cancellation
+ */
+function projectCancellation(cancellation) {
+  /** @type {Record<string, any>} */
+  const out = {}
+  for (const key of ['intent', 'requested', 'at', 'hostOutcome', 'hostRecordedAt', 'hostCode']) {
+    if (cancellation[key] !== undefined) out[key] = cancellation[key]
+  }
+  if (typeof out.hostCode === 'string') out.hostCode = sanitizePlanAuditText(out.hostCode, 120)
+  return out
+}
+
+/**
+ * Non-operator recovery overlay: last observation outcome/reason/time only.
+ * @param {Record<string, any>} recovery
+ * @param {boolean} operator
+ */
+function projectRecovery(recovery, operator) {
+  if (operator) return structuredClone(recovery)
+  return {
+    outcome: recovery.outcome,
+    reason: recovery.reason,
+    ...(recovery.source !== undefined ? { source: recovery.source } : {}),
+    ...(recovery.observedAt !== undefined ? { observedAt: recovery.observedAt } : {}),
+    ...(recovery.recordedAt !== undefined ? { recordedAt: recovery.recordedAt } : {}),
   }
 }

@@ -14,6 +14,7 @@
 // evidence is created and no plan revision/snapshot is minted.
 // @ts-check
 import { TowerToolError } from '../errors.js'
+import { sanitizePlanAuditText } from './audit-text.js'
 import { isTowerRole } from '../roles.js'
 import { applyMissionUpdate } from '../missions/lifecycle.js'
 import {
@@ -459,7 +460,7 @@ export function resolveLegacyPlanNodeInState(state, input) {
   if (input.reason.trim().length > PLAN_LEGACY_REASON_MAX) {
     throw invalid('operator-reason-too-long', `agent.resolveLegacy reason for ${missionId} must be at most ${PLAN_LEGACY_REASON_MAX} characters; no state changed`, { missionId, outcome, max: PLAN_LEGACY_REASON_MAX })
   }
-  const reason = input.reason.trim()
+  const reason = sanitizePlanAuditText(input.reason.trim(), PLAN_LEGACY_REASON_MAX)
   const ref = bounded(input?.ref, PLAN_LEGACY_REF_MAX)
   if (!ref) throw invalid('operator-call-ref-invalid', `agent.resolveLegacy for ${missionId} requires a bounded call reference; no state changed`, { missionId, outcome })
   if (typeof input?.at !== 'number' || !Number.isFinite(input.at) || input.at < 0) {

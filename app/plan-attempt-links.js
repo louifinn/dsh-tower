@@ -4,9 +4,56 @@
 // authoritative and first terminal settlement wins.
 import {
   linkPlanAttemptRuntimeInState,
+  planAttemptBoundToRosterRow,
   settlePlanAttemptFromOperationalInState,
 } from '../domain/plan/attempts.js'
 export { restoreClosedPlanAuthorityForOpenAttempts, restoreClosedPlanAuthorityForTargets } from './plan-cycle.js'
+
+/**
+ * #454: whether a roster row is tied to a durable plan attempt (stamped id or
+ * active attempt runtime identity). Derived interrupt rows must not copy the
+ * operator narrative for such plan-bound rows.
+ * @param {Record<string, any>} state
+ * @param {Record<string, any>} row
+ * @returns {boolean}
+ */
+export function planBoundRosterRowForNarrative(state, row) {
+  if (!row) return false
+  return Boolean((typeof row.planAttemptId === 'string' && row.planAttemptId.length > 0) || planAttemptBoundToRosterRow(state?.plan, row))
+}
+
+/**
+ * #454: derived interrupt input for one roster row: plan-bound rows get a
+ * neutral outcome text, generic non-plan rows keep their historical reason.
+ * @param {Record<string, any>} state
+ * @param {Record<string, any>} entry
+ * @param {Record<string, any>} input
+ */
+export function derivedInterruptInputFor(state, entry, input) {
+  return planBoundRosterRowForNarrative(state, entry)
+    ? { ...input, reason: 'plan attempt stop recorded in the durable ownership audit' }
+    : input
+}
+
+/**
+ * #454 async helper for pre-interrupt activity request rows.
+ * @param {any} tower
+ * @param {Record<string, any>} input
+ * @returns {Promise<boolean>}
+ */
+export async function isPlanBoundInterruptTarget(tower, input) {
+  try {
+    const state = await tower.load({ persist: false })
+    const roster = Array.isArray(state?.roster) ? state.roster : []
+    const row = roster.find((entry) => entry && (
+      (input.agentId !== undefined && input.agentId !== null && String(entry.agentId) === String(input.agentId)) ||
+      (input.to !== undefined && input.to !== null && entry.name === input.to)
+    ))
+    return planBoundRosterRowForNarrative(state, row)
+  } catch {
+    return false
+  }
+}
 
 /**
  * Link a newly started operational attempt that carries a scheduler launch's

@@ -741,12 +741,17 @@ artifacts, survey read facts and dependency graph). For a revision with no
 retained record (including pre-ledger revisions on legacy state) the response is
 `{ available: false, revision, reason: "not-retained" }`; nothing is fabricated.
 
-Role boundary (#444 scope): workers, reviewers, survey and survey-sandbox
-callers may read bounded revision metadata but receive no `reason`, `actor`,
-`role`, annotation note, retitle body or other operator narrative; their list
-entries carry only `op`, `missionId`/`missionCount` summaries and their replay
-has `snapshot` but no `metadata` block. Ticket #454 owns the final
-role-separated audit projection and doctor/discrepancy rows.
+Role boundary (#444, tightened by #454): workers, reviewers, survey and
+survey-sandbox callers may read bounded revision metadata but receive no
+`reason`, `actor`, `role`, annotation note, retitle body or other operator
+narrative; their list entries carry only `op`, `missionId`/`missionCount`
+summaries. Passing `revision` to `mission.planDag` as a non-operator now
+returns `{ available: false, revision, reason: "operator-only" }` with no
+`snapshot` or `metadata` block: superseded/withdrawn plan content is
+operator-only, and a worker/reviewer's own frozen input remains available
+only through its own `planAttempt` replay. See "Role-separated audit
+visibility and doctor discrepancy reporting (#454)" below for the complete
+role matrix and operator audit/doctor rows.
 
 ### Legacy and transaction boundaries
 
@@ -908,11 +913,19 @@ its additive response with:
   snapshot/digest/runtimeRefs/ownershipHistory }` for an operator or the
   caller's own attempt; another/unknown attempt reports `{ available: false,
   attemptId, reason: "not-retained-or-not-visible" }` without identity leak.
-  Operator replay keeps the complete `ownershipHistory` audit. A non-operator
-  own-attempt replay applies the ADR 0033 §7 boundary: manual/operator acquire
-  entries replace `actor`/`role` with `redacted` and omit `ref` and `reason`;
-  scheduler-owned entries keep only the system identity and time, never a call
-  reference or operator narrative.
+  Operator replay keeps the complete `ownershipHistory` audit; with explicit
+  `actionOffset`/`actionLimit` it also returns the operator `audit` block
+  (ordered merged actions, freshness, observation, required operator action)
+  documented under #454 below. A non-operator own-attempt replay applies the
+  ADR 0033 §7 boundary: manual/operator acquire entries replace `actor`/`role`
+  with `redacted` and omit `ref` and `reason`; scheduler-owned entries keep
+  only the system identity and time, never a call reference or operator
+  narrative. `actionId` and `runtimeRefs.requestToken` are `"redacted"`;
+  cancellation records keep only necessary `intent`/`requested`/`at`/
+  `hostOutcome`/`hostRecordedAt`/`hostCode` state (never operator call/session
+  or Host callback refs); recovery overlays keep bounded outcome/reason/time
+  only. An operator `audit` block is never included in a non-operator view.
+  #454 below completes the role-separated audit/doctor views.
 - `planEvidence`: `{ total, offset, limit, entries, truncated, nextOffset,
   omitted, evidenceSeq, scope }`. Entry bodies are opt-in (`evidenceOffset`/
   `evidenceLimit`) so the combined default `planDag` response stays inside the
@@ -942,11 +955,12 @@ attempt evidence rows. A reviewer record is bound to the worker subject in
 other worker evidence rows stay hidden, and reviewer/producer identities,
 `source`/`actionId`/`authorizationRef` plus operator-only narratives
 (including manual `ownershipHistory` actor/role/ref/reason) are stripped or
-redacted from non-operator projections. Full role-separated audit/doctor views
-remain later tickets. The measured surface baseline (config keys, sections,
-tools, components) is unchanged: only additive optional fields on the existing
-`mission.planDag`/`mission.schedulerStatus` read contracts changed;
-`types/index.d.ts` and generated reference docs are updated.
+redacted from non-operator projections. #454 below completes the
+role-separated audit/doctor views and tightens non-operator revision replay,
+runtime/cancellation refs and derived scheduler hold narratives. The measured
+surface baseline (config keys, sections, tools, components) is unchanged: only
+additive optional inputs/fields on the existing `mission.planDag` read
+contract changed; `types/index.d.ts` and generated reference docs are updated.
 
 ## Manual ownership registration and lifecycle enforcement (#446)
 
@@ -2278,6 +2292,158 @@ gate change. `mission.planDag.plan.cycle` appears only once a cycle pointer
 exists (closed or reopened), so legacy/first-open output stays within the same
 Host budget. The measured `scripts/surface-baseline.json` values are unchanged
 (no description/tool schema bytes changed).
+
+## Role-separated audit visibility and doctor discrepancy reporting (#454)
+
+**Role visibility matrix.** Ownership/audit reads reuse the existing
+`mission.planDag` read surface: no new facade method, model-facing tool, config
+key, feature flag, approval or UI layout exists. The role boundary is:
+
+| Surface / field | Authorised Tower operator (`tower` role) | Worker / reviewer / survey / survey-sandbox |
+|---|---|---|
+| `mission.planDag({ auditOffset, auditLimit })` → `ownershipAudit` | Opt-in field; supplying either audit input returns `{ scope: "operator", available: true, total, totalNodes, totalAttempts, totalActions, offset, limit, entries, truncated, nextOffset, omitted, authorityComplete, legacy }` as a bounded page with complete totals. `authorityComplete:false`/`legacy:true` marks a legacy plan with no authoritative attempt ledger (node entries stay explicitly legacy/unknown-provenance; nothing fabricated). Without those inputs the field is absent so default `planDag` output keeps its existing Host budget | `{ scope: "own-attempts", available: false, reason: "operator-only" }` only when an audit input is supplied — no operator entries, action stream, actors or reasons; default response has no audit field |
+| `mission.planDag({ attemptId, actionOffset, actionLimit })` → `planAttempt` | Own/all retained attempt replay plus opt-in `audit` block (`currentOwner`, `previousOwner`, `actions` page, `confirmedStopFreshness`, `observation`, `requiredOperatorAction`) | Own attempt only; another attempt is `{ available: false, reason: "not-retained-or-not-visible" }`; no `audit` block, `actionId: "redacted"`, `runtimeRefs.requestToken: "redacted"`, no operator refs/reasons/actor identities |
+| `mission.planDag({ attemptId })` → `planAttempt.ownershipHistory` / `fence` / `confirmedStop` / `quarantine` / `cancellation` | Complete authoritative records with actor, role, time, ref, bounded reason, evidence and identity | Own attempt only; manual/operator entries replace actor/role with `redacted` and omit ref/reason; scheduler entries keep only system identity/time; fence actor/role redacted and reason/ref omitted; cancellation keeps only necessary state without call/session or Host callback refs; quarantine keeps `seq/at/kind/reportedOutcome/disposition` only; terminal receipt actor/role redacted unless scheduler; recovery keeps outcome/reason/time/source only |
+| `mission.planDag({ revision })` → `planReplay` | Complete retained canonical snapshot plus full operator metadata (actor/role/reason/operations) | `{ available: false, revision, reason: "operator-only" }` — superseded/withdrawn plan content is never disclosed; own frozen input stays on own `planAttempt` replay |
+| `mission.planDag()` → `planRevisions`, `planAttempts`, `planEvidence`, `gateBindings`, `stopGates`, `recovery`, `legacyProvenance`, `graph` | Complete operator projections (remaining bounded by existing pages) | Revision metadata summaries without actor/role/reason; own attempt metadata/evidence/bindings only; own stop gate/recovery/legacy node only; `reviews: []`; plan auto-review projected to status/round/digest/timing flags without `humanOpinion`/`previousFindings`/`previousSuggestions`/reviewer route; workflow `pauseReason` removed; hold/pending `reason`/`detail` removed; graph is current plan summary only, never withdrawn snapshots |
+| `mission.schedulerStatus()` | Operator-owned compact status unchanged (no new operator audit body; use `mission.planDag` for the ownership chain) | Own attempt metadata/redacted scheduler rows only; no operator audit |
+| Activity / roster / scheduler derived rows | Best-effort display only, never authority | Plan ownership actions emit actor/reason-neutral activity (`acquired`, `transferred in place`, `fenced before Host cancellation`, `confirmed stopped`, explicit choices/releases); plan-bound interrupt request/outcome rows and roster `outcome` do not copy the operator reason. Generic non-plan interrupts keep their existing behaviour |
+| `tower.repo.doctor()` → `plan-ownership` row (operator/doctor view) | Read-only advisory row (below); no raw narratives/secrets | Not a role-scoped data leak: doctor is tower-only; the same redaction boundary applies to its text and it never returns operator reasons/raw content |
+
+**Operator ownership audit (`mission.planDag`).** `ownershipAudit` is opt-in
+via `auditOffset`/`auditLimit` (the field is absent from the default response
+so existing `planDag` output stays inside its Host budget) and is derived only
+from durable authority (`plan.attemptLog[]`, immutable fence/confirmed-stop/
+quarantine/terminal records) plus read-time freshness; it never reads roster or
+activity as proof and never guesses a missing owner, actor, timestamp or
+reason. Entries are in node order: one `kind: "attempt"` entry per durable
+attempt containing `attemptId`, `seq`, `missionId`, `role`, `owner`/`currentOwner`,
+`previousOwner`, `source`, `state`, frozen `planRevision`/`inputDigest`,
+`runtimeRefs`, optional bounded `terminalDetail`/`terminalCode`, complete
+`fence`/`cancellation`/`confirmedStop`/`quarantine`/`terminalReceipt`, an
+`observation` summary, `stopState` (`terminating-unconfirmed`/
+`confirmed-stopped` when fenced) and a paged `actions` stream. A plan node with
+no durable attempt gets an explicit `kind: "node"`, `attemptId: null`,
+`state: "no-durable-attempt"`, `owner/currentOwner: null`, null frozen
+revision/digest and legacy/unknown-provenance or unstarted classification; no
+synthetic attempt is fabricated.
+
+`actions` merges `ownershipHistory[]` entries in recorded order with the
+immutable `fence`, `confirmed-stop` and accepted `terminal` records, ordered by
+time (ownership acquire/transfer/cancel-unlaunched → fence → confirmed-stop →
+terminal → release/return/release-without-retry/release-ownership). Every entry
+carries `action`, `actor`, `role`, `at`, `ref`, `owner` where known, bounded
+sanitized `reason` when provided, plus previous→new owner/state or outcome/
+receipt/evidence facts. A missing field remains explicit `"unknown"`. The
+attempt-level operator `actions` page defaults to 50 entries (max 200) with
+`total`/`offset`/`limit`/`truncated`/`nextOffset`; the combined
+`ownershipAudit` entry keeps a bounded preview (`actionPreviewLimit: 20`) and
+points at the complete page through `attemptId` + `actionOffset`/`actionLimit`.
+Totals always report complete retained authority even when a page is truncated
+or an entry preview omits further actions, so pagination never hides that more
+authoritative records exist. `mission.schedulerStatus` stays compact and does
+not add an operator audit body; `mission.planDag` is the audit read surface.
+
+`confirmedStop` carries the immutable `source`, `outcome`, `evidence`,
+`observedAt`, `recordedAt`, identity and actor/role plus read-time `freshness`
+(`fresh` when `now - observedAt <= 30000ms`, `stale` when older, `unknown` when
+missing/future/non-finite). Staleness never undoes confirmed-stop authority or
+unfences the attempt; it only reports observation age truthfully. Active-attempt
+`observation` carries the last stored Host observation outcome/reason/source/
+times and freshness, or explicit `{ recorded:false, outcome:"unknown",
+reason:"no-observation-recorded", freshness:"unknown" }`.
+
+`requiredOperatorAction` is derived for the node's current (latest) attempt
+only and is `{ required, kind, nextAction, action?/actions?, awaited?, ... }`:
+- `none` when no durable attempt/terminal history/live-confirmed fresh attempt
+  exists or when an explicit release/return choice already resolved a hold;
+- `confirm-stop` with `agent.confirmStop({ attemptId })` and awaited evidence
+  for an unconfirmed fenced attempt;
+- `replacement` with `agent.spawn`/`agent.takeover` for a confirmed-stopped
+  fenced attempt without an operator choice;
+- `manual-ownership-choice` with `agent.returnForRetry`,
+  `agent.releaseWithoutRetry` and `agent.releaseOwnership` for a held failed/
+  interrupted/cancelled manual attempt;
+- `operator-decision`/`cancel-unlaunched` for active attempts whose liveness is
+  unknown/unconfirmed/stale or a proven never-launched scheduler claim;
+- `legacy-resolution` with `agent.resolveLegacy` for an unresolved legacy
+  active-unowned node.
+Historical attempt entries omit `requiredOperatorAction` (so an old attempt
+never presents a stale current action) and carry the node's current action
+under `node.requiredOperatorAction`.
+
+**Privacy and redaction boundary.** Durable ledgers store identifiers/digests/
+states/timestamps/actor-role/bounded operator reasons/outcome summaries and
+opaque refs only. `domain/plan/audit-text.js` sanitizes credential-shaped
+substrings (Bearer/Basic, GitHub/PAT tokens, `sk-`/`pk-`/`rk-` keys, labeled
+secret/password/token/authorization values, URL userinfo, private-key blocks)
+and control bytes before reasons/terminal details/quarantine details/revision
+reasons/legacy-resolution reasons enter a ledger; read projections re-sanitize
+as defence in depth. The existing raw payload/session/artifact/completion-report
+stores are unchanged and remain under their own access controls: raw rendered
+prompts, model messages, tool payload/output bodies, transcripts and hidden
+reasoning are never copied into `plan.attemptLog`, `plan.evidenceLog`,
+`plan.revisionLog`, `plan.legacyResolutions`, activity lines, built
+`planDag`/`schedulerStatus` views or `repo.doctor` rows. `domain/plan/audit.js`,
+`domain/plan/audit-text.js` and `domain/plan/discrepancies.js` are pure read/
+derivation helpers: they never mutate state and never repair a projection.
+
+**Doctor discrepancy reporting (`plan-ownership`).** `tower.repo.doctor` adds
+the warn-only advisory row `plan-ownership` only when a plan/attempt ledger
+exists (non-plan repositories keep exactly the previous doctor rows/output).
+`domain/plan/discrepancies.js` compares derived projections to durable
+authority and reports actionable facts with current field values:
+- derived `roster[]`: live/active/reserved rows claiming live against a durable
+  `terminal`/`fenced` attempt (including confirmed-stop state), rows claiming
+  ended against a durable `active` attempt, rows stamped for an unknown attempt,
+  mission/role binding mismatches, and live plan-node rows with no durable
+  attempt/owner (legacy/unknown provenance, never a fabricated owner);
+- derived operational `attempts[]`: open rows against terminal/fenced durable
+  attempts, ended rows against active attempts, unknown linked attempt ids;
+- derived `scheduler.running[]` and `scheduler.attempts[]`: live/pending/started
+  rows against terminal/fenced attempts, ended/settled rows against active
+  attempts, unknown linked attempt ids;
+- derived `missions[].status`: terminal (`completed`/`merged`/`abandoned`)
+  against a durable active or fenced attempt;
+- liveness/freshness: active attempts with no fresh Host observation (explicit
+  `active-liveness-unconfirmed`), unknown outcomes (`active-liveness-unknown`),
+  live observations older than the 30s freshness window
+  (`active-live-observation-stale`, report `freshness`/age), and unconfirmed
+  fenced attempts (`fenced-stop-unconfirmed`). These are reported as
+  unknown/unconfirmed or terminating, never collapsed to healthy or dead.
+
+The row is `pass` when durable ownership agrees and no observation is stale/
+unknown; `warn` with bounded sanitized `detail` (up to 12 facts plus an
+explicit `+N more`) and a read-only `action` naming `mission.planDag` when any
+fact exists. It never `fail`s, never changes `ok`/health, never blocks
+ownership truth, never auto-repairs derived rows, never edits ownership/
+attempt/mission/scheduler/roster state and never appends activity: doctor
+leaves `state.json` and the activity log byte-identical. A legacy plan with no
+authoritative attempt ledger is reported `warn` as `legacy / unknown-provenance`
+(not verified healthy or dead) with guidance to inspect `mission.planDag` and
+use explicit `agent.resolveLegacy`; nothing is fabricated. A closed cycle's
+archived authority is hydrated in memory read-only for the comparison; an
+unreadable archive is warned truthfully and never repaired.
+
+**Schema, surface and generated contract decision (2026-12-30).**
+`SCHEMA_VERSION` stays `5` and `PLAN_SCHEMA_VERSION` stays `1`: no persisted
+field, migration or schema change is added (all audit fields are read-time
+projections; doctor reads state only). No new model-facing tool, config key,
+feature flag, approval gate or UI layout/locale change exists. The only public
+surface additions are four optional inputs on the existing `mission.planDag`
+read (`auditOffset`, `auditLimit`, `actionOffset`, `actionLimit`) and additive
+read-only output fields (`ownershipAudit`, opt-in `planAttempt.audit`, read-time
+`confirmedStop.freshness`, `observation`, `requiredOperatorAction`); the
+measured surface-budget baseline (tools, tool schemas, config keys, sections,
+components) is unchanged. `types/index.d.ts` adds the audit/discrepancy
+contracts (`PlanAuditFreshness`, `PlanAuditActionRecord`, `PlanAuditActionPage`,
+`PlanAuditObservation`, `PlanRequiredOperatorAction`, `PlanOperatorAttemptAudit`,
+`PlanOwnershipAudit` and entry types, `PlanOwnershipDiscrepancyReport`) and
+extends `PlanAttemptReplay` with optional `audit`. Generated facade/tools
+references are regenerated with the repository scripts; `scripts/
+pack-manifest.txt` lists the new domain/host modules. Role/refusal behaviour
+for every tower-only mutation is unchanged: unauthorized calls still fail
+closed with no state or audit write.
 
 ## Limits, migration and known boundaries
 

@@ -8,6 +8,7 @@
 // @ts-check
 import { TowerToolError } from '../errors.js'
 import { isReviewerRole, isTowerRole, isWorkerRole, roleMissionBlockers } from '../roles.js'
+import { sanitizePlanAuditText } from './audit-text.js'
 import { shapeFor } from '../shapes/index.js'
 import { ROSTER_INACTIVE_STATES } from '../vocabulary.js'
 import { isPlainObject } from './state.js'
@@ -36,7 +37,6 @@ export { planAttemptHasConfirmedStop } from './confirmed-stop.js'
 const RUNTIME_REF_UNKNOWN = 'unknown'
 const ACTOR_MAX = 120
 const CLIP = '…'
-
 /** @param {unknown} value @returns {value is Record<string, any>} */
 function isObject(value) {
   return isPlainObject(value)
@@ -630,7 +630,7 @@ export function appendManualPlanAttempt(state, input) {
   const inputDigest = planAttemptSnapshotDigest(snapshot)
   const operator = requireOperator(input.actor, mission.id)
   const reason = typeof input.reason === 'string' && input.reason.trim().length > 0
-    ? clip(input.reason.trim(), PLAN_ATTEMPT_VALUE_MAX)
+    ? sanitizePlanAuditText(input.reason.trim(), PLAN_ATTEMPT_VALUE_MAX)
     : undefined
   detachSchedulerNode(state, mission.id, now)
   ensurePlanAttemptLedger(plan)
@@ -774,7 +774,7 @@ export function transferLivePlanAttemptInState(state, input) {
   const ref = bounded(input?.ref, PLAN_ATTEMPT_TOKEN_MAX)
   if (!ref) throw new TypeError('live plan attempt transfer requires a bounded call reference')
   const reason = typeof input?.reason === 'string' && input.reason.trim().length > 0
-    ? clip(input.reason.trim(), PLAN_ATTEMPT_VALUE_MAX)
+    ? sanitizePlanAuditText(input.reason.trim(), PLAN_ATTEMPT_VALUE_MAX)
     : undefined
   /** @type {Record<string, any>} */
   const action = {

@@ -21,6 +21,7 @@ import { latestPlanAttempt, planAttemptById, planAttemptLog } from './attempts.j
 import { planAttemptStartedExecution } from './terminals.js'
 import { planAttemptHasConfirmedStop, CONFIRMED_STOP_AWAITED } from './confirmed-stop.js'
 import { planAttemptOwnershipChoice } from './attempt-choices.js'
+import { sanitizePlanAuditText } from './audit-text.js'
 
 const ACTOR_MAX = 120
 const CLIP = '…'
@@ -146,7 +147,7 @@ export function applyManualOwnershipChoice(state, input) {
   if (input.reason.trim().length > PLAN_ATTEMPT_VALUE_MAX) {
     throw invalid('operator-reason-too-long', `plan ownership choice ${action} for attempt ${attemptId} reason must be at most ${PLAN_ATTEMPT_VALUE_MAX} characters; no state changed`, { attemptId, action, max: PLAN_ATTEMPT_VALUE_MAX })
   }
-  const reason = input.reason.trim()
+  const reason = sanitizePlanAuditText(input.reason.trim(), PLAN_ATTEMPT_VALUE_MAX)
   const ref = bounded(input?.ref, PLAN_ATTEMPT_ID_MAX)
   if (!ref) throw invalid('operator-call-ref-invalid', `plan ownership choice ${action} for attempt ${attemptId} requires a bounded call reference; no state changed`, { attemptId, action })
   if (typeof input?.at !== 'number' || !Number.isFinite(input.at) || input.at < 0) throw invalid('operator-choice-time-invalid', `plan ownership choice ${action} for attempt ${attemptId} requires a finite non-negative decision time`)

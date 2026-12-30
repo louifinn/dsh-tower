@@ -421,14 +421,17 @@ test('real tower_script: plan creation starts rev1, each accepted edit appends e
           assert.equal(Object.hasOwn(operation, 'reason'), false)
         }
       }
-      assert.equal(read.planReplay.available, true)
+      // #454: superseded/withdrawn plan content is operator-only on replay;
+      // non-operators keep their own frozen attempt input instead.
+      assert.equal(read.planReplay.available, false, `${label} cannot replay another revision's superseded plan content`)
+      assert.equal(read.planReplay.reason, 'operator-only')
+      assert.equal(Object.hasOwn(read.planReplay, 'snapshot'), false)
       assert.equal(Object.hasOwn(read.planReplay, 'metadata'), false, `${label} replay carries no operator metadata block`)
-      assert.deepEqual(read.planReplay.snapshot, rev2.snapshot)
       const projected = JSON.stringify(read)
       for (const narrative of ['urgent insert', 'annotation narrative sentinel', 'later annotation']) {
         assert.equal(projected.includes(narrative), false, `${label} response never exposes operator narrative ${JSON.stringify(narrative)}`)
       }
-      assert.equal(Object.hasOwn(read.planReplay, 'reason'), false)
+      assert.equal(read.planReplay.reason, 'operator-only')
       // Non-operator callers still cannot invoke the tower-only edit method.
       await assert.rejects(() => script(tools, `return await tower.mission.hotEdit({ expectedRevision: 3, operations: [{ op: 'retitle', missionId: 'M1', title: 'unauthorized' }], note: 'unauthorized narrative' })`, execFor(actorExec)), (error) => error.code === 'not-authorized')
       assert.equal(fs.readFileSync(tower.paths.state, 'utf8'), rawBefore, `${label} read/denied edit leaves state.json byte-identical`)

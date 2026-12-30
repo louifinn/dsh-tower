@@ -20,6 +20,7 @@
 // any non-active history.
 // @ts-check
 import { TowerToolError } from '../errors.js'
+import { sanitizePlanAuditText } from './audit-text.js'
 import { isTowerRole } from '../roles.js'
 import {
   PLAN_ATTEMPT_ID_MAX,
@@ -188,7 +189,7 @@ export function cancelUnlaunchedPlanAttemptInState(state, input) {
   if (input.reason.trim().length > PLAN_ATTEMPT_VALUE_MAX) {
     throw invalid('operator-reason-too-long', `cancelUnlaunchedAttempt reason for ${attemptId} must be at most ${PLAN_ATTEMPT_VALUE_MAX} characters; no state changed`, { attemptId, max: PLAN_ATTEMPT_VALUE_MAX })
   }
-  const reason = input.reason.trim()
+  const reason = sanitizePlanAuditText(input.reason.trim(), PLAN_ATTEMPT_VALUE_MAX)
   const ref = bounded(input?.ref, PLAN_ATTEMPT_ID_MAX)
   if (!ref) throw invalid('operator-call-ref-invalid', `cancelUnlaunchedAttempt for ${attemptId} requires a bounded call reference; no state changed`, { attemptId })
   if (typeof input?.at !== 'number' || !Number.isFinite(input.at) || input.at < 0) {

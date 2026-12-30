@@ -138,7 +138,7 @@ test('#448 fence is durably committed under the state lock before the Host cance
     assert.doesNotThrow(() => validateState(structuredClone(state)))
 
     const activityLines = fs.readFileSync(harness.tower.paths.activity, 'utf8').split('\n').filter((line) => line.trim().length > 0)
-    const fenceIndex = activityLines.findIndex((line) => line.includes('fenced by tower'))
+    const fenceIndex = activityLines.findIndex((line) => line.includes('fenced before Host cancellation'))
     const interruptedIndex = activityLines.findIndex((line) => line.includes(`${row.name} interrupted`))
     assert.ok(fenceIndex >= 0, 'fence action is in the ordered activity log')
     assert.ok(interruptedIndex === -1 || fenceIndex < interruptedIndex, 'fence is logged before the Host-callback roster outcome')

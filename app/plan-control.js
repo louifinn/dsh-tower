@@ -22,6 +22,8 @@ import {
   planReadView,
   isPlainObject,
   boundPlanText,
+  projectPlanReviewForReader,
+  projectPlanSchedulerRow,
 } from '../domain/plan/state.js'
 import {
   planAutoReviewEnabled,
@@ -155,6 +157,21 @@ function planReviewView(state, config) {
   return { ...(isPlainObject(state?.plan?.review) ? state.plan.review : {}), ...planReviewProjection(state, config) }
 }
 
+/** @param {any} tower */
+function planReadNow(tower) {
+  const clock = tower?.deps?.clock
+  if (clock && typeof clock.now === 'function') {
+    const value = Number(clock.now())
+    if (Number.isFinite(value)) return value
+  }
+  return Date.now()
+}
+
+/** @param {any} state @param {any} tower @param {boolean} operator */
+function readerReviewView(state, tower, operator) {
+  return projectPlanReviewForReader(planReviewView(state, tower.config), operator)
+}
+
 /**
  * Pure read: bounded plan DAG, revision, readiness, attempts and review state.
  * #444 adds `planRevisions` metadata and optional `planReplay`; tower/operator
@@ -169,6 +186,7 @@ export async function readPlanDag(tower, input = {}, options = {}) {
   // public reads rehydrate the complete archived authority in memory.
   const readable = await hydrateClosedPlanForRead(tower, state)
   const operator = Object.hasOwn(options, 'actor') ? isTowerRole(options.actor?.role) : true
+  const now = planReadNow(tower)
   const view = planReadView(readable, {
     config: tower.config,
     offset: Number.isInteger(input.offset) ? input.offset : 0,
@@ -182,15 +200,20 @@ export async function readPlanDag(tower, input = {}, options = {}) {
     ...(typeof input.attemptId === 'string' && input.attemptId.length > 0 ? { attemptId: input.attemptId } : {}),
     ...(Number.isInteger(input.evidenceOffset) ? { evidenceOffset: input.evidenceOffset } : {}),
     ...(Number.isInteger(input.evidenceLimit) ? { evidenceLimit: input.evidenceLimit } : {}),
+    ...(Number.isInteger(input.auditOffset) ? { auditOffset: input.auditOffset } : {}),
+    ...(Number.isInteger(input.auditLimit) ? { auditLimit: input.auditLimit } : {}),
+    ...(Number.isInteger(input.actionOffset) ? { actionOffset: input.actionOffset } : {}),
+    ...(Number.isInteger(input.actionLimit) ? { actionLimit: input.actionLimit } : {}),
+    now,
     operator,
     actor: options.actor ?? null,
   })
   return {
     ...view,
     stateRevision: Number.isInteger(state.revision) ? state.revision : 0,
-    pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending.slice(0, 20) : [],
-    holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds.slice(0, 20) : [],
-    planReview: planReviewView(state, tower.config),
+    pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending.slice(0, 20).map((row) => projectPlanSchedulerRow(row, operator)) : [],
+    holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds.slice(0, 20).map((row) => projectPlanSchedulerRow(row, operator)) : [],
+    planReview: readerReviewView(state, tower, operator),
     schedulerReadOnly: false,
   }
 }
@@ -200,7 +223,8 @@ export async function readSchedulerStatus(tower, input = {}, options = {}) {
   const state = await tower.load({ persist: false })
   const readable = await hydrateClosedPlanForRead(tower, state)
   const operator = Object.hasOwn(options, 'actor') ? isTowerRole(options.actor?.role) : true
-  const view = planReadView(readable, { config: tower.config, offset: 0, limit: 1, includeGraph: false, operator, actor: options.actor ?? null })
+  const now = planReadNow(tower)
+  const view = planReadView(readable, { config: tower.config, offset: 0, limit: 1, includeGraph: false, operator, actor: options.actor ?? null, now })
   return {
     stateRevision: Number.isInteger(state.revision) ? state.revision : 0,
     plan: view.plan,
@@ -211,9 +235,9 @@ export async function readSchedulerStatus(tower, input = {}, options = {}) {
     queue: view.queue,
     needsHuman: view.needsHuman,
     attempts: view.attempts,
-    pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending : [],
-    holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds : [],
-    planReview: planReviewView(state, tower.config),
+    pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending.map((row) => projectPlanSchedulerRow(row, operator)) : [],
+    holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds.map((row) => projectPlanSchedulerRow(row, operator)) : [],
+    planReview: readerReviewView(state, tower, operator),
     planAttempts: view.planAttempts,
     planEvidence: view.planEvidence,
     gateBindings: view.gateBindings,

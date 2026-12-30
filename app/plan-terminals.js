@@ -294,7 +294,7 @@ export async function fencePlanAttemptForStop(tower, input) {
       at,
       type: AUTO_FENCE_ACTIVITY_TYPE,
       missionId: bound.missionId,
-      text: `plan attempt ${bound.attemptId} fenced by ${fenced.receipt.actor} (${fenced.receipt.role}) before Host cancellation${fenced.receipt.reason ? `: ${fenced.receipt.reason}` : ''}`,
+      text: `plan attempt ${bound.attemptId} fenced before Host cancellation; mutation rights revoked until confirmed stop (operator attribution is in the durable ownership audit only)`,
     }).catch(() => {})
     return { applicable: true, changed: true, duplicate: false, attemptId: bound.attemptId, receipt: fenced.receipt, row, attempt: fenced.attempt }
   })
@@ -526,7 +526,7 @@ export async function confirmPlanAttemptStop(tower, input) {
       at: now,
       type: 'plan.confirmed-stop',
       missionId: result.attempt.missionId,
-      text: `plan attempt ${result.attempt.attemptId} confirmed stopped by ${record.actor} (${record.role}) from ${record.source} observed at ${record.observedAt}; the attempt remains fenced history and replacement is now eligible`,
+      text: `plan attempt ${result.attempt.attemptId} confirmed stopped from ${record.source} evidence observed at ${record.observedAt}; the attempt remains fenced history and replacement is now eligible (operator attribution is in the durable ownership audit only)`,
     }).catch(() => {})
     return {
       changed: true,
