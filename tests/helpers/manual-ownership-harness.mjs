@@ -7,7 +7,7 @@ import path from 'node:path'
 import { apply, __testResetToolSurface } from './legacy-registry.mjs'
 import { __testResetComponentRegistry } from '../../host/capability-registry.js'
 import { configureRuntime } from '../../host/config.js'
-import { openTower as openHostTower } from '../../host/tool-runtime.js'
+import { openTower as openHostTower, runtimeState } from '../../host/tool-runtime.js'
 import { withRepoRootCwd } from './tool-cwd.mjs'
 
 export function git(cwd, args) {
@@ -83,7 +83,7 @@ export function fakeHost(options = {}) {
  * Mount the real plugin tools in a lightweight fake Cordis context.
  * `tower_script` runs the real VM/dispatcher against this repository.
  */
-export async function makeHarness(config = {}) {
+export async function makeHarness(config = {}, { detachScheduler = false } = {}) {
   const profile = { mode: { heartbeatMs: 3_600_000 }, ...config }
   configureRuntime(profile)
   __testResetToolSurface()
@@ -118,6 +118,18 @@ export async function makeHarness(config = {}) {
   withRepoRootCwd(tools)
   const exec = { agent: { id: 'owner-1', session: { header: { cwd: repo } } }, signal: new AbortController().signal }
   const tower = await openHostTower(repo)
+  if (detachScheduler) {
+    // Explicit-tick harnesses must detach the plugin-created runtime before
+    // init's state commit can arm its immediate fallback timer. Disposing it
+    // later, after makeHarness returned, can leave an already-started drain
+    // racing the test's own tick or manual spawn under scheduler pressure.
+    if (runtimeState.schedulerRuntime && typeof runtimeState.schedulerRuntime.dispose === 'function') {
+      try { runtimeState.schedulerRuntime.dispose() } catch { /* best effort */ }
+    }
+    runtimeState.schedulerRuntime = null
+    tower.schedulerRuntime = null
+    tower.planReviewRunner = null
+  }
   const initialized = await script(tools, 'return await tower.repo.init({})', exec)
   if (initialized.ok !== true) throw new Error(`repo.init failed: ${initialized.output}`)
   return { root, repo, config, tools, ctx, services, subagents, effects, exec, tower }

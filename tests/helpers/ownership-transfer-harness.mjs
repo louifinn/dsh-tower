@@ -22,17 +22,11 @@ import { tickScheduler } from '../../app/scheduler.js'
  * @param {Record<string, any>} [config]
  */
 export async function makeTransferHarness(config = {}) {
-  const harness = await makeHarness(config)
-  // The legacy test bridge mounts the production scheduler runtime with real
-  // timers attached to every opened Tower. Transfer tests drive ticks explicitly
-  // through the deterministic adapter below, so detach that background timer
-  // source before any state write can arm a detached tick.
-  if (runtimeState.schedulerRuntime && typeof runtimeState.schedulerRuntime.dispose === 'function') {
-    try { runtimeState.schedulerRuntime.dispose() } catch { /* best effort */ }
-  }
-  runtimeState.schedulerRuntime = null
-  harness.tower.schedulerRuntime = null
-  harness.tower.planReviewRunner = null
+  // Detach before repo.init: the legacy test bridge mounts the production
+  // scheduler runtime with real timers attached to every opened Tower.
+  // Transfer tests drive ticks explicitly through the deterministic adapter
+  // below, so that background timer source must never arm during init.
+  const harness = await makeHarness(config, { detachScheduler: true })
   /** @type {Map<string, { id: string, status: string }>} */
   const liveAgents = new Map([['owner-1', { id: 'owner-1', status: 'running' }]])
   const originalStart = harness.subagents.startActivation.bind(harness.subagents)
