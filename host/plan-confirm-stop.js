@@ -6,6 +6,7 @@
 // @ts-check
 import { observeCatalog } from './tool-observers.js'
 import { confirmPlanAttemptStop, planClockNow } from '../app/plan-terminals.js'
+import { hydrateClosedPlanForRead } from '../app/plan-cycle.js'
 import { CONFIRMED_STOP_SOURCE, confirmedStopObservationTarget } from '../domain/plan/confirmed-stop.js'
 
 /**
@@ -16,7 +17,9 @@ import { CONFIRMED_STOP_SOURCE, confirmedStopObservationTarget } from '../domain
  */
 export async function confirmPlanAttemptStopViaHost(ctx, tower, actor, input) {
   const attemptId = typeof input?.attemptId === 'string' ? input.attemptId : ''
-  const pre = await tower.load({ persist: false })
+  // #453: resolve the target attempt from complete authority; a closed cycle
+  // rehydrates its archived attempt ledger in memory for this Host observation.
+  const pre = await hydrateClosedPlanForRead(tower, await tower.load({ persist: false }))
   const target = confirmedStopObservationTarget(pre, attemptId)
   /** @type {Record<string, any> | null} */
   let observation = null

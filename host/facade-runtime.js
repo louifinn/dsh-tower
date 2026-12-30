@@ -21,6 +21,7 @@ import { componentEnabled } from './capability-registry.js'
 import { runRuleSet } from './facade-rule.js'
 import { runPlanReviseHumanGate } from './plan-review-human.js'
 import { readPlanDag, readSchedulerStatus, hotEditPlan, pauseScheduler, resumeScheduler, requestPlanReview } from '../app/plan-control.js'
+import { hydrateClosedPlanForRead } from '../app/plan-cycle.js'
 import { assertFacadePlanLifecyclePatch } from '../app/plan-ownership.js'
 import { confirmPlanAttemptStopViaHost } from './plan-confirm-stop.js'
 import { applyManualOwnershipChoice } from '../app/plan-choices.js'
@@ -355,7 +356,9 @@ async function runFacadeExecutor(ctx, call) {
   // current plan revision refuses before any job acceptance or side effect.
   // M327: landing.land is a second merge entry and shares the same plan-review gate.
   if ((method === 'agent.spawn' || method === 'agent.takeover' || method === 'mission.merge' || method === 'landing.land') && tower && planAutoReviewEnabled(tower.config)) {
-    const planState = await tower.load({ persist: false })
+    // #453: plan-review gate reads authoritative plan-review evidence; a
+    // closed cycle rehydrates its complete archived history in memory.
+    const planState = await hydrateClosedPlanForRead(tower, await tower.load({ persist: false }))
     const gate = planReviewGate(planState, tower.config)
     if (!gate.ok) {
       throw new TowerToolError('plan-review-blocked', `plan revision ${gate.revision} auto-review is ${gate.status}; ${method === 'mission.merge' ? 'merging' : 'spawning'} under this revision is blocked until the review passes (mission.planDag shows the state; human resolution is mission.revisePlan)`, { details: { status: gate.status, revision: gate.revision, reason: gate.reason ?? null } })

@@ -2111,6 +2111,174 @@ ledger, the additive `legacyProvenance` read projection on existing
 `mission.planDag`/`mission.schedulerStatus`, updated type declarations,
 regenerated facade/events references and EN+ZH operator docs.
 
+## Complete cycle retention and archive continuity (#453)
+
+**Authoritative retention for the whole cycle.** Accepted revision snapshots
+(`plan.revisionLog[]`), every attempt (`plan.attemptLog[]` + `plan.attemptSeq`)
+including active, fenced, terminal failed/interrupted/cancelled/completed and
+late/quarantined attempts, every `ownershipHistory` acquire/transfer/release or
+explicit operator choice, fence and cancellation-intent record, confirmed-stop
+evidence, first terminal receipt and its accepted evidence refs, every evidence
+ledger record (`plan.evidenceLog[]` + `plan.evidenceSeq`) and every immutable
+quarantine record are retained for the entire open plan cycle and its archive.
+No count, age, display-page or scheduler-history limit evicts or trims them.
+#453 removed the former 100-entry quarantine cap and the 16-ref terminal-receipt
+cap: distinct late/conflicting quarantine records and accepted evidence refs are
+append-only. Refusals and stale CAS append nothing; identical repeats stay
+idempotent and create no duplicate. Ledgers contain identifiers, digests,
+states, timestamps, bounded reasons/metadata and opaque refs only; never raw
+passwords/tokens, prompts, transcript/output bodies or chain-of-thought.
+
+**Derived projections are not authority.** `state.attempts`, `state.turns`,
+`state.roster`, `scheduler.attempts/decisions/needsHuman/holds/attentionKeys`,
+`state.reviews`, `plan.reviews`, activity logs and the paged read views
+(`planRevisions`, `planAttempts`, `planEvidence`, graph/status pages) remain
+operational or convenience projections. Rolling caps may trim only those
+projection arrays (for example scheduler attempts keeps its newest 200 derived
+rows); they never write a trim back into the authoritative ledgers. Public
+paging is bounded (default 20, max 100 metadata rows; graph default 50, max
+200) and reports complete `total`, `truncated`, `nextOffset` and monotonic
+`attemptSeq`/`evidenceSeq`. `authorityCompleteness` is the pure domain verifier
+`planAuthorityCompleteness(plan)` (`domain/plan/cycle.js`): it reads only the
+immutable ledgers and pointers, ignores derived projections/paging entirely,
+and reports `complete` plus per-ledger retained/expected counts and quarantine
+totals. `mission.planDag.planRevisions.complete` and the `planAttempts` /
+`planEvidence` totals/sequence pointers are the public completeness signals.
+Legacy absence is reported explicitly (`legacy.revisions|attempts|evidence`) and
+is never treated as complete or fabricated as empty history.
+
+**Cycle close and archive.** The existing campaign lifecycle closes the cycle
+when the scheduler workflow reaches `completed` (all nodes merged/abandoned/
+completed-survey). In that same state-lock transaction the tick:
+
+1. if reconciliation is about to record authority with tick-local timestamps
+   (for example an attempt settlement at `now`, or an in-place recovery
+   observation `observedAt`/`recordedAt`), first commits that reconciled draft
+   to `state.json` while authority is still hot and the cycle is still open
+   (workflow `completed`, complete ledgers retained, no archive yet). This
+   makes the closing payload deterministic with respect to the state a retry
+   will load instead of hashing volatile draft timestamps;
+2. builds one immutable archive document from that complete committed authority
+   snapshot: `{ archiveVersion:1, kind:"plan-cycle", archiveId:
+   "plan-cycle-<seq>", cycleSeq, planRevision, closedAt, authority:{
+   planRevision, revisionLog?, attemptLog?, attemptSeq?, evidenceLog?,
+   evidenceSeq?, legacyResolutions? }, authorityDigest }` where
+   `authorityDigest` is the canonical SHA-256 digest of the entire authority
+   payload, and commits it atomically to
+   `<state-dir>/archive/plan-cycles/<archiveId>.json` (temp file + fsync +
+   rename). First commit wins: the archive adapter returns an identical
+   existing document without rewriting it and refuses a genuinely different
+   payload for the same cycle id rather than overwriting history;
+3. only after that archive commit, removes the authoritative payload fields
+   from the hot `state.plan` and commits the compact pointer
+   `plan.cycle = { seq, status:"closed", openedAt, closedAt, archiveId,
+   archiveDigest }`. The terminal-mission archive (`archive/index.json`,
+   `archive/<year>.json`) is untouched and fully compatible.
+
+If the archive row is disabled or its write fails, the complete authority stays
+hot (nothing is trimmed or marked closed) and a later tick retries archival. A
+crash before the archive rename leaves the complete reconciled hot snapshot in
+`state.json` (a fresh reopen reads that complete history; the next tick derives
+the archive from the committed state). A crash after the archive commit but
+before the compact state write leaves committed hot authority whose revision
+and digest equal the archive document exactly: on retry the tick adopts that
+validated archive byte-for-byte and compacts without re-running observation
+reconciliation, so a later tick time can never create a conflicting payload.
+A crash after the compact state commit leaves the closed pointer plus the
+complete archive. Re-running the closing tick on a closed cycle is a strict
+no-op with no revision bump, duplicate row or archive rewrite.
+
+An already committed archive is never overwritten or silently extended. If a
+legitimate late record lands on the still-hot authority after an archive-only
+crash (for example a late conflicting completion appends quarantine while the
+cycle was not yet marked closed), the retry keeps the old archive immutable
+and archives the complete current authority as the next cycle id
+(`plan-cycle-<N+1>`, pointer `seq` advanced, `reopenedFrom` naming the prior
+immutable archive). No record is lost, duplicated or renumbered.
+
+**Readback, reopen and legal extension.** `plan.cycle.status:"closed"` means
+the archive is the sole authority copy. Public `mission.planDag` /
+`mission.schedulerStatus` reads (including replay by `revision` or `attemptId`,
+`stopGates`, recovery and provenance derivations) transparently load and verify
+the archived document in memory, returning identical revisions, attempts,
+ownership history, fences, confirmed-stop evidence, quarantine records,
+terminal receipts and evidence links with no disk write. Missing, truncated or
+digest-mismatched archive authority fails closed (`state-corrupt`), never
+returning an empty/partial cycle.
+
+Every other authority-bearing read hydrates the same validated archive in
+memory (no write): merge/preflight gates and merge preparation (fenced attempts,
+bound review/acceptance/evidence, plan-review gate), completion and review
+admission, manual-spawn/takeover/wake/recovery preflights, confirm-stop target
+observation and read-side scheduler planning.
+
+The next legal plan revision (an accepted `mission.hotEdit` or `mission.plan`
+that extends the closed campaign) reloads and verifies the complete archived
+authority into the locked draft **before** appending anything. It then advances
+`plan.cycle` to `{ seq: previous+1, status:"open", openedAt, reopenedFrom:
+previousArchiveId }`; the prior archive stays immutable. Revision numbering
+continues at prior max+1 with `previousRevision` linked to prior max; attempt
+ids/sequences and evidence ids/sequences continue after prior maxima (never
+reused or reset); prior records remain byte-for-byte equal with no duplicates,
+loss, renumbering or gaps. Refused/stale edits, or a crash before the atomic
+extension write, leave the closed state and archive byte-identical. Replaying
+an already-accepted extension is refused by CAS with no write.
+
+**Late records and mutations after close.** Under the state lock, every
+authority-mutating path reloads (and validates) the closed cycle's archived
+authority and opens the next cycle sequence before appending anything:
+completion/review arbitration including quarantine-only refusals, stop fencing,
+cancellation-outcome annotations, confirmed-stop evidence, operator ownership
+choices, legacy resolutions, unlaunched-attempt cancellation, plan-review
+evidence and human pass/revise/reject, hot edits and new plans, manual
+acquisition/takeover/failure settlement and wake/resume/rollback settlements,
+operational attempt link/settle/reconcile and entity-death writes, merge
+authorization evidence, evidence-run/test/red-proof/out-of-band-check receipts,
+and acceptance evidence. Only an actual durable plan link reopens a closed
+cycle: membership in the retained plan graph, an archived attempt for the
+mission, or a non-empty `planAttemptId` stamped by plan ownership. A generic
+operational `requestId`/request token or the manual-spawn `planActor` flag is
+not a plan link. Unrelated non-plan completion, review, merge, spawn
+begin/outcome, death, release/reap, roster-sweep and reconciliation writes
+therefore keep the closed pointer compact with no hot authority and never
+create a duplicate `plan-cycle-<N+1>`. The closed epoch's archive stays
+immutable; the new record is persisted in the reopened cycle with all prior
+records restored once (no duplicates, loss, reset or renumbering), and a later
+closing tick archives the reopened cycle as the next immutable archive.
+
+Operations that append nothing (an identical accepted duplicate returns its
+recorded receipt, an identical operator choice returns its duplicate receipt, a
+stale/refused request) write no state: the compact closed pointer and archive
+bytes stay untouched and the cycle remains closed. A late conflicting
+completion/review on an archived terminal/fenced attempt is refused and its
+quarantine record is retained on the archived attempt in the reopened cycle.
+An operator choice for an archived attempt is resolved against that attempt:
+same-action repeats return their receipt; a new choice that the domain refuses
+(for example a terminal archived mission) fails with its real domain reason
+(`plan-node-terminal`, `plan-attempt-not-held`, …), never a misleading
+"not retained"/missing-attempt refusal. A scheduler tick on a closed cycle is a
+strict no-op that never reads or writes the stripped hot plan; unrelated
+non-plan legacy work leaves the closed cycle compact and untouched.
+
+**Schema, legacy and surface decision (2026-12-30).** `SCHEMA_VERSION` stays
+`5` and `PLAN_SCHEMA_VERSION` stays `1`: `plan.cycle` is one optional additive
+record on the existing plan slice, validated fail-closed on every load/write
+(unknown fields, bad status/sequence/id/digest/times, closed cycle with any
+authoritative field still hot, or open cycle carrying archive fields are
+rejected). No migration is needed. Legacy state without `revisionLog`,
+`attemptLog` or `evidenceLog` closes to an archive skeleton carrying only
+`planRevision` and explicit absence; reads show legacy totals 0 with
+`complete:false`/`unretainedEarlierRevisions`; a later extension starts its
+retained revision log at its own next revision and never fabricates earlier
+revisions, attempts, stops or owners. `types/index.d.ts` declares
+`PlanCycleRecord`, `PlanCycleAuthority`, `PlanCycleArchiveDocument` and
+`PlanAuthorityCompleteness`; `PlanStateRecord.cycle` carries the optional
+pointer. #453 adds no model-facing tool, config key, feature flag, approval or
+gate change. `mission.planDag.plan.cycle` appears only once a cycle pointer
+exists (closed or reopened), so legacy/first-open output stays within the same
+Host budget. The measured `scripts/surface-baseline.json` values are unchanged
+(no description/tool schema bytes changed).
+
 ## Limits, migration and known boundaries
 
 - The Host live reviewer activation path (`host/scheduler-runtime.js`) uses

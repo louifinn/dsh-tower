@@ -30,7 +30,7 @@ import { blocker } from '../domain/shapes/blockers.js'
 import { validateState } from '../domain/state.js'
 import { closeTurnInState } from './turns.js'
 import { duplicateAttemptTokenError, findAttemptByRequestId, normalizeRequestId, rememberAttemptToken, updateAttemptToken } from './attempt-tokens.js'
-import { linkOperationalAttemptToPlan, linkPlanAttemptChild, settleOperationalPlanAttempt } from './plan-attempt-links.js'
+import { linkOperationalAttemptToPlan, linkPlanAttemptChild, restoreClosedPlanAuthorityForOpenAttempts, restoreClosedPlanAuthorityForTargets, settleOperationalPlanAttempt } from './plan-attempt-links.js'
 import { attachManualPlanOwnershipToOperational } from './plan-ownership.js'
 /** Keep the ledger bounded without ever discarding an attempt still in flight. */
 export const ATTEMPT_HISTORY_LIMIT = 500
@@ -263,6 +263,7 @@ export async function beginAttempt(tower, input) {
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const now = Date.now()
+    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: input.missionId }) // #453/R499: node membership only; no planActor/requestId link
     const record = beginAttemptInState(state, input, now)
     attachManualPlanOwnershipToOperational(state, record, input, tower.config, now)
     state.revision += 1
@@ -575,6 +576,7 @@ export async function recordAttemptDeath(tower, input = {}) {
       if (agentId) attempt.agentId = agentId
     }
     const now = Date.now()
+    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: attempt.missionId, planAttemptId: attempt.planAttemptId }) // #453/R499: node or durable planAttemptId only; no requestId link
     if (!isOpenAttempt(attempt)) {
       // Idempotency by attemptId: the record is already closed, so no second
       // message and no second activity row may be written.
@@ -734,7 +736,7 @@ function disappearanceCause(row) {
 export async function reconcileAttempts(tower, input = {}) {
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
-    const now = Date.now()
+    const now = Date.now(); await restoreClosedPlanAuthorityForOpenAttempts(tower, state, { now }) // #453
     const resolved = resolveObservedAttempts(state, { ...input, now })
     if (resolved.length === 0) return { resolved: [], messages: [] }
     state.revision += 1

@@ -17,11 +17,9 @@ import { TowerToolError } from '../errors.js'
 import { isTowerRole } from '../roles.js'
 import {
   PLAN_ATTEMPT_CODE_MAX,
-  PLAN_ATTEMPT_EVIDENCE_REFS_MAX,
   PLAN_ATTEMPT_ID_MAX,
   PLAN_ATTEMPT_OWNERS,
   PLAN_ATTEMPT_QUARANTINE_KINDS,
-  PLAN_ATTEMPT_QUARANTINE_MAX,
   PLAN_ATTEMPT_TERMINAL_OUTCOMES,
   PLAN_ATTEMPT_TOKEN_MAX,
   PLAN_ATTEMPT_VALUE_MAX,
@@ -123,7 +121,8 @@ function fenceError(fence, where) {
 /** @param {unknown} refs @param {string} where @returns {string | null} */
 function evidenceRefsError(refs, where) {
   if (!Array.isArray(refs)) return `${where} is not an array`
-  if (refs.length > PLAN_ATTEMPT_EVIDENCE_REFS_MAX) return `${where} exceeds ${PLAN_ATTEMPT_EVIDENCE_REFS_MAX} bounded references`
+  // #453: accepted evidence refs are retained complete. Only each opaque ref's
+  // own bounded length is validated; there is no rolling count cap.
   for (let index = 0; index < refs.length; index += 1) {
     if (bounded(refs[index], PLAN_ATTEMPT_ID_MAX) === null) return `${where}[${index}] is invalid`
   }
@@ -160,7 +159,8 @@ function receiptError(receipt, attempt, where) {
 /** @param {unknown} quarantine @param {string} where @returns {string | null} */
 function quarantineError(quarantine, where) {
   if (!Array.isArray(quarantine)) return `${where} is not an array`
-  if (quarantine.length > PLAN_ATTEMPT_QUARANTINE_MAX) return `${where} exceeds ${PLAN_ATTEMPT_QUARANTINE_MAX} immutable entries`
+  // #453: quarantine records are immutable authority and are never capped,
+  // evicted or trimmed by count while the cycle is open or archived.
   for (let index = 0; index < quarantine.length; index += 1) {
     const entry = quarantine[index]
     const at = `${where}[${index}]`
@@ -402,7 +402,8 @@ export function appendPlanAttemptQuarantineInState(state, attemptId, input) {
   const detail = nonEmpty(input?.detail) ? clip(input.detail, PLAN_ATTEMPT_VALUE_MAX) : undefined
   const same = existing.find((entry) => entry.kind === kind && entry.reportedOutcome === reportedOutcome && entry.actor === actor && entry.ref === ref && entry.requestDigest === requestDigest)
   if (same) return { attempt, changed: false, duplicate: true, record: same }
-  if (existing.length >= PLAN_ATTEMPT_QUARANTINE_MAX) return { attempt, changed: false, duplicate: false, record: null }
+  // #453: no count cap. Every distinct late/conflicting record is appended and
+  // retained as authority for the whole open cycle and its archive.
   const record = {
     seq: existing.length + 1,
     at: nonNegative(input?.at) ? Number(input.at) : 0,
@@ -507,7 +508,8 @@ export function arbitratePlanAttemptTerminalInState(state, input) {
   const current = currentNonTerminalAttempt(state, attempt.missionId, attempt)
   if (!current || current.attemptId !== attempt.attemptId) return { attempt, changed: false, status: 'stale' }
   const ownerAtTerminal = attempt.owner
-  const evidenceRefs = Array.isArray(input.evidenceRefs) ? input.evidenceRefs.filter((entry) => bounded(entry, PLAN_ATTEMPT_ID_MAX)).slice(0, PLAN_ATTEMPT_EVIDENCE_REFS_MAX) : []
+  // #453: accepted evidence links are retained complete; never slice to a cap.
+  const evidenceRefs = Array.isArray(input.evidenceRefs) ? input.evidenceRefs.filter((entry) => bounded(entry, PLAN_ATTEMPT_ID_MAX)) : []
   const receipt = {
     receiptId: `plan-terminal-${attempt.seq}`,
     attemptId: attempt.attemptId,

@@ -34,6 +34,8 @@ export function createDefaultDeps(overrides = {}) {
       readIndex: archive.readArchiveIndex,
       readEntry: archive.readArchivedEntry,
       writeEntries: archive.writeArchiveEntries,
+      readPlanCycle: archive.readPlanCycle,
+      writePlanCycle: archive.writePlanCycle,
     },
     ownership: {
       assertOwnership: ownership.assertOwnership,

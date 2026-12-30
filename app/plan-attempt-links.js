@@ -6,6 +6,7 @@ import {
   linkPlanAttemptRuntimeInState,
   settlePlanAttemptFromOperationalInState,
 } from '../domain/plan/attempts.js'
+export { restoreClosedPlanAuthorityForOpenAttempts, restoreClosedPlanAuthorityForTargets } from './plan-cycle.js'
 
 /**
  * Link a newly started operational attempt that carries a scheduler launch's

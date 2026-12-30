@@ -44,6 +44,8 @@ import {
 } from '../domain/plan/evidence.js'
 import { runPlanReviewRound } from './plan-review.js'
 import { withPlanActionGate } from './plan-action-gate.js'
+import { archiveClosedPlanCycle, findCommittedCloseArchive, planCycleClosed, restoreClosedPlanAuthority } from './plan-cycle.js'
+import { closePlanCycle } from '../domain/plan/cycle.js'
 import { isWorkerRole, isReviewerRole } from '../domain/roles.js'
 
 /** Internal scheduler action-failure codes recorded durably (data, never thrown tool codes). */
@@ -171,6 +173,48 @@ export async function tickScheduler(tower, options = {}) {
       phase = { skipped: 'no-plan', actions: [], changed: false, summary: 'no plan revision exists; a legacy state is never auto-spawned by an upgrade' }
       return
     }
+    // #453: a closed cycle keeps only the compact archive pointer hot. The
+    // authority lives in the verified archive and is reloaded by the legal
+    // extension/mutation paths; automatic reconciliation never reads or writes
+    // the stripped hot plan. A closed tick is a strict no-op.
+    if (planCycleClosed(state)) {
+      phase = { skipped: 'plan-cycle-closed', actions: [], changed: false, planRevision: state.plan.revision, stateRevision: state.revision, summary: 'plan campaign cycle is closed and archived; automatic scheduling resumes only after a legal extension reopens it' }
+      return
+    }
+    // #453 crash recovery: the closing phase persisted the reconciled hot
+    // authority BEFORE writing the archive. If the archive then committed and
+    // the process died before the compact state write, the committed hot
+    // snapshot is provably the archive's exact authority: adopt the validated
+    // document and compact now instead of re-running observation reconciliation
+    // that would derive different timestamps. No record is added, dropped or
+    // rewritten; the archive bytes are never touched.
+    const committedClose = await findCommittedCloseArchive(tower, state)
+    if (committedClose) {
+      const recovered = structuredClone(state)
+      closePlanCycle(recovered.plan, {
+        document: committedClose.document,
+        openedAt: isPlainObject(recovered.plan.cycle) && Number.isFinite(recovered.plan.cycle.openedAt)
+          ? recovered.plan.cycle.openedAt
+          : Number.isFinite(recovered.scheduler?.workflow?.startedAt)
+            ? recovered.scheduler.workflow.startedAt
+            : now,
+      })
+      recovered.revision = (Number.isInteger(recovered.revision) ? recovered.revision : 0) + 1
+      recovered.updatedAt = now
+      validateState(recovered, tower.paths.state)
+      await tower.writeState(recovered, held)
+      phase = {
+        changed: true,
+        actions: [],
+        planRevision: recovered.plan.revision,
+        stateRevision: recovered.revision,
+        planCycleArchive: { archived: true, archiveId: committedClose.document.archiveId, replay: true, adopted: true },
+        decision: isPlainObject(state.scheduler?.lastDecision) ? structuredClone(state.scheduler.lastDecision) : null,
+        attention: [],
+        summary: 'adopted the committed plan cycle archive and compacted hot authority after restart',
+      }
+      return
+    }
     const explicitMerge = (Array.isArray(state.jobs) ? state.jobs : []).find((job) => job && job.kind === 'merge' && job.status === 'running')
     if (explicitMerge) {
       phase = { skipped: 'merge-job-running', actions: [], changed: false, planRevision: state.plan.revision, stateRevision: state.revision, summary: `explicit merge job ${String(explicitMerge.id ?? '')} is in flight; automatic scheduler waits for its settlement` }
@@ -207,35 +251,71 @@ export async function tickScheduler(tower, options = {}) {
         // Automatic notices are projected from already-durable conditions.
       }
     }
-    const changed = reconciled.changed || evaluated.changed || eventRows.length > 0
+    // #453: the existing campaign lifecycle closes the cycle when the workflow
+    // reaches `completed`. Reconciliation authority writes (settlement and
+    // recovery timestamps) are first committed to state.json while authority
+    // is still hot; the complete authoritative ledger is then archived from
+    // that committed snapshot and only the compact pointer remains hot.
+    // Archive failure leaves complete authority hot; a committed archive whose
+    // compact write crashed is adopted on retry without re-deriving history.
+    const planCycleArchive = await archiveClosedPlanCycle(tower, draft, { now, committedState: state, held })
+    // The workflow lifecycle transition itself is a durable change even when
+    // the tick changes no scheduler projection (for example the final node was
+    // merged by another path). This also persists `completed` with complete hot
+    // authority when the archive write fails, so a later tick can retry.
+    const workflowBefore = isPlainObject(state.scheduler?.workflow) ? state.scheduler.workflow : null
+    const workflowAfter = isPlainObject(draft.scheduler?.workflow) ? draft.scheduler.workflow : null
+    const workflowChanged = JSON.stringify(workflowBefore) !== JSON.stringify(workflowAfter)
+    const changed = reconciled.changed || evaluated.changed || eventRows.length > 0 || workflowChanged || planCycleArchive.archived === true || planCycleArchive.phaseCommitted === true
     if (!changed) {
-      phase = { changed: false, actions: [], skipped: 'unchanged', planRevision: draft.plan.revision, stateRevision: draft.revision, summary: 'tick made no change; the same revision never spawns twice' }
+      phase = { changed: false, actions: [], skipped: 'unchanged', planRevision: draft.plan.revision, stateRevision: draft.revision, summary: 'tick made no change; the same revision never spawns twice', ...(planCycleArchive.error ? { planCycleArchiveError: planCycleArchive.error } : {}) }
+      return
+    }
+    const lines = [...reconciled.activity, ...evaluated.activity]
+    for (const condition of allAttention) {
+      if (String(condition.kind).startsWith('plan-review')) continue
+      lines.push(`scheduler attention: ${condition.kind}${condition.missionId ? ` ${condition.missionId}` : ''} — ${condition.summary}`)
+    }
+    const appendTickActivity = async () => {
+      if (lines.length > 0 || evaluated.changed) {
+        const text = lines.length > 0 ? lines.join('; ') : `scheduler tick: ${evaluated.decision?.summary ?? 'projection updated'}`
+        await tower.appendActivity({
+          at: now,
+          type: 'scheduler',
+          planRevision: draft.plan.revision,
+          text: boundPlanText(text, 1000),
+          ...(eventRows.length > 0 ? { eventIds: eventRows.map((row) => row.id) } : {}),
+        })
+      }
+    }
+    if (planCycleArchive.phaseCommitted === true && planCycleArchive.archived !== true) {
+      // The reconciled pre-close phase already persisted this exact draft;
+      // only the archive write failed. Do not write the same revision twice.
+      await appendTickActivity()
+      phase = {
+        changed: true,
+        actions: evaluated.actions,
+        planRevision: draft.plan.revision,
+        stateRevision: draft.revision,
+        ...(planCycleArchive.error ? { planCycleArchiveError: planCycleArchive.error } : {}),
+        decision: evaluated.decision,
+        attention: allAttention.map((condition) => ({ key: condition.key, kind: condition.kind, ...(condition.missionId ? { missionId: condition.missionId } : {}) })),
+        summary: evaluated.decision?.summary ?? 'scheduler projection updated',
+      }
       return
     }
     draft.revision = (Number.isInteger(draft.revision) ? draft.revision : 0) + 1
     draft.updatedAt = now
     validateState(draft, tower.paths.state)
     await tower.writeState(draft, held)
-    const lines = [...reconciled.activity, ...evaluated.activity]
-    for (const condition of allAttention) {
-      if (String(condition.kind).startsWith('plan-review')) continue
-      lines.push(`scheduler attention: ${condition.kind}${condition.missionId ? ` ${condition.missionId}` : ''} — ${condition.summary}`)
-    }
-    if (lines.length > 0 || evaluated.changed) {
-      const text = lines.length > 0 ? lines.join('; ') : `scheduler tick: ${evaluated.decision?.summary ?? 'projection updated'}`
-      await tower.appendActivity({
-        at: now,
-        type: 'scheduler',
-        planRevision: draft.plan.revision,
-        text: boundPlanText(text, 1000),
-        ...(eventRows.length > 0 ? { eventIds: eventRows.map((row) => row.id) } : {}),
-      })
-    }
+    await appendTickActivity()
     phase = {
       changed: true,
       actions: evaluated.actions,
       planRevision: draft.plan.revision,
       stateRevision: draft.revision,
+      ...(planCycleArchive.archived ? { planCycleArchive: { archived: true, archiveId: planCycleArchive.archiveId, replay: planCycleArchive.replay === true, ...(planCycleArchive.promoted === true ? { promoted: true } : {}), ...(planCycleArchive.phaseCommitted === true ? { phaseCommitted: true } : {}) } } : {}),
+      ...(planCycleArchive.error ? { planCycleArchiveError: planCycleArchive.error } : {}),
       decision: evaluated.decision,
       attention: allAttention.map((condition) => ({ key: condition.key, kind: condition.kind, ...(condition.missionId ? { missionId: condition.missionId } : {}) })),
       summary: evaluated.decision?.summary ?? 'scheduler projection updated',
@@ -365,6 +445,11 @@ export async function claimScheduledAction(tower, action, options = {}) {
   let staleText = null
   await tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: a pending claim/rollback may append a scheduled plan attempt or
+    // settle one. A closed cycle reloads its complete archived authority under
+    // the state lock first; a pure refusal writes nothing and leaves the
+    // compact closed pointer on disk untouched.
+    await restoreClosedPlanAuthority(tower, state, { now })
     const pending = Array.isArray(state.scheduler?.pending) ? state.scheduler.pending.find((entry) => entry && entry.actionId === actionId) : null
     const blocker = scheduledActionBlocker(state, action, tower.config ?? {})
     if (blocker) {
@@ -504,6 +589,9 @@ export async function recordSchedulerActionFailure(tower, input) {
   return tower.withStateLock(async (_paths, held) => {
     const draft = await tower.load()
     if (!isPlainObject(draft.plan)) return { recorded: false, reason: 'no-plan' }
+    // #453: failure settlement appends to the authoritative attempt ledger, so
+    // a closed cycle reloads its archived authority under this lock first.
+    await restoreClosedPlanAuthority(tower, draft, { now })
     const scheduler = ensureSchedulerState(draft, now)
     const pending = scheduler.pending.find((entry) => entry.actionId === actionId)
     if (!pending) return { recorded: false, reason: 'unknown-or-settled-action', actionId }

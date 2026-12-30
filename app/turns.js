@@ -18,6 +18,7 @@ import { TowerToolError } from '../domain/errors.js'
 import { validateState } from '../domain/state.js'
 import { TURN_OUTCOMES, TURN_REASONS } from '../domain/state/schema.js'
 import { linkPlanAttemptRuntimeInState } from '../domain/plan/attempts.js'
+import { restoreClosedPlanAuthorityForNodes } from './plan-cycle.js'
 
 /**
  * Keep the ledger bounded without ever discarding a turn that is still open:
@@ -250,6 +251,10 @@ export async function openTurn(tower, input) {
   return tower.withStateLock(async (/** @type {any} */ _paths, /** @type {any} */ held) => {
     const state = await tower.load()
     const at = Number.isFinite(input.at) ? input.at : Date.now()
+    // #453: opening a turn may link an archived active plan attempt's runtime
+    // identity. Reload/reopen closed authority for plan-bearing missions first;
+    // non-plan turns leave a closed cycle compact.
+    await restoreClosedPlanAuthorityForNodes(tower, state, { now: at }, input.missionId)
     const turn = openTurnInState(state, input, at)
     state.revision = (state.revision ?? 0) + 1
     state.updatedAt = at

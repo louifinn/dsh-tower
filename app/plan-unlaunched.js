@@ -11,6 +11,7 @@ import { validateState } from '../domain/state.js'
 import { PLAN_ATTEMPT_ID_MAX } from '../domain/plan/attempts.js'
 import { cancelUnlaunchedPlanAttemptInState } from '../domain/plan/unlaunched.js'
 import { planClockNow } from './plan-terminals.js'
+import { restoreClosedPlanAuthority } from './plan-cycle.js'
 
 /**
  * @param {{ attemptId: string, callRef?: unknown, actor?: any }} input
@@ -37,6 +38,9 @@ export async function cancelUnlaunchedPlanAttempt(tower, input) {
   const ref = unlaunchedRef({ ...input, actor: input?.actor })
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: an explicit cancellation appends to the authenticated attempt
+    // ledger; a closed cycle reloads its archived authority under the lock first.
+    await restoreClosedPlanAuthority(tower, state, { now: at })
     const result = cancelUnlaunchedPlanAttemptInState(state, {
       attemptId: input?.attemptId,
       actor: input?.actor,

@@ -49,5 +49,16 @@ export const PLAN_ATTEMPT_QUARANTINE_KINDS = Object.freeze([
   'late-review-verdict', 'late-evidence', 'late-acceptance', 'late-merge',
   'conflicting-terminal', 'stale-or-non-owning',
 ])
+/**
+ * Historical value of the pre-#453 terminal-receipt evidence-reference cap.
+ * #453 removed the count cap: accepted evidence refs are retained complete and
+ * never silently dropped. The export remains only for compatibility with
+ * callers that interpreted the old numeric bound.
+ */
 export const PLAN_ATTEMPT_EVIDENCE_REFS_MAX = 16
+/**
+ * Historical value of the pre-#453 quarantine cap. #453 removed it completely:
+ * quarantine history is append-only and retained for the whole cycle/archive
+ * regardless of record count. Exported only so existing imports keep working.
+ */
 export const PLAN_ATTEMPT_QUARANTINE_MAX = 100

@@ -27,6 +27,7 @@ import {
 import { latestWorkerPlanAttempt } from '../domain/plan/attempts.js'
 import { surveyStaleWarnings } from './freshness.js'
 import { resolveBaseTip } from './landing.js'
+import { hydrateClosedPlanForRead } from './plan-cycle.js'
 
 /**
  * @typedef {{ status: string, path: string, origPath: string | null }} GitPathChange
@@ -86,7 +87,11 @@ export async function dirtyPaths(tower) {
 }
 
 export async function evaluateGate(tower, input) {
-    const state = await tower.load()
+    // #453: gate evaluation is authoritative over the archived plan history of
+    // a closed cycle (fenced attempts, bound review/acceptance/evidence and
+    // plan-review passes). Rehydrate it in memory for this read so a closed
+    // cycle never downgrades to legacy gate rules.
+    const state = await hydrateClosedPlanForRead(tower, await tower.load())
     let mission = state.missions.find((entry) => entry.id === input.missionId)
     let archivedEntry = null
     if (!mission) {

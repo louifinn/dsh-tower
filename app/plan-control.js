@@ -8,6 +8,7 @@
 // @ts-check
 import { TowerToolError } from '../domain/errors.js'
 import { withPlanActionGate } from './plan-action-gate.js'
+import { hydrateClosedPlanForRead, restoreClosedPlanAuthority } from './plan-cycle.js'
 import { validateState } from '../domain/state.js'
 import { applyHotEdit } from '../domain/plan/edit.js'
 import { appendPlanRevision, canonicalPlanSnapshot } from '../domain/plan/revisions.js'
@@ -164,8 +165,11 @@ function planReviewView(state, config) {
  */
 export async function readPlanDag(tower, input = {}, options = {}) {
   const state = await tower.load({ persist: false })
+  // #453: a closed campaign cycle keeps only a compact archive pointer hot;
+  // public reads rehydrate the complete archived authority in memory.
+  const readable = await hydrateClosedPlanForRead(tower, state)
   const operator = Object.hasOwn(options, 'actor') ? isTowerRole(options.actor?.role) : true
-  const view = planReadView(state, {
+  const view = planReadView(readable, {
     config: tower.config,
     offset: Number.isInteger(input.offset) ? input.offset : 0,
     limit: Number.isInteger(input.limit) ? input.limit : 50,
@@ -194,8 +198,9 @@ export async function readPlanDag(tower, input = {}, options = {}) {
 /** Pure read: compact scheduler status (no graph pages). */
 export async function readSchedulerStatus(tower, input = {}, options = {}) {
   const state = await tower.load({ persist: false })
+  const readable = await hydrateClosedPlanForRead(tower, state)
   const operator = Object.hasOwn(options, 'actor') ? isTowerRole(options.actor?.role) : true
-  const view = planReadView(state, { config: tower.config, offset: 0, limit: 1, includeGraph: false, operator, actor: options.actor ?? null })
+  const view = planReadView(readable, { config: tower.config, offset: 0, limit: 1, includeGraph: false, operator, actor: options.actor ?? null })
   return {
     stateRevision: Number.isInteger(state.revision) ? state.revision : 0,
     plan: view.plan,
@@ -228,6 +233,11 @@ async function hotEditPlanBody(tower, input, options = {}) {
   const now = Number.isFinite(options.now) ? Number(options.now) : Date.now()
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: a legal edit is an extension of a closed campaign cycle only after
+    // its complete archived authority is reloaded into this locked draft. The
+    // archive reader validates the digest/pointer and fails closed; nothing is
+    // appended or persisted on refusal.
+    await restoreClosedPlanAuthority(tower, state, { now })
     const knownTerminalIds = await archivedIdsFor(tower, state)
     const result = applyHotEdit(state, input, {
       now,
@@ -368,6 +378,9 @@ async function requestPlanReviewBody(tower, input = {}) {
     if (!isPlainObject(draft.plan) || !Number.isInteger(draft.plan.revision) || draft.plan.revision < 1) {
       throw new TowerToolError('plan-review-blocked', 'no plan revision exists to review yet; record a plan with mission.plan or mission.hotEdit first')
     }
+    // #453: review projection validates the pass against authoritative
+    // plan-review evidence; reload/reopen a closed cycle's archived authority.
+    await restoreClosedPlanAuthority(tower, draft, { now })
     const plan = ensurePlanState(draft, now)
     if (input.expectedRevision !== undefined) {
       if (!Number.isInteger(input.expectedRevision) || input.expectedRevision !== plan.revision) {

@@ -2938,6 +2938,78 @@ export type PlanGateBinding =
       mergeAuthorization: null | { evidenceId: string; reviewedCommit: string; source: 'scheduler' | 'manual'; at: number }
     }
 
+/**
+ * #453: optional compact plan campaign-cycle pointer on schema v5 (additive,
+ * no schema bump/migration). While `open` the complete authoritative ledgers
+ * stay in `PlanStateRecord`. When the existing scheduler workflow completes,
+ * `closed` records only the archive reference/digest after the complete
+ * authority was moved to `archive/plan-cycles/<archiveId>.json`; a legal
+ * extension (or an authority mutation such as a late quarantine after close)
+ * reloads that archive before opening the next `seq` with `reopenedFrom`.
+ * `reopenedFrom` also links a promoted next-cycle archive created when a
+ * legitimate late record landed on still-hot authority after an archive-only
+ * crash; the prior archive stays immutable in both cases.
+ */
+export interface PlanCycleRecord {
+  seq: number
+  status: 'open' | 'closed'
+  openedAt: number
+  closedAt?: number
+  archiveId?: string
+  archiveDigest?: string
+  reopenedFrom?: string
+}
+
+/**
+ * #453: complete authoritative payload moved as one immutable unit for a plan
+ * cycle. Present fields are copied verbatim; absent fields are explicit legacy
+ * absence (never fabricated as empty history).
+ */
+export interface PlanCycleAuthority {
+  planRevision: number
+  revisionLog?: PlanRevisionRecord[]
+  attemptLog?: PlanAttemptRecord[]
+  attemptSeq?: number
+  evidenceLog?: PlanEvidenceRecord[]
+  evidenceSeq?: number
+  legacyResolutions?: PlanLegacyResolutionRecord[]
+}
+
+/**
+ * #453: immutable archived plan-cycle document at
+ * `<state-dir>/archive/plan-cycles/<archiveId>.json`. `authorityDigest` is the
+ * canonical SHA-256 digest of the complete `authority` payload; readback,
+ * reopen and legal extension validate it fail-closed before trusting any row.
+ * First commit wins for an archive id: identical retry replays it, a genuinely
+ * different payload is refused, and a close whose hot authority legitimately
+ * diverged after an archive-only crash promotes the next `plan-cycle-<N+1>`.
+ */
+export interface PlanCycleArchiveDocument {
+  archiveVersion: 1
+  kind: 'plan-cycle'
+  archiveId: string
+  cycleSeq: number
+  planRevision: number
+  closedAt: number
+  authority: PlanCycleAuthority
+  authorityDigest: string
+}
+
+/**
+ * #453: pure completeness verifier result over authoritative ledgers only
+ * (`planAuthorityCompleteness(plan)` in `domain/plan/cycle.js`). It ignores
+ * scheduler/turn/display projections and paging arguments; legacy absence is
+ * explicit (`legacy.*`) and yields `complete:false`, never fabricated history.
+ */
+export interface PlanAuthorityCompleteness {
+  complete: boolean
+  legacy: { revisions: boolean; attempts: boolean; evidence: boolean }
+  revisions: { retained: number; currentRevision: number; complete: boolean }
+  attempts: { retained: number; attemptSeq: number; complete: boolean }
+  evidence: { retained: number; evidenceSeq: number; complete: boolean }
+  quarantine: { records: number; attemptsWithQuarantine: number; complete: boolean }
+}
+
 /** Additive optional `state.plan` slice (schema v5): revision, graph, review records and the #444/#445 authoritative ledgers. */
 export interface PlanStateRecord {
   revision: number
@@ -2952,14 +3024,16 @@ export interface PlanStateRecord {
   revisionLog?: PlanRevisionRecord[]
   /** #445: monotonic scheduler attempt sequence; equals retained attemptLog length and never decrements. */
   attemptSeq?: number
-  /** #445: authoritative scheduler-owned attempt history; absent on legacy states. */
+  /** #445/#448/#453: authoritative attempt history including every ownership/fence/confirmed-stop/terminal/quarantine record; absent on legacy states. */
   attemptLog?: PlanAttemptRecord[]
   /** #445: monotonic evidence sequence; equals retained evidenceLog length and never decrements. */
   evidenceSeq?: number
-  /** #445: authoritative immutable plan/node evidence bindings; absent on legacy states. */
+  /** #445/#453: authoritative immutable plan/node evidence bindings; absent on legacy states. */
   evidenceLog?: PlanEvidenceRecord[]
   /** #452: append-only explicit operator attestations resolving legacy active-unowned nodes; absent until the first resolution. */
   legacyResolutions?: PlanLegacyResolutionRecord[]
+  /** #453: optional compact campaign-cycle archive pointer; closed cycles hold no authoritative payload hot. */
+  cycle?: PlanCycleRecord
 }
 
 /** One bounded scheduler attempt summary for a mission (#263). */
