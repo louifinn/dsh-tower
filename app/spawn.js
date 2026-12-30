@@ -163,8 +163,12 @@ export async function recordSpawnOutcome(tower, input) {
       })
       return null
     }
-    const linkedOpen = (Array.isArray(state.attempts) ? state.attempts : []).some((row) => row && row.state === ATTEMPT_STATE.started && row.missionId === entry.missionId && (row.planAttemptId || row.requestId))
-    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: entry.missionId, linked: linkedOpen }) // #453
+    // #453/R499: only a durable planAttemptId (roster row or started row) or plan-node membership links; requestId never reopens.
+    const linkedPlanAttemptId = entry.planAttemptId ?? (Array.isArray(state.attempts) ? state.attempts : [])
+      .filter((row) => row && row.state === ATTEMPT_STATE.started && row.missionId === entry.missionId)
+      .map((row) => row.planAttemptId)
+      .find((id) => typeof id === 'string' && id.length > 0)
+    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: entry.missionId, planAttemptId: linkedPlanAttemptId }) // #453
     applySpawnOutcome(entry, input, now)
     // ADR 0027: persist failed/routed provenance with the outcome in the same
     // state write. A started child keeps the actual assignment it was given;
@@ -636,7 +640,7 @@ export async function releaseRosterReservation(tower, input) {
         attempt.missionId === input.missionId &&
         attempt.rosterName === entry.name
       ) {
-        await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: attempt.missionId, planAttemptId: attempt.planAttemptId, requestId: attempt.requestId }) // #453
+        await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: attempt.missionId, planAttemptId: attempt.planAttemptId }) // #453/R499: no requestId link
         endAttemptInState(state, attempt, {
           cause: DEATH_CAUSE.cancelled,
           detail: 'spawn reservation released during refusal rollback before any child was recorded; no Host launch was confirmed',

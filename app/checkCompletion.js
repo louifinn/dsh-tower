@@ -26,7 +26,7 @@ import { unverifiedCheckWarnings } from '../domain/gate.js'
 import { onlyRecordedDependencyLinkUntracked } from './dependency-links.js'
 import { settlePlanAttemptForCompletionInState } from '../domain/plan/attempts.js'
 import { appendQuarantineAndPersist, completionRequestDigest, duplicateCompletionResult, evaluateWorkerCompletionInState, recordPlanAttemptQuarantine } from './plan-terminals.js'
-import { hydrateClosedPlanForRead, restoreClosedPlanAuthority } from './plan-cycle.js'
+import { hydrateClosedPlanForRead, restoreClosedPlanAuthorityForMissionWork } from './plan-cycle.js'
 
 export { normalizeChecks }
 
@@ -407,11 +407,16 @@ async function commitCompletion(tower, input, prepared, options = {}) {
     const mission = state.missions.find((entry) => entry.id === input.missionId)
     if (!mission) throw new TowerToolError('mission-not-found', `unknown mission "${input.missionId}"`)
     // #453: a closed cycle's authoritative attempts live in its archive.
-    // Reload and reopen them under this lock before arbitration so late or
-    // conflicting reports are quarantined on the archived attempt and accepted
-    // duplicates return their recorded receipt (the reopen only persists in
-    // the same transaction if this completion actually mutates authority).
-    await restoreClosedPlanAuthority(tower, state, { now: Date.now() })
+    // Reload and reopen them under this lock ONLY when this mission is actually
+    // plan-linked (retained plan node, archived attempt, or durable roster
+    // planAttemptId); late/conflicting reports are then quarantined on the
+    // archived attempt and accepted duplicates return their recorded receipt.
+    // Non-plan legacy completion keeps the compact closed cycle for its write.
+    const reportingWorker = (state.roster ?? []).find((entry) => entry && String(entry.agentId) === String(input.agentId))
+    await restoreClosedPlanAuthorityForMissionWork(tower, state, { now: Date.now() }, {
+      missionId: mission.id,
+      planAttemptIds: [reportingWorker?.planAttemptId],
+    })
     // #448: re-arbitrate under the state lock. A fence that won after
     // preparation refuses completion with quarantine history only; an accepted
     // duplicate returns its existing receipt with zero writes/audit/evidence.

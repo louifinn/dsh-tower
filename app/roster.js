@@ -324,9 +324,11 @@ export async function recordRosterObservations(tower, { present = [], absent = [
             continue
           }
           // #453: ending a stale reservation may settle its linked durable plan
-          // attempt; reload/reopen a closed cycle's archived authority first.
+          // attempt; reload/reopen a closed cycle's archived authority first, but
+          // only for a retained plan node or a real durable planAttemptId (R499:
+          // a generic operational requestId is not a plan link).
           await restoreClosedPlanAuthorityForNodes(tower, state, { now: at }, attempt.missionId)
-          if (state.plan?.cycle?.status === 'closed' && (attempt.planAttemptId || attempt.requestId)) {
+          if (state.plan?.cycle?.status === 'closed' && typeof attempt.planAttemptId === 'string' && attempt.planAttemptId.length > 0) {
             await restoreClosedPlanAuthority(tower, state, { now: at })
           }
           endAttemptInState(
@@ -487,8 +489,10 @@ export async function recordRosterObservations(tower, { present = [], absent = [
       // #453: resolving an open operational attempt may settle its linked
       // durable plan attempt. If a closed cycle has an open plan-bound row,
       // reload/reopen its complete archived authority before reconciliation.
+      // R499: only a real planAttemptId or retained plan-node membership links;
+      // a generic operational requestId on a non-plan row stays compact.
       const openBound = (Array.isArray(state.attempts) ? state.attempts : []).some((row) => row && row.state === 'started' && (
-        Boolean(row.planAttemptId) || Boolean(row.requestId) ||
+        (typeof row.planAttemptId === 'string' && row.planAttemptId.length > 0) ||
         (Array.isArray(state.plan?.graph?.nodes) && state.plan.graph.nodes.some((node) => node && node.id === row.missionId))
       ))
       if (openBound) await restoreClosedPlanAuthority(tower, state, { now: sweptAt })

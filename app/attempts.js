@@ -263,7 +263,7 @@ export async function beginAttempt(tower, input) {
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const now = Date.now()
-    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: input.missionId, requestId: input.requestId, planBound: Boolean(input.planActor) }) // #453
+    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: input.missionId }) // #453/R499: node membership only; no planActor/requestId link
     const record = beginAttemptInState(state, input, now)
     attachManualPlanOwnershipToOperational(state, record, input, tower.config, now)
     state.revision += 1
@@ -576,7 +576,7 @@ export async function recordAttemptDeath(tower, input = {}) {
       if (agentId) attempt.agentId = agentId
     }
     const now = Date.now()
-    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: attempt.missionId, planAttemptId: attempt.planAttemptId, requestId: attempt.requestId }) // #453
+    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: attempt.missionId, planAttemptId: attempt.planAttemptId }) // #453/R499: node or durable planAttemptId only; no requestId link
     if (!isOpenAttempt(attempt)) {
       // Idempotency by attemptId: the record is already closed, so no second
       // message and no second activity row may be written.

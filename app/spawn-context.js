@@ -739,9 +739,11 @@ async function failReuseClaim(tower, input) {
     const attempt = findAttempt(state, { attemptId: input.attemptId })
     const now = Date.now()
     // #453: ending the resume attempt may settle its linked durable plan
-    // attempt; reload/reopen a closed cycle's archived authority first.
+    // attempt; reload/reopen a closed cycle's archived authority first, but only
+    // for a retained plan node or a real durable planAttemptId (R499: a generic
+    // operational requestId from a non-plan resume is not a plan link).
     await restoreClosedPlanAuthorityForNodes(tower, state, { now }, input.missionId)
-    if (state.plan?.cycle?.status === 'closed' && (attempt?.planAttemptId || attempt?.requestId)) {
+    if (state.plan?.cycle?.status === 'closed' && typeof attempt?.planAttemptId === 'string' && attempt.planAttemptId.length > 0) {
       await restoreClosedPlanAuthority(tower, state, { now })
     }
     if (row) {

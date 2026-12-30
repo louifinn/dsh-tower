@@ -32,6 +32,9 @@ const { planAuthorityCompleteness, buildPlanCycleArchiveDocument } = await impor
 const { hydrateClosedPlanForRead } = await import('../app/plan-cycle.js')
 const { evaluateWorkerCompletionInState, evaluateReviewSubmissionInState, completionRequestDigest, reviewRequestDigest, recordPlanAttemptCancellationOutcome } = await import('../app/plan-terminals.js')
 const { writePlanCycle } = await import('../adapters/archive.js')
+const { beginAttempt, recordAttemptDeath, reconcileAttempts } = await import('../app/attempts.js')
+const { releaseRosterReservation } = await import('../app/spawn.js')
+const { reapStalledReservations, sweepRoster } = await import('../app/roster.js')
 
 after(() => removeTemp(home))
 
@@ -39,8 +42,8 @@ const CONFIG = { scheduler: { enabled: true, autoMerge: false }, review: { mode:
 const OUTCOMES = ['completed', 'failed', 'interrupted', 'cancelled']
 const EVIDENCE_KINDS = ['evidence-run', 'review-verdict', 'acceptance', 'merge-authorization', 'plan-review']
 
-async function withHarness(fn) {
-  const harness = await makeTransferHarness(CONFIG)
+async function withHarness(fn, config = CONFIG) {
+  const harness = await makeTransferHarness(config)
   // The real plugin mounts archive as the tower-archive component row; this
   // lightweight Host fixture mounts the same row explicitly (as archive.test).
   registerComponent('tower-archive')
@@ -1538,5 +1541,430 @@ test('#453 first-commit-wins archive rejects a genuinely different payload for t
     assert.equal(replay.ok, true)
     assert.equal(replay.replay, true)
     assert.deepEqual(fs.readFileSync(file), originalBytes)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// R499 / F372-3 + F372-4: unrelated non-plan legacy work after a real closing
+// tick must leave the archived plan cycle compact. It never reopens/persists
+// the archived authority hot and never causes a duplicate plan-cycle-(N+1).
+// ---------------------------------------------------------------------------
+
+/** Real closing tick for a one-node plan; returns the compact closed baseline. */
+async function closeSinglePlan(harness) {
+  await planMissions(harness, [{ title: 'Closed plan anchor M1', scope: ['src/a.js'], tasks: ['a'] }])
+  await editState(harness.tower, (state, at) => {
+    const mission = state.missions.find((entry) => entry.id === 'M1')
+    mission.status = 'merged'
+    mission.mergedAt = at
+    mission.mergedCommit = 'a'.repeat(40)
+    mission.updatedAt = at
+  })
+  const ticked = await harness.tick({ now: Date.now() + 50_000, executeActions: false })
+  assert.equal(ticked.changed, true, `closing tick must commit the archive transition: ${JSON.stringify(ticked)}`)
+  assert.equal(ticked.planCycleArchive?.archiveId, 'plan-cycle-1')
+  const closed = await harness.tower.load({ persist: false })
+  assert.equal(closed.plan.cycle.status, 'closed')
+  assert.equal(closed.plan.attemptLog, undefined)
+  const file = cycleFile(harness.tower, 'plan-cycle-1')
+  assert.ok(fs.existsSync(file), 'real closing tick wrote plan-cycle-1')
+  return {
+    cycle: structuredClone(closed.plan.cycle),
+    nodes: structuredClone(closed.plan.graph.nodes),
+    planRevision: closed.plan.revision,
+    file,
+    archiveBytes: fs.readFileSync(file),
+  }
+}
+
+/**
+ * Assert the closed cycle is still the compact archive pointer: identical
+ * cycle/digest, no hot authority fields, no rewritten/duplicate archive and a
+ * still schema-valid state document.
+ */
+async function assertCycleStaysCompact(harness, baseline, label) {
+  const state = await harness.tower.load({ persist: false })
+  assert.deepEqual(state.plan.cycle, baseline.cycle, `${label}: closed cycle pointer is unchanged`)
+  for (const field of ['revisionLog', 'attemptLog', 'attemptSeq', 'evidenceLog', 'evidenceSeq', 'legacyResolutions']) {
+    assert.equal(state.plan[field], undefined, `${label}: plan.${field} stays compact (no archived authority persisted hot)`)
+  }
+  assert.deepEqual(state.plan.graph.nodes, baseline.nodes, `${label}: retained plan graph is unchanged`)
+  assert.equal(state.plan.revision, baseline.planRevision, `${label}: plan revision is unchanged`)
+  assert.deepEqual(fs.readFileSync(baseline.file), baseline.archiveBytes, `${label}: archived plan-cycle-1 bytes are byte-identical`)
+  assert.equal(fs.existsSync(cycleFile(harness.tower, 'plan-cycle-2')), false, `${label}: no duplicate plan-cycle-2 archive appears`)
+  assert.doesNotThrow(() => validateState(structuredClone(state)), `${label}: state remains schema-valid`)
+  return state
+}
+
+/** Insert one non-plan legacy mission that coexists with the closed plan. */
+async function seedLegacyMission(harness, id, scope, status = 'planned') {
+  await editState(harness.tower, (state, at) => {
+    assert.equal(state.plan.graph.nodes.some((node) => node && node.id === id), false, `${id} is not a plan node`)
+    state.missions.push({
+      id,
+      title: `Legacy non-plan ${id}`,
+      kind: 'build',
+      scope: [scope],
+      tasks: [{ text: 'legacy work', status: 'open' }],
+      deps: [],
+      context: '',
+      references: [],
+      reviewPolicy: 'required-clean',
+      reviewExemptionReason: '',
+      status,
+      owner: null,
+      blockers: [],
+      notes: [],
+      reviews: [],
+      scopeGeneration: 1,
+      createdAt: at,
+      updatedAt: at,
+    })
+  })
+}
+
+/**
+ * Real non-plan manual spawn after close (no durable plan attempt is minted),
+ * then one scoped commit and task_done through the public facade. Returns the
+ * live worker identity so the caller can complete/review/merge it.
+ */
+async function prepareLegacyWorker(harness, id, scope) {
+  await seedLegacyMission(harness, id, scope)
+  harness.subagents.setHold(true)
+  const spawned = await callFacade(harness.tools, `tower.agent.spawn(${JSON.stringify({ missionId: id, reason: `legacy non-plan fixture ${id}` })})`, harness.exec)
+  assert.equal(spawned.ok, true, spawned.output)
+  assert.equal(spawned.fields.planAttemptId, undefined, 'a non-plan manual spawn mints no durable plan attempt')
+  const state = await harness.tower.load({ persist: false })
+  const row = workerRow(state, id)
+  const mission = state.missions.find((entry) => entry.id === id)
+  assert.ok(row && mission?.worktree, 'non-plan legacy worker has a roster row and provisioned worktree')
+  assert.equal(row.planAttemptId, undefined, 'non-plan roster row carries no durable planAttemptId')
+  const filePath = path.join(mission.worktree.path, ...scope.split('/'))
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  fs.writeFileSync(filePath, `export const legacy${id} = true\n`)
+  git(mission.worktree.path, ['add', scope])
+  git(mission.worktree.path, ['commit', '-m', `legacy non-plan ${id} work`])
+  const workerExec = execForAgent(harness, row.agentId)
+  const taskDone = await callFacade(harness.tools, `tower.mission.update(${JSON.stringify({ missionId: id, taskDone: 'legacy work' })})`, workerExec)
+  assert.equal(taskDone.ok, true, taskDone.output)
+  return { row, mission, workerExec, scope }
+}
+
+test('#453 F372-3 non-plan legacy completion after a real closing tick leaves the archived cycle compact and the next tick is a no-op', async () => {
+  await withHarness(async (harness) => {
+    const baseline = await closeSinglePlan(harness)
+    const prepared = await prepareLegacyWorker(harness, 'M3', 'src/c.js')
+    await assertCycleStaysCompact(harness, baseline, 'after non-plan spawn/task_done')
+
+    const completed = await callFacade(
+      harness.tools,
+      `tower.mission.complete(${JSON.stringify({ missionId: 'M3', report: 'legacy non-plan M3 completion after close', async: false })})`,
+      prepared.workerExec,
+    )
+    assert.equal(completed.ok, true, completed.output)
+    const afterComplete = await assertCycleStaysCompact(harness, baseline, 'after non-plan completion')
+    assert.equal(afterComplete.missions.find((entry) => entry.id === 'M3').status, 'completed')
+    assert.equal(afterComplete.plan.attemptLog, undefined, 'completion wrote no plan attempt record hot')
+
+    const settledText = stateText(harness.tower)
+    const later = await harness.tick({ now: Date.now() + 200_000, executeActions: false })
+    assert.equal(later.changed, false, 'closed plan tick is a strict no-op after non-plan completion')
+    assert.equal(later.skipped, 'plan-cycle-closed')
+    assert.equal(stateText(harness.tower), settledText, 'the later tick rewrote nothing')
+    await assertCycleStaysCompact(harness, baseline, 'after the later tick')
+  })
+})
+
+test('#453 F372-3 non-plan legacy review and merge after a real closing tick stay compact and create no duplicate archive', async () => {
+  await withHarness(async (harness) => {
+    const baseline = await closeSinglePlan(harness)
+    const prepared = await prepareLegacyWorker(harness, 'M4', 'src/d.js')
+    await assertCycleStaysCompact(harness, baseline, 'after non-plan spawn/task_done')
+
+    const completed = await callFacade(
+      harness.tools,
+      `tower.mission.complete(${JSON.stringify({ missionId: 'M4', report: 'legacy non-plan M4 completion before review', async: false })})`,
+      prepared.workerExec,
+    )
+    assert.equal(completed.ok, true, completed.output)
+    await assertCycleStaysCompact(harness, baseline, 'after non-plan completion')
+
+    const verdict = {
+      missionId: 'M4',
+      status: 'clean',
+      merge: 'merge',
+      findings: [],
+      checks: [],
+      decision: 'legacy non-plan M4 reviewed after close',
+      breakGlassReason: 'fixture has no independent reviewer for non-plan legacy work',
+    }
+    const reviewed = await callFacade(harness.tools, `tower.review.submit(${JSON.stringify(verdict)})`, harness.exec)
+    assert.equal(reviewed.ok, true, reviewed.output)
+    const afterReview = await assertCycleStaysCompact(harness, baseline, 'after non-plan review')
+    assert.equal(afterReview.missions.find((entry) => entry.id === 'M4').status, 'completed')
+    assert.equal(afterReview.reviews.filter((entry) => entry.missionId === 'M4').length, 1, 'the non-plan review is persisted')
+    assert.equal(afterReview.plan.evidenceLog, undefined, 'review wrote no plan evidence record hot')
+
+    // Fixture: the fake Host reports the held non-plan activation settled.
+    // (The reservation token map is per Tower instance and the facade opens
+    // its own instance, so mark the row/attempt directly; the real
+    // recordSpawnOutcome writer is exercised in the F372-4 outcome test below.)
+    await editState(harness.tower, (state, at) => {
+      const row = state.roster.find((entry) => entry.missionId === 'M4')
+      row.state = 'inactive'
+      row.outcome = 'completed'
+      row.outcomeAt = at
+      const attempt = state.attempts.find((entry) => entry.attemptId === prepared.row.lastAttemptId)
+      assert.equal(attempt.state, 'started')
+      attempt.state = 'ended'
+      attempt.endedAt = at
+      attempt.at = at
+      attempt.cause = 'report'
+    })
+    const afterOutcome = await assertCycleStaysCompact(harness, baseline, 'after non-plan activation settled')
+    assert.equal(afterOutcome.missions.find((entry) => entry.id === 'M4').status, 'completed', 'non-plan settlement does not move the completed mission')
+
+    const merged = await callFacade(harness.tools, `tower.mission.merge(${JSON.stringify({ missionId: 'M4', async: false })})`, harness.exec)
+    assert.equal(merged.ok, true, merged.output)
+    assert.equal(typeof merged.fields?.mergedCommit, 'string', 'non-plan merge really landed a merge commit')
+    const afterMerge = await assertCycleStaysCompact(harness, baseline, 'after non-plan merge')
+    assert.equal(afterMerge.missions.find((entry) => entry.id === 'M4').status, 'merged')
+    assert.equal(afterMerge.mergeIntent, undefined, 'recorded merge intent was reconciled by the landed merge')
+    assert.equal(afterMerge.plan.attemptLog, undefined, 'merge wrote no plan authority hot')
+
+    const later = await harness.tick({ now: Date.now() + 250_000, executeActions: false })
+    assert.equal(later.changed, false)
+    assert.equal(later.skipped, 'plan-cycle-closed')
+    await assertCycleStaysCompact(harness, baseline, 'after the later tick')
+  }, { ...CONFIG, review: { mode: 'optional' } })
+})
+
+test('#453 F372-4 non-plan operational attempts after close stay compact across begin/end/reconcile with and without a request token', async () => {
+  await withHarness(async (harness) => {
+    const baseline = await closeSinglePlan(harness)
+    const tower = harness.tower
+    await seedLegacyMission(harness, 'M5', 'src/e.js', 'active')
+
+    // With a generic operational request token + the planActor manual spawns
+    // carry: neither is a durable plan link.
+    const withToken = await beginAttempt(tower, {
+      missionId: 'M5',
+      rosterName: 'worker-m5-token',
+      requestId: 'legacy-request-token-1',
+      planActor: { name: 'tower', role: 'tower' },
+    })
+    assert.match(withToken.attemptId, /^attempt-/)
+    assert.equal(withToken.planAttemptId, undefined, 'non-plan operational attempt has no durable planAttemptId')
+    await assertCycleStaysCompact(harness, baseline, 'after beginAttempt with request token')
+
+    // Without any token, still carrying the manual-spawn planActor flag.
+    const withoutToken = await beginAttempt(tower, {
+      missionId: 'M5',
+      rosterName: 'worker-m5-plain',
+      planActor: { name: 'tower', role: 'tower' },
+    })
+    assert.equal(withoutToken.requestId, undefined)
+    assert.equal(withoutToken.planAttemptId, undefined)
+    await assertCycleStaysCompact(harness, baseline, 'after beginAttempt without request token')
+
+    const endedToken = await recordAttemptDeath(tower, { attemptId: withToken.attemptId, cause: 'report', detail: 'legacy token attempt ended' })
+    assert.equal(endedToken.recorded, true)
+    await assertCycleStaysCompact(harness, baseline, 'after recordAttemptDeath with request token')
+    const endedPlain = await recordAttemptDeath(tower, { attemptId: withoutToken.attemptId, cause: 'report', detail: 'legacy plain attempt ended' })
+    assert.equal(endedPlain.recorded, true)
+    await assertCycleStaysCompact(harness, baseline, 'after recordAttemptDeath without request token')
+
+    // An old orphaned non-plan operational attempt carrying a requestId: the
+    // authoritative reconciliation path (ForOpenAttempts) must not reopen.
+    await seedLegacyMission(harness, 'M6', 'src/f.js', 'active')
+    const orphan = await beginAttempt(tower, {
+      missionId: 'M6',
+      rosterName: 'worker-m6-orphan',
+      requestId: 'legacy-orphan-token',
+      planActor: { name: 'tower', role: 'tower' },
+    })
+    await editState(tower, (state) => {
+      const row = state.attempts.find((entry) => entry.attemptId === orphan.attemptId)
+      row.startedAt = Date.now() - 120_000
+    })
+    await assertCycleStaysCompact(harness, baseline, 'after orphan begin/backdate')
+    const reconciled = await reconcileAttempts(tower, { authoritative: true, activity: {}, detail: 'legacy non-plan orphan observation' })
+    assert.deepEqual(reconciled.resolved, [orphan.attemptId], 'authoritative reconciliation ended the old non-plan attempt')
+    await assertCycleStaysCompact(harness, baseline, 'after reconcileAttempts')
+  })
+})
+
+test('#453 F372-4 non-plan release/reap/sweep paths after close stay compact even when the operational row carries a request token', async () => {
+  await withHarness(async (harness) => {
+    const baseline = await closeSinglePlan(harness)
+    const tower = harness.tower
+
+    // releaseRosterReservation: refused pre-flight rollback settles the started
+    // operational attempt in the same write.
+    await seedLegacyMission(harness, 'M7', 'src/g.js', 'active')
+    await editState(tower, (state, at) => {
+      state.roster = [...(state.roster ?? []), {
+        name: 'worker-m7',
+        role: 'worker',
+        missionId: 'M7',
+        state: 'reserved',
+        agentId: null,
+        reservationId: 'legacy-reservation-7',
+        reservedAt: at - 1000,
+        parentSessionId: 'owner-1',
+      }]
+    })
+    const releaseAttempt = await beginAttempt(tower, {
+      missionId: 'M7',
+      rosterName: 'worker-m7',
+      requestId: 'legacy-release-token',
+      planActor: { name: 'tower', role: 'tower' },
+    })
+    await assertCycleStaysCompact(harness, baseline, 'after release attempt begin')
+    const released = await releaseRosterReservation(tower, {
+      missionId: 'M7',
+      name: 'worker-m7',
+      reservationId: 'legacy-reservation-7',
+      attemptId: releaseAttempt.attemptId,
+    })
+    assert.equal(released.released, true, JSON.stringify(released))
+    assert.equal(released.settledAttemptId, releaseAttempt.attemptId)
+    await assertCycleStaysCompact(harness, baseline, 'after releaseRosterReservation')
+
+    // reapStalledReservations: a timed-out pre-flight reservation ends its
+    // started operational attempt and deletes the row.
+    await seedLegacyMission(harness, 'M8', 'src/h.js', 'active')
+    await editState(tower, (state, at) => {
+      state.roster.push({
+        name: 'worker-m8',
+        role: 'worker',
+        missionId: 'M8',
+        state: 'reserved',
+        agentId: null,
+        reservationId: 'legacy-reservation-8',
+        reservedAt: at - 60_000,
+        parentSessionId: 'owner-1',
+      })
+    })
+    const reapAttempt = await beginAttempt(tower, {
+      missionId: 'M8',
+      rosterName: 'worker-m8',
+      requestId: 'legacy-reap-token',
+      planActor: { name: 'tower', role: 'tower' },
+    })
+    await assertCycleStaysCompact(harness, baseline, 'after reap attempt begin')
+    const reaped = await reapStalledReservations(tower, { graceMs: 0, now: Date.now() + 1000 })
+    assert.ok(reaped.reaped.some((entry) => entry.name === 'worker-m8'), `stalled non-plan reservation was reaped: ${JSON.stringify(reaped)}`)
+    assert.ok((reaped.attempts ?? []).includes(reapAttempt.attemptId), 'reap ended the non-plan operational attempt')
+    await assertCycleStaysCompact(harness, baseline, 'after reapStalledReservations')
+
+    // sweepRoster: an authoritative catalog observation idles the non-plan row
+    // and resolves its started operational attempt in the same write.
+    await seedLegacyMission(harness, 'M9', 'src/i.js', 'active')
+    await editState(tower, (state, at) => {
+      state.roster.push({
+        name: 'worker-m9',
+        role: 'worker',
+        missionId: 'M9',
+        state: 'active',
+        agentId: 'legacy-sweep-agent',
+        parentSessionId: 'owner-1',
+        reservedAt: at - 61_000,
+        spawnedAt: at - 60_000,
+      })
+    })
+    const sweepAttempt = await beginAttempt(tower, {
+      missionId: 'M9',
+      rosterName: 'worker-m9',
+      requestId: 'legacy-sweep-token',
+      planActor: { name: 'tower', role: 'tower' },
+    })
+    await assertCycleStaysCompact(harness, baseline, 'after sweep attempt begin')
+    const swept = await sweepRoster(tower, { staleMs: 1000, activity: { 'legacy-sweep-agent': 'inactive' }, authoritative: true })
+    assert.ok((swept.idled ?? []).concat(swept.marked ?? []).includes('worker-m9'), `sweep settled the non-plan roster row: ${JSON.stringify(swept)}`)
+    assert.ok((swept.resolved ?? []).includes(sweepAttempt.attemptId), 'sweep resolved the non-plan operational attempt')
+    await assertCycleStaysCompact(harness, baseline, 'after sweepRoster')
+  })
+})
+
+test('#453 F372-4 non-plan spawn outcome after close stays compact when the operational attempt carries a request token', async () => {
+  await withHarness(async (harness) => {
+    const baseline = await closeSinglePlan(harness)
+    const tower = harness.tower
+    await seedLegacyMission(harness, 'M10', 'src/j.js', 'active')
+    await tower.reserveRoster({ missionId: 'M10', name: 'worker-m10', role: 'worker', parentSessionId: 'owner-1' })
+    const started = await beginAttempt(tower, {
+      missionId: 'M10',
+      rosterName: 'worker-m10',
+      requestId: 'legacy-outcome-token',
+      planActor: { name: 'tower', role: 'tower' },
+    })
+    await tower.recordSpawn({
+      missionId: 'M10',
+      name: 'worker-m10',
+      role: 'worker',
+      agentId: 'legacy-m10-agent',
+      parentSessionId: 'owner-1',
+    })
+    await assertCycleStaysCompact(harness, baseline, 'after reserve/begin/recordSpawn')
+    const outcome = await tower.recordSpawnOutcome({
+      missionId: 'M10',
+      name: 'worker-m10',
+      state: 'inactive',
+      detail: 'completed',
+      attemptId: started.attemptId,
+    })
+    assert.ok(outcome && outcome.state === 'inactive')
+    const after = await tower.load({ persist: false })
+    assert.equal(after.attempts.find((entry) => entry.attemptId === started.attemptId)?.state, 'ended', 'operational attempt ended by the spawn outcome')
+    await assertCycleStaysCompact(harness, baseline, 'after recordSpawnOutcome')
+  })
+})
+
+test('#453 F372-4 non-plan failed warm resume after close stays compact (reuse-claim failure path)', async () => {
+  await withHarness(async (harness) => {
+    const baseline = await closeSinglePlan(harness)
+    const tower = harness.tower
+    const prepared = await prepareLegacyWorker(harness, 'M11', 'src/k.js')
+    await assertCycleStaysCompact(harness, baseline, 'after non-plan spawn/task_done')
+
+    // The held activation is reported settled by the Host, leaving an inactive
+    // reusable row with a recorded attempt tip (facade spawn used its own Tower
+    // instance, so mark the row and its operational attempt directly).
+    await editState(tower, (state, at) => {
+      const row = state.roster.find((entry) => entry.missionId === 'M11')
+      row.state = 'inactive'
+      row.outcome = 'completed'
+      row.outcomeAt = at
+      const attempt = state.attempts.find((entry) => entry.attemptId === prepared.row.lastAttemptId)
+      assert.equal(attempt.state, 'started')
+      attempt.state = 'ended'
+      attempt.endedAt = at
+      attempt.at = at
+      attempt.cause = 'report'
+    })
+    await assertCycleStaysCompact(harness, baseline, 'after legacy worker settled')
+    // The fake Host catalog now reports the held child inactive/stopped.
+    harness.subagents.setActivity(prepared.row.agentId, 'inactive')
+    harness.liveAgents.delete(String(prepared.row.agentId))
+
+    // Warm in-place resume is claimed (new operational attempt with request
+    // token) and its Host message delivery fails => failReuseClaim rolls it back.
+    harness.subagents.state.onSendMessage = async () => { throw new Error('legacy resume delivery failed') }
+    try {
+      const resumed = await callFacade(
+        harness.tools,
+        `tower.agent.spawn(${JSON.stringify({ missionId: 'M11', context: `worker:${prepared.row.name}`, environment: 'reuse', attemptId: 'legacy-warm-resume-1', reason: 'resume legacy worker after close' })})`,
+        harness.exec,
+      )
+      assert.equal(resumed.ok, false, `failed warm resume must be refused: ${JSON.stringify(resumed)}`)
+    } finally {
+      harness.subagents.state.onSendMessage = null
+    }
+    const after = await assertCycleStaysCompact(harness, baseline, 'after failed non-plan warm resume')
+    const row = after.roster.find((entry) => entry.missionId === 'M11')
+    assert.ok(row && row.state === 'failed', 'failed warm resume records the non-plan row failed')
+    const claimed = after.attempts.find((entry) => entry.missionId === 'M11' && entry.requestId === 'legacy-warm-resume-1')
+    assert.ok(claimed && claimed.state === 'ended', 'the claimed non-plan operational attempt was closed by the failure handler')
   })
 })

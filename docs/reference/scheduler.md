@@ -2234,10 +2234,17 @@ evidence and human pass/revise/reject, hot edits and new plans, manual
 acquisition/takeover/failure settlement and wake/resume/rollback settlements,
 operational attempt link/settle/reconcile and entity-death writes, merge
 authorization evidence, evidence-run/test/red-proof/out-of-band-check receipts,
-and acceptance evidence. The closed epoch's archive stays immutable; the new
-record is persisted in the reopened cycle with all prior records restored once
-(no duplicates, loss, reset or renumbering), and a later closing tick archives
-the reopened cycle as the next immutable archive.
+and acceptance evidence. Only an actual durable plan link reopens a closed
+cycle: membership in the retained plan graph, an archived attempt for the
+mission, or a non-empty `planAttemptId` stamped by plan ownership. A generic
+operational `requestId`/request token or the manual-spawn `planActor` flag is
+not a plan link. Unrelated non-plan completion, review, merge, spawn
+begin/outcome, death, release/reap, roster-sweep and reconciliation writes
+therefore keep the closed pointer compact with no hot authority and never
+create a duplicate `plan-cycle-<N+1>`. The closed epoch's archive stays
+immutable; the new record is persisted in the reopened cycle with all prior
+records restored once (no duplicates, loss, reset or renumbering), and a later
+closing tick archives the reopened cycle as the next immutable archive.
 
 Operations that append nothing (an identical accepted duplicate returns its
 recorded receipt, an identical operator choice returns its duplicate receipt, a

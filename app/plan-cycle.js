@@ -347,28 +347,63 @@ export async function restoreClosedPlanAuthorityForNodes(tower, state, input, mi
 /**
  * Restore + reopen closed archived authority for a mutation transaction that
  * targets plan-bearing mission nodes and/or operational rows explicitly linked
- * to a durable plan attempt. Non-plan legacy work leaves a closed cycle compact.
+ * to a durable plan attempt. Only actual durable plan links count: membership
+ * in the retained plan graph, or a non-empty planAttemptId stamped by plan
+ * ownership. Generic operational request tokens and the manual-spawn
+ * `planBound` flag are NOT links and never reopen a closed cycle for non-plan
+ * work.
  * @param {any} tower
  * @param {Record<string, any>} state
  * @param {{ now: number }} input
- * @param {{ missionId?: string | null, planAttemptId?: string | null, requestId?: string | null, planBound?: boolean, linked?: boolean }} [targets]
+ * @param {{ missionId?: string | null, planAttemptId?: string | null }} [targets]
  * @returns {Promise<{ restored: boolean, archiveId?: string, cycleSeq?: number }>}
  */
 export async function restoreClosedPlanAuthorityForTargets(tower, state, input, targets = {}) {
   if (state?.plan?.cycle?.status !== 'closed') return { restored: false }
   const nodes = Array.isArray(state.plan?.graph?.nodes) ? state.plan.graph.nodes : []
   const planNode = typeof targets.missionId === 'string' && targets.missionId.length > 0 && nodes.some((node) => node && node.id === targets.missionId)
-  const linked = targets.linked === true || targets.planBound === true
-    || (typeof targets.requestId === 'string' && targets.requestId.length > 0)
-    || (typeof targets.planAttemptId === 'string' && targets.planAttemptId.length > 0)
+  const linked = typeof targets.planAttemptId === 'string' && targets.planAttemptId.length > 0
   if (!planNode && !linked) return { restored: false }
   return restoreClosedPlanAuthority(tower, state, input)
 }
 
 /**
+ * Restore + reopen closed archived authority for a mission-level transaction
+ * (completion, review, merge) only when the target is actually plan-linked:
+ * the mission is a retained plan node, the operation's durable binding carries
+ * a real archived plan attempt, or the archive retains an attempt for this
+ * mission. The archive check is read-only and tolerant so unrelated non-plan
+ * legacy work never depends on archive health and never reopens the cycle.
+ * @param {any} tower
+ * @param {Record<string, any>} state raw locked state
+ * @param {{ now: number }} input
+ * @param {{ missionId?: string | null, planAttemptIds?: Array<string | null | undefined> }} [targets]
+ * @returns {Promise<{ restored: boolean, archiveId?: string, cycleSeq?: number }>}
+ */
+export async function restoreClosedPlanAuthorityForMissionWork(tower, state, input, targets = {}) {
+  if (state?.plan?.cycle?.status !== 'closed') return { restored: false }
+  const missionId = typeof targets.missionId === 'string' && targets.missionId.length > 0 ? targets.missionId : ''
+  if (!missionId) return { restored: false }
+  const nodes = Array.isArray(state.plan?.graph?.nodes) ? state.plan.graph.nodes : []
+  if (nodes.some((node) => node && node.id === missionId)) return restoreClosedPlanAuthority(tower, state, input)
+  const existing = await readExistingCycleArchive(tower, state.plan.cycle.archiveId)
+  const attempts = Array.isArray(existing?.document?.authority?.attemptLog) ? existing.document.authority.attemptLog : []
+  if (attempts.length === 0) return { restored: false }
+  const attemptIds = (Array.isArray(targets.planAttemptIds) ? targets.planAttemptIds : [])
+    .filter((id) => typeof id === 'string' && id.length > 0)
+  const linked = attempts.some((attempt) => attempt && (
+    attempt.missionId === missionId ||
+    (typeof attempt.attemptId === 'string' && attemptIds.includes(attempt.attemptId))
+  ))
+  if (!linked) return { restored: false }
+  return restoreClosedPlanAuthority(tower, state, input)
+}
+
+/**
  * Restore + reopen closed archived authority when a closed cycle still has an
- * open operational attempt that is plan-node-bound or linked to a plan attempt
- * (its ending may settle the durable plan attempt in the same transaction).
+ * open operational attempt that is plan-node-bound or linked by a durable
+ * planAttemptId (its ending may settle the durable plan attempt in the same
+ * transaction). A generic operational requestId is not a plan link.
  * @param {any} tower
  * @param {Record<string, any>} state
  * @param {{ now: number }} input
@@ -377,7 +412,8 @@ export async function restoreClosedPlanAuthorityForOpenAttempts(tower, state, in
   if (state?.plan?.cycle?.status !== 'closed') return { restored: false }
   const nodes = Array.isArray(state.plan?.graph?.nodes) ? state.plan.graph.nodes : []
   const openBound = (Array.isArray(state.attempts) ? state.attempts : []).some((row) => row && row.state === 'started' && (
-    Boolean(row.planAttemptId) || Boolean(row.requestId) || nodes.some((node) => node && node.id === row.missionId)
+    (typeof row.planAttemptId === 'string' && row.planAttemptId.length > 0) ||
+    nodes.some((node) => node && node.id === row.missionId)
   ))
   if (!openBound) return { restored: false }
   return restoreClosedPlanAuthority(tower, state, input)

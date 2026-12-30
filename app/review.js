@@ -9,7 +9,7 @@ import { appendStateMessage } from '../domain/collab/messages.js'
 import { appendReviewVerdictEvidence, reviewSubmissionBinding } from '../domain/plan/evidence.js'
 import { settlePlanAttemptInState } from '../domain/plan/attempts.js'
 import { appendQuarantineAndPersist, evaluateReviewRawRetryInState, evaluateReviewSubmissionInState, recordPlanAttemptQuarantine, reviewRawRequestDigest, reviewRequestDigest } from './plan-terminals.js'
-import { hydrateClosedPlanForRead, restoreClosedPlanAuthority } from './plan-cycle.js'
+import { hydrateClosedPlanForRead, restoreClosedPlanAuthorityForMissionWork } from './plan-cycle.js'
 
 /** #448: identical duplicate verdict returns the recorded receipt/review only. */
 function duplicateReviewResult(prepared, mission, guard) {
@@ -246,14 +246,20 @@ export async function submitReview(tower, input) {
         const mission = state.missions.find((entry) => entry.id === input.missionId)
         if (!mission) fail(`unknown mission "${input.missionId}"`)
 
-        // #453: reload and reopen archived authority under the lock before the
-        // review verdict is arbitrated or any evidence/attempt record appended.
-        // A duplicate returns without writing; a fenced/conflicting verdict
-        // quarantines on the archived attempt and persists the reopened cycle.
-        await restoreClosedPlanAuthority(tower, state, { now: Date.now() })
         // #448: re-arbitrate under the state lock; a fence that landed after
         // preparation refuses and quarantines only, never writing a review.
         const lockCaller = (state.roster ?? []).find((entry) => entry && entry.agentId === input.agentId)
+        // #453: reload and reopen archived authority under the lock before the
+        // review verdict is arbitrated or any evidence/attempt record appended,
+        // but ONLY when this mission is actually plan-linked (retained plan node,
+        // archived attempt, or durable roster planAttemptId). A duplicate returns
+        // without writing; a fenced/conflicting verdict quarantines on the
+        // archived attempt and persists the reopened cycle. A non-plan legacy
+        // verdict keeps the closed cycle compact for its write.
+        await restoreClosedPlanAuthorityForMissionWork(tower, state, { now: Date.now() }, {
+          missionId: mission.id,
+          planAttemptIds: [lockCaller?.planAttemptId],
+        })
         const lockSubmission = { missionId: mission.id, status: prepared.status, merge: prepared.merge, findings: prepared.findings, checks: prepared.checks, decision: prepared.decision, notes: prepared.notes, request: input.request, tip: prepared.tip, rawRequestDigest: prepared.rawRequestDigest }
         const lockReviewGuard = evaluateReviewSubmissionInState(state, mission, lockCaller, { ...lockSubmission, reviewerName: prepared.reviewerName, reviewerRole: prepared.reviewerRole })
         if (lockReviewGuard.action === 'duplicate') return duplicateReviewResult(prepared, mission, lockReviewGuard)

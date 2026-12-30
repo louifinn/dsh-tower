@@ -57,7 +57,7 @@ import { changedPaths, dirtyPaths } from './gate.js'
 import { missionLandingMode } from '../domain/forge/model.js'
 import { mergePullRequest } from './forge-merge.js'
 import { appendMergeAuthorizationEvidence, evaluateReviewEvidence } from '../domain/plan/evidence.js'
-import { hydrateClosedPlanForRead, restoreClosedPlanAuthority } from './plan-cycle.js'
+import { hydrateClosedPlanForRead, restoreClosedPlanAuthorityForMissionWork } from './plan-cycle.js'
 
 // A revision CAS that loses a race is retried this many times before the merge
 // reports the same retryable stale-base the previous revision policy produced.
@@ -366,8 +366,11 @@ async function recordMergeIntent(tower, plan, signal) {
     }
     const now = Date.now()
     // #453: merge authorization is authoritative evidence. A closed cycle
-    // reloads its archived authority under this lock before the append.
-    await restoreClosedPlanAuthority(tower, state, { now })
+    // reloads its archived authority under this lock before the append, but
+    // ONLY for a plan-linked mission (retained node or archived plan attempt);
+    // merging an unrelated non-plan legacy mission keeps the closed cycle
+    // compact and never fabricates a reopened empty-authority cycle.
+    await restoreClosedPlanAuthorityForMissionWork(tower, state, { now }, { missionId: mission.id })
     // #445: authorize this merge against the exact bound tuple/reviewed commit.
     appendMergeAuthorizationEvidence(state, mission, { at: now, reviewedCommit: plan.branchTip, source: 'manual' })
     state.mergeIntent = buildMergeIntent({
