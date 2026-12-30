@@ -148,9 +148,15 @@ export async function script(tools, code, exec, extra = {}) {
   return tools.get('tower_script').execute({ code, ...extra }, exec)
 }
 
-/** Execute one tower.* expression through the real tower_script and return its JSON value. */
+/**
+ * Execute one tower.* expression through the real tower_script and return its
+ * JSON value. Serialize only once: inspect(JSON.stringify(result)) plus a
+ * returned object doubles the payload, and Windows worktree paths escape
+ * their backslashes on both copies, pushing a normal completion receipt over
+ * the real 12,000-character script output limit (#455 Windows CI).
+ */
 export async function callFacade(tools, expression, exec) {
-  const result = await script(tools, `const result = await ${expression}; inspect(JSON.stringify(result)); return result`, exec)
+  const result = await script(tools, `const result = await ${expression}; return JSON.stringify(result)`, exec)
   if (result.ok !== true) {
     const error = new Error(`script failed: ${result.output}`)
     error.result = result

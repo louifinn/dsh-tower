@@ -74,12 +74,18 @@ async function spawnManual(harness, { missionId = 'M1', hold = true, reason = 'm
 }
 
 async function failManual(harness, options = {}) {
+  const priorEvents = new Set((await harness.tower.load({ persist: false })).events?.map((event) => event.id) ?? [])
   const spawned = await spawnManual(harness, { ...options, hold: false })
-  await waitFor(async () => {
+  // The spawn tool records its outcome from a detached activation-result
+  // handler. The terminal attempt write and the follow-up automatic-event
+  // wake marker are separate commits: wait for the new event's marker too,
+  // so a "nothing changed" assertion cannot race the background flush.
+  const state = await waitFor(async () => {
     const state = await harness.tower.load({ persist: false })
-    return state.plan.attemptLog.find((entry) => entry.attemptId === spawned.attempt.attemptId)?.state === 'terminal'
-  }, { label: 'manual attempt failed terminal' })
-  const state = await harness.tower.load({ persist: false })
+    const terminal = state.plan.attemptLog.find((entry) => entry.attemptId === spawned.attempt.attemptId)?.state === 'terminal'
+    const settled = (state.events ?? []).find((event) => !priorEvents.has(event.id) && event.type === 'subagent.settled')
+    return terminal && settled?.wake != null ? state : null
+  }, { label: 'manual attempt failed terminal and wake settled' })
   return { ...spawned, state, attempt: state.plan.attemptLog.find((entry) => entry.attemptId === spawned.attempt.attemptId) }
 }
 
