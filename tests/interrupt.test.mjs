@@ -325,7 +325,9 @@ test('tower_interrupt: interrupts the running child, records the roster and is i
     assert.equal(first.interrupted, true)
     assert.equal(first.previousActivity, 'running')
     assert.equal(first.entry.state, 'interrupted')
-    assert.equal(first.entry.outcome, 'runaway loop')
+    // #454: a plan-attempt-bound roster row is derived; the operator reason is
+    // retained only in the durable fence/ownership audit, not copied here.
+    assert.equal(first.entry.outcome, 'plan attempt stop recorded in the durable ownership audit')
     assert.equal(subagents.interrupts.length, 1)
     assert.equal(subagents.interrupts[0].id, childId)
     assert.equal(subagents.interrupts[0].options.kind, 'ancestor')
@@ -334,10 +336,10 @@ test('tower_interrupt: interrupts the running child, records the roster and is i
     const roster = await call(tools, 'tower_inspect', { view: 'roster', repoRoot: repo })
     const entry = roster.roster.find((candidate) => candidate.agentId === childId)
     assert.equal(entry.state, 'interrupted')
-    assert.equal(entry.outcome, 'runaway loop')
+    assert.equal(entry.outcome, 'plan attempt stop recorded in the durable ownership audit')
 
     const status = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo })
-    assert.ok(status.activity.some((line) => /interrupted: runaway loop/.test(line.text ?? '')))
+    assert.ok(status.activity.some((line) => /interrupted: plan attempt stop recorded in the durable ownership audit/.test(line.text ?? '')))
 
     const tower = await Tower.open(repo)
     const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 30)
@@ -347,8 +349,8 @@ test('tower_interrupt: interrupts the running child, records the roster and is i
     // agentId yet; the roster name is the target it can state.
     assert.equal(requestedRows[0].agentId, null)
     assert.equal(requestedRows[0].name, name)
-    assert.equal(requestedRows[0].reason, 'runaway loop')
-    assert.equal(requestedRows[0].actor, 'tower')
+    assert.equal(requestedRows[0].reason, 'plan attempt stop recorded in the durable ownership audit')
+    assert.equal(requestedRows[0].actor, null)
 
     // Second call: the child is no longer running, so nothing is interrupted.
     const second = await call(tools, 'tower_interrupt', { repoRoot: repo, to: name, reason: 'again' })
@@ -562,7 +564,10 @@ test('tower_send interrupt:true stops the running turn and keeps the roster row 
     assert.notEqual(row.state, 'interrupted')
     assert.equal(row.outcome, undefined, 'a turn interrupt is not a roster outcome')
     assert.equal(typeof row.turnInterruptedAt, 'number', 'the turn stop is recorded on the row')
-    assert.equal(row.turnInterruptReason, 'tower_send msg-1: stop current work')
+    // #454 R501: this plan-bound row keeps only the neutral derived outcome;
+    // the message subject stays in the durable inbox, not the roster reason.
+    assert.equal(row.turnInterruptReason, 'plan attempt stop recorded in the durable ownership audit')
+    assert.equal(row.turnInterruptReason.includes('stop current work'), false)
     assert.ok(row.revision > beforeRow.revision, 'the turn interrupt write stamped a new row revision')
     assert.equal(mission.owner, beforeMission.owner, 'the mission owner is unchanged')
     assert.equal(mission.ownerGeneration, beforeMission.ownerGeneration, 'the ownership generation is unchanged')
@@ -574,7 +579,8 @@ test('tower_send interrupt:true stops the running turn and keeps the roster row 
     assert.equal(visible.state, 'active')
     assert.equal(visible.turnInterruptedAt, row.turnInterruptedAt)
     const detail = await call(tools, 'tower_inspect', { view: 'roster', repoRoot: repo, agent: name })
-    assert.ok(detail.activity.some((line) => /turn interrupted: tower_send msg-1: stop current work/.test(line.text ?? '')), 'the activity log names the interrupted turn')
+    assert.ok(detail.activity.some((line) => /turn interrupted: plan attempt stop recorded in the durable ownership audit/.test(line.text ?? '')), 'the activity log names the interrupted turn with the neutral outcome')
+    assert.equal(detail.activity.some((line) => /turn interrupted:.*stop current work/.test(line.text ?? '')), false, 'the interrupt activity never copies the message subject')
 
     // Without interrupt the message is delivered without stopping the turn.
     subagents.running.add(childId)

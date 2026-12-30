@@ -14,6 +14,7 @@
 // failed/interrupted attempts stay owned and parked for explicit #450 choices.
 // @ts-check
 import { TowerToolError } from '../errors.js'
+import { sanitizePlanAuditText } from './audit-text.js'
 import { isTowerRole } from '../roles.js'
 import {
   PLAN_ATTEMPT_CODE_MAX,
@@ -334,7 +335,7 @@ export function fencePlanAttemptInState(state, input) {
   if (!current || current.attemptId !== attempt.attemptId || attempt.state !== 'active') {
     throw new TowerToolError('invalid-transition', `plan attempt ${attemptId} is not the current live owning attempt for ${attempt.missionId}; only that attempt can be fenced`, { details: { reason: 'plan-attempt-not-current', attemptId, missionId: attempt.missionId, currentAttemptId: current?.attemptId ?? null } })
   }
-  const reason = typeof input.reason === 'string' && input.reason.trim().length > 0 ? clip(input.reason.trim(), PLAN_ATTEMPT_VALUE_MAX) : undefined
+  const reason = typeof input.reason === 'string' && input.reason.trim().length > 0 ? sanitizePlanAuditText(input.reason.trim(), PLAN_ATTEMPT_VALUE_MAX) : undefined
   const at = Number(input.at)
   const intent = { requested: true, at, ref }
   attempt.state = 'fenced'
@@ -399,7 +400,7 @@ export function appendPlanAttemptQuarantineInState(state, attemptId, input) {
   const role = nonEmpty(input?.role) ? clip(String(input.role), ROLE_MAX) : undefined
   const ref = bounded(input?.ref, PLAN_ATTEMPT_ID_MAX) ?? undefined
   const requestDigest = typeof input?.requestDigest === 'string' && SHA256_HEX.test(input.requestDigest) ? input.requestDigest : undefined
-  const detail = nonEmpty(input?.detail) ? clip(input.detail, PLAN_ATTEMPT_VALUE_MAX) : undefined
+  const detail = nonEmpty(input?.detail) ? sanitizePlanAuditText(input.detail, PLAN_ATTEMPT_VALUE_MAX) : undefined
   const same = existing.find((entry) => entry.kind === kind && entry.reportedOutcome === reportedOutcome && entry.actor === actor && entry.ref === ref && entry.requestDigest === requestDigest)
   if (same) return { attempt, changed: false, duplicate: true, record: same }
   // #453: no count cap. Every distinct late/conflicting record is appended and
@@ -528,8 +529,8 @@ export function arbitratePlanAttemptTerminalInState(state, input) {
   attempt.state = 'terminal'
   attempt.terminalOutcome = String(input.outcome)
   attempt.terminalAt = at
-  if (nonEmpty(input.detail)) attempt.terminalDetail = clip(input.detail, PLAN_ATTEMPT_VALUE_MAX)
-  if (nonEmpty(input.code)) attempt.terminalCode = clip(input.code, PLAN_ATTEMPT_CODE_MAX)
+  if (nonEmpty(input.detail)) attempt.terminalDetail = sanitizePlanAuditText(input.detail, PLAN_ATTEMPT_VALUE_MAX)
+  if (nonEmpty(input.code)) attempt.terminalCode = sanitizePlanAuditText(input.code, PLAN_ATTEMPT_CODE_MAX)
   if (input.dispatchOutcome === 'failed') attempt.dispatchOutcome = 'failed'
   attempt.terminalReceipt = receipt
   if (outcomeIsCompleted(input.outcome) && ownerAtTerminal === 'manual') {

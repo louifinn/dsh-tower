@@ -13,6 +13,7 @@
 // is hashed with SHA-256. This module is pure domain: no clock, lock or I/O.
 // @ts-check
 import { createHash } from 'node:crypto'
+import { sanitizePlanAuditText } from './audit-text.js'
 
 export const PLAN_REVISION_LEDGER_FIELD = 'revisionLog'
 export const PLAN_REVISION_OPERATIONS = Object.freeze([
@@ -309,7 +310,7 @@ export function appendPlanRevision(state, input) {
     actor: identity.actor,
     role: identity.role,
     at: input.at,
-    ...(input.reason !== undefined ? { reason: clippedText(input.reason, PLAN_REVISION_REASON_MAX) } : {}),
+    ...(input.reason !== undefined ? { reason: sanitizePlanAuditText(normalizePlanText(input.reason), PLAN_REVISION_REASON_MAX) } : {}),
     digest,
     snapshot,
   }
@@ -361,7 +362,7 @@ export function projectPlanRevisionMetadata(record, options = {}) {
     ...base,
     actor: record.actor,
     role: record.role,
-    ...(Object.hasOwn(record, 'reason') ? { reason: record.reason } : {}),
+    ...(Object.hasOwn(record, 'reason') ? { reason: typeof record.reason === 'string' ? sanitizePlanAuditText(record.reason, PLAN_REVISION_REASON_MAX) : record.reason } : {}),
     operations: options.fullOperations === true ? structuredClone(record.operations) : summary,
   }
 }
@@ -405,8 +406,9 @@ export function planRevisionPage(plan, options = {}) {
 /**
  * Retrieve and reconstruct one retained authoritative revision. Missing (for
  * example pre-ledger legacy) revisions are reported as unavailable, never
- * fabricated. Non-operator callers receive the canonical plan snapshot but no
- * operator metadata block (no reason/actor/operations narrative).
+ * fabricated. #454 role separation: non-operator callers never receive a
+ * withdrawn/superseded plan snapshot or operator metadata; their own frozen
+ * attempt input remains available only through `planAttempt` replay.
  * @param {any} plan
  * @param {number} revision
  * @param {{ operator?: boolean }} [options]
@@ -414,8 +416,9 @@ export function planRevisionPage(plan, options = {}) {
 export function replayPlanRevision(plan, revision, options = {}) {
   const log = planRevisionLog(plan)
   const record = log.find((entry) => entry && entry.revision === revision)
-  if (!record) return { available: false, revision, reason: 'not-retained' }
   const operator = options.operator !== false
+  if (!operator) return { available: false, revision, reason: 'operator-only' }
+  if (!record) return { available: false, revision, reason: 'not-retained' }
   return {
     available: true,
     revision: record.revision,
@@ -423,7 +426,7 @@ export function replayPlanRevision(plan, revision, options = {}) {
     digest: record.digest,
     at: record.at,
     snapshot: structuredClone(record.snapshot),
-    ...(operator ? { metadata: projectPlanRevisionMetadata(record, { operator: true, fullOperations: true }) } : {}),
+    metadata: projectPlanRevisionMetadata(record, { operator: true, fullOperations: true }),
   }
 }
 

@@ -10,6 +10,7 @@ import { TowerToolError } from '../domain/errors.js'
 import { withPlanActionGate } from './plan-action-gate.js'
 import { hydrateClosedPlanForRead, restoreClosedPlanAuthority } from './plan-cycle.js'
 import { validateState } from '../domain/state.js'
+import { sanitizePlanAuditText } from '../domain/plan/audit-text.js'
 import { applyHotEdit } from '../domain/plan/edit.js'
 import { appendPlanRevision, canonicalPlanSnapshot } from '../domain/plan/revisions.js'
 import { ensurePlanAttemptLedger } from '../domain/plan/attempts.js'
@@ -22,6 +23,8 @@ import {
   planReadView,
   isPlainObject,
   boundPlanText,
+  projectPlanReviewForReader,
+  projectPlanSchedulerRow,
 } from '../domain/plan/state.js'
 import {
   planAutoReviewEnabled,
@@ -69,8 +72,8 @@ export function armPlanReview(draft, input) {
     reviewerPreset: limits.reviewerPreset,
     reviewerModel: limits.reviewerModel,
   }
-  const opinion = typeof input.humanOpinion === 'string' ? input.humanOpinion.trim() : ''
-  if (opinion.length > 0) review.humanOpinion = boundPlanText(opinion, 2000)
+  const opinion = typeof input.humanOpinion === 'string' ? sanitizePlanAuditText(input.humanOpinion.trim(), 2000) : ''
+  if (opinion.length > 0) review.humanOpinion = opinion
   if (Array.isArray(input.previousFindings) && input.previousFindings.length > 0) review.previousFindings = input.previousFindings.slice(0, 20).map((item) => boundPlanText(String(item), 500))
   if (Array.isArray(input.previousSuggestions) && input.previousSuggestions.length > 0) review.previousSuggestions = input.previousSuggestions.slice(0, 20).map((item) => boundPlanText(String(item), 500))
   plan.review = review
@@ -155,6 +158,21 @@ function planReviewView(state, config) {
   return { ...(isPlainObject(state?.plan?.review) ? state.plan.review : {}), ...planReviewProjection(state, config) }
 }
 
+/** @param {any} tower */
+function planReadNow(tower) {
+  const clock = tower?.deps?.clock
+  if (clock && typeof clock.now === 'function') {
+    const value = Number(clock.now())
+    if (Number.isFinite(value)) return value
+  }
+  return Date.now()
+}
+
+/** @param {any} state @param {any} tower @param {boolean} operator */
+function readerReviewView(state, tower, operator) {
+  return projectPlanReviewForReader(planReviewView(state, tower.config), operator)
+}
+
 /**
  * Pure read: bounded plan DAG, revision, readiness, attempts and review state.
  * #444 adds `planRevisions` metadata and optional `planReplay`; tower/operator
@@ -169,6 +187,7 @@ export async function readPlanDag(tower, input = {}, options = {}) {
   // public reads rehydrate the complete archived authority in memory.
   const readable = await hydrateClosedPlanForRead(tower, state)
   const operator = Object.hasOwn(options, 'actor') ? isTowerRole(options.actor?.role) : true
+  const now = planReadNow(tower)
   const view = planReadView(readable, {
     config: tower.config,
     offset: Number.isInteger(input.offset) ? input.offset : 0,
@@ -182,15 +201,20 @@ export async function readPlanDag(tower, input = {}, options = {}) {
     ...(typeof input.attemptId === 'string' && input.attemptId.length > 0 ? { attemptId: input.attemptId } : {}),
     ...(Number.isInteger(input.evidenceOffset) ? { evidenceOffset: input.evidenceOffset } : {}),
     ...(Number.isInteger(input.evidenceLimit) ? { evidenceLimit: input.evidenceLimit } : {}),
+    ...(Number.isInteger(input.auditOffset) ? { auditOffset: input.auditOffset } : {}),
+    ...(Number.isInteger(input.auditLimit) ? { auditLimit: input.auditLimit } : {}),
+    ...(Number.isInteger(input.actionOffset) ? { actionOffset: input.actionOffset } : {}),
+    ...(Number.isInteger(input.actionLimit) ? { actionLimit: input.actionLimit } : {}),
+    now,
     operator,
     actor: options.actor ?? null,
   })
   return {
     ...view,
     stateRevision: Number.isInteger(state.revision) ? state.revision : 0,
-    pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending.slice(0, 20) : [],
-    holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds.slice(0, 20) : [],
-    planReview: planReviewView(state, tower.config),
+    pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending.slice(0, 20).map((row) => projectPlanSchedulerRow(row, operator)) : [],
+    holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds.slice(0, 20).map((row) => projectPlanSchedulerRow(row, operator)) : [],
+    planReview: readerReviewView(state, tower, operator),
     schedulerReadOnly: false,
   }
 }
@@ -200,7 +224,8 @@ export async function readSchedulerStatus(tower, input = {}, options = {}) {
   const state = await tower.load({ persist: false })
   const readable = await hydrateClosedPlanForRead(tower, state)
   const operator = Object.hasOwn(options, 'actor') ? isTowerRole(options.actor?.role) : true
-  const view = planReadView(readable, { config: tower.config, offset: 0, limit: 1, includeGraph: false, operator, actor: options.actor ?? null })
+  const now = planReadNow(tower)
+  const view = planReadView(readable, { config: tower.config, offset: 0, limit: 1, includeGraph: false, operator, actor: options.actor ?? null, now })
   return {
     stateRevision: Number.isInteger(state.revision) ? state.revision : 0,
     plan: view.plan,
@@ -211,9 +236,9 @@ export async function readSchedulerStatus(tower, input = {}, options = {}) {
     queue: view.queue,
     needsHuman: view.needsHuman,
     attempts: view.attempts,
-    pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending : [],
-    holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds : [],
-    planReview: planReviewView(state, tower.config),
+    pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending.map((row) => projectPlanSchedulerRow(row, operator)) : [],
+    holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds.map((row) => projectPlanSchedulerRow(row, operator)) : [],
+    planReview: readerReviewView(state, tower, operator),
     planAttempts: view.planAttempts,
     planEvidence: view.planEvidence,
     gateBindings: view.gateBindings,
@@ -280,7 +305,7 @@ async function hotEditPlanBody(tower, input, options = {}) {
       at: now,
       type: 'plan.edit',
       planRevision: plan.revision,
-      text: `${options.source === 'human-revise' ? 'human revise' : options.source === 'plan-review' ? 'plan review edit' : 'hot edit'} r${plan.revision}: ${result.applied.map((entry) => `${entry.op} ${entry.missionId ?? ''}`.trim()).join(', ')}${input.note ? ` — ${boundPlanText(input.note, 300)}` : ''}`,
+      text: `${options.source === 'human-revise' ? 'human revise' : options.source === 'plan-review' ? 'plan review edit' : 'hot edit'} r${plan.revision}: ${result.applied.map((entry) => `${entry.op} ${entry.missionId ?? ''}`.trim()).join(', ')}${input.note ? ` — ${sanitizePlanAuditText(boundPlanText(input.note, 300), 300)}` : ''}`,
     })
     await emitPlanRevised(tower, draft, { planRevision: plan.revision, now, operations: result.applied.map((entry) => entry.op), summary, source: options.source ?? 'hot-edit' })
     const view = planReadView(draft, { config: tower.config, limit: 20 })
@@ -315,7 +340,7 @@ async function pauseSchedulerBody(tower, input = {}) {
     const draft = await tower.load()
     ensurePlanState(draft, now)
     const scheduler = ensureSchedulerState(draft, now)
-    const reason = typeof input.reason === 'string' && input.reason.trim().length > 0 ? boundPlanText(input.reason.trim(), 300) : 'paused by tower'
+    const reason = typeof input.reason === 'string' && input.reason.trim().length > 0 ? sanitizePlanAuditText(boundPlanText(input.reason.trim(), 300), 300) : 'paused by tower'
     const already = scheduler.workflow.status === 'paused'
     scheduler.workflow.status = 'paused'
     scheduler.workflow.pausedAt = scheduler.workflow.pausedAt ?? now
@@ -356,7 +381,7 @@ async function resumeSchedulerBody(tower, input = {}) {
     draft.updatedAt = now
     validateState(draft, tower.paths.state)
     await tower.writeState(draft, held)
-    await tower.appendActivity({ at: now, type: 'scheduler', text: `scheduler resumed (plan revision ${draft.plan.revision})${typeof input.note === 'string' && input.note.trim() ? `: ${boundPlanText(input.note.trim(), 300)}` : ''}` })
+    await tower.appendActivity({ at: now, type: 'scheduler', text: `scheduler resumed (plan revision ${draft.plan.revision})${typeof input.note === 'string' && input.note.trim() ? `: ${sanitizePlanAuditText(boundPlanText(input.note.trim(), 300), 300)}` : ''}` })
     return { resumed: wasPaused, planRevision: draft.plan.revision, workflow: wf, revision: draft.revision, summary: `scheduler active at plan revision ${draft.plan.revision}` }
   })
 }

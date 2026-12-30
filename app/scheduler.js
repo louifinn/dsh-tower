@@ -42,6 +42,7 @@ import {
   evaluateAcceptanceEvidence,
   evaluateReviewEvidence,
 } from '../domain/plan/evidence.js'
+import { sanitizePlanAuditText } from '../domain/plan/audit-text.js'
 import { runPlanReviewRound } from './plan-review.js'
 import { withPlanActionGate } from './plan-action-gate.js'
 import { archiveClosedPlanCycle, findCommittedCloseArchive, planCycleClosed, restoreClosedPlanAuthority } from './plan-cycle.js'
@@ -584,7 +585,7 @@ export async function recordSchedulerActionFailure(tower, input) {
   if (actionId.length === 0) throw new TowerToolError('invalid-argument', 'recordSchedulerActionFailure requires actionId')
   const error = input.error
   const code = typeof error?.code === 'string' && error.code.length > 0 ? error.code : SCHEDULER_FAILURES.actionFailed
-  const message = boundPlanText(String(error?.message ?? error ?? 'action failed').replace(/^\[tower:[^\]]+\]\s*/, '').replace(/\s+—\s+next:[\s\S]*$/, ''), 400)
+  const message = sanitizePlanAuditText(boundPlanText(String(error?.message ?? error ?? 'action failed').replace(/^\[tower:[^\]]+\]\s*/, '').replace(/\s+—\s+next:[\s\S]*$/, ''), 400), 400)
   const now = Number.isFinite(input.now) ? Number(input.now) : Date.now()
   return tower.withStateLock(async (_paths, held) => {
     const draft = await tower.load()

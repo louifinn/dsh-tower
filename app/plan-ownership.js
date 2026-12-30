@@ -128,7 +128,7 @@ export async function registerManualPlanAttempt(tower, input) {
       at: now,
       type: 'plan.ownership',
       missionId: registered.missionId,
-      text: `manual plan attempt ${registered.attemptId} acquired by ${registered.ownershipHistory[0].actor} (${registered.ownershipHistory[0].role}) for plan revision ${registered.planRevision}`,
+      text: `manual plan attempt ${registered.attemptId} acquired for plan revision ${registered.planRevision}; owner manual (operator attribution is in the durable ownership audit only)`,
     }).catch(() => {})
     return registered
   })
@@ -328,7 +328,7 @@ export async function takeoverPlanOwnership(tower, input) {
       at: now,
       type: 'plan.ownership',
       missionId: attempt.missionId,
-      text: `plan attempt ${attempt.attemptId} transferred in place from scheduler to manual owner ${action.actor} (${action.role})${action.reason ? `: ${action.reason}` : ''}`,
+      text: `plan attempt ${attempt.attemptId} transferred in place from scheduler to manual owner; same attempt id and running execution (operator attribution is in the durable ownership audit only)`,
     }).catch(() => {})
     return { kind: 'transferred', attempt, action }
   })

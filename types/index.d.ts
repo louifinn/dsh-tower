@@ -2812,8 +2812,217 @@ export interface PlanAttemptPage {
  * Operator replay keeps the complete `ownershipHistory`; a worker/reviewer own-attempt replay redacts operator/manual actor, role, call ref and bounded reason per ADR 0033 §7.
  */
 export type PlanAttemptReplay =
-  | PlanAttemptRecord & { available: true }
+  | PlanAttemptRecord & { available: true; audit?: PlanOperatorAttemptAudit }
   | { available: false; attemptId: string; reason: 'not-retained-or-not-visible' }
+
+/**
+ * #454 role-separated ownership audit vocabulary (read projections only; never
+ * persisted). Operators receive complete ordered chains/freshness/required
+ * actions; workers/reviewers never receive the operator operator-audit object.
+ */
+export type PlanAuditFreshness = 'fresh' | 'stale' | 'unknown'
+
+export interface PlanAuditActionRecord {
+  action: string
+  actor: string
+  role: string
+  at: number | 'unknown'
+  ref?: string
+  owner?: string
+  previousOwner?: string
+  previousState?: string
+  state?: string
+  reason?: string
+  outcome?: string
+  receiptId?: string
+  source?: string
+  evidence?: string
+  observedAt?: number | 'unknown'
+  recordedAt?: number | 'unknown'
+  freshness?: PlanAuditFreshness
+  cancellation?: Record<string, unknown>
+  evidenceRefs?: string[]
+  previousMissionStatus?: string
+  missionStatus?: string
+  [key: string]: unknown
+}
+
+export interface PlanAuditActionPage {
+  total: number
+  offset: number
+  limit: number
+  entries: PlanAuditActionRecord[]
+  truncated: boolean
+  nextOffset: number | null
+}
+
+export interface PlanAuditObservation {
+  recorded: boolean
+  outcome: PlanRecoveryOutcome | 'unknown'
+  reason: string
+  source: string
+  observedAt: number | 'unknown'
+  recordedAt: number | 'unknown'
+  freshness: PlanAuditFreshness
+}
+
+export type PlanRequiredOperatorActionKind =
+  | 'none'
+  | 'confirm-stop'
+  | 'replacement'
+  | 'manual-ownership-choice'
+  | 'operator-decision'
+  | 'cancel-unlaunched'
+  | 'legacy-resolution'
+
+export interface PlanRequiredOperatorAction {
+  required: boolean
+  kind: PlanRequiredOperatorActionKind
+  nextAction: string
+  action?: { method: string; args: Record<string, unknown> }
+  actions?: Array<{ method: string; args: Record<string, unknown> }>
+  awaited?: string | null
+  reason?: string
+  status?: string
+  observation?: PlanAuditObservation
+}
+
+export interface PlanOperatorAttemptAudit {
+  scope: 'operator'
+  currentOwner: string
+  previousOwner: PlanAttemptOwner | null
+  actions: PlanAuditActionPage
+  confirmedStopFreshness: PlanAuditFreshness
+  observation: PlanAuditObservation
+  requiredOperatorAction?: PlanRequiredOperatorAction
+}
+
+export interface PlanAuditNodeSummary {
+  missionId: string
+  latestAttemptId: string
+  currentOwner: string
+  requiredOperatorAction: PlanRequiredOperatorAction
+}
+
+export interface PlanOwnershipAuditAttemptEntry {
+  kind: 'attempt'
+  nodeId: string
+  attemptId: string
+  seq: number | null
+  actionId: string
+  missionId: string
+  role: string
+  missionKind: string
+  owner: string
+  currentOwner: string
+  previousOwner: PlanAttemptOwner | null
+  source: string
+  state: PlanAttemptState | string
+  planRevision: number | 'unknown'
+  inputDigest: string
+  requestedAt: number | 'unknown'
+  startedAt: number | 'unknown'
+  terminalOutcome: PlanAttemptOutcome | string
+  terminalAt: number | 'unknown'
+  terminalDetail?: string
+  terminalCode?: string
+  dispatchOutcome: PlanAttemptDispatchOutcome | string
+  runtimeRefs: Record<string, unknown>
+  actions: PlanAuditActionPage
+  stopState?: 'terminating-unconfirmed' | 'confirmed-stopped'
+  confirmedStopped: boolean
+  confirmedStop: (PlanAttemptConfirmedStopRecord & { freshness: PlanAuditFreshness }) | null
+  observation: PlanAuditObservation
+  cancellation: PlanAttemptCancellationRecord | null
+  fence: PlanAttemptFenceRecord | null
+  quarantine: PlanAttemptQuarantineRecord[]
+  terminalReceipt: PlanAttemptTerminalReceipt | null
+  isLatestForNode: boolean
+  node: PlanAuditNodeSummary
+  requiredOperatorAction?: PlanRequiredOperatorAction
+}
+
+export interface PlanOwnershipAuditNodeEntry {
+  kind: 'node'
+  nodeId: string
+  missionId: string
+  attemptId: null
+  state: 'no-durable-attempt'
+  owner: null
+  currentOwner: null
+  provenance: { label: string; classification: string; unresolved?: boolean }
+  planRevision: null
+  inputDigest: null
+  attemptsTotal: number
+  requiredOperatorAction: PlanRequiredOperatorAction
+}
+
+/**
+ * #454 `mission.planDag.ownershipAudit`: opt-in operator-only bounded page over
+ * durable attempts/nodes with explicit totals/truncated/nextOffset. The field
+ * is absent unless `auditOffset`/`auditLimit` is supplied (preserving the
+ * default planDag Host output budget). Workers and reviewers supplying an
+ * audit input receive only `{ scope: "own-attempts", available: false, reason:
+ * "operator-only" }` and use their redacted own-attempt views instead.
+ */
+export type PlanOwnershipAudit =
+  | {
+      scope: 'operator'
+      available: true
+      total: number
+      totalNodes: number
+      totalAttempts: number
+      totalActions: number
+      actionPreviewLimit: number
+      offset: number
+      limit: number
+      entries: Array<PlanOwnershipAuditAttemptEntry | PlanOwnershipAuditNodeEntry>
+      truncated: boolean
+      nextOffset: number | null
+      omitted: boolean
+      /** false when a legacy plan has no authoritative attempt ledger; node entries carry explicit legacy/unknown-provenance labels and nothing is fabricated. */
+      authorityComplete: boolean
+      legacy: boolean
+    }
+  | { scope: 'own-attempts'; available: false; reason: 'operator-only' }
+
+/** #454 read-only doctor discrepancy fact derived from authority vs derived projections. */
+export interface PlanOwnershipDiscrepancyFact {
+  id: string
+  kind: 'discrepancy'
+  source: string
+  missionId?: string
+  attemptId?: string | null
+  durableState?: string
+  [key: string]: unknown
+}
+
+export interface PlanOwnershipObservationFact {
+  id: string
+  kind: 'observation'
+  missionId?: string
+  attemptId?: string
+  freshness?: PlanAuditFreshness
+  outcome?: string
+  reason?: string
+  [key: string]: unknown
+}
+
+export interface PlanOwnershipDiscrepancyReport {
+  available: boolean
+  legacy: boolean
+  planRevision: number | null
+  checked: {
+    attempts: number
+    rosterRows: number
+    operationalAttempts: number
+    schedulerRows: number
+    missions: number
+  }
+  discrepancies: PlanOwnershipDiscrepancyFact[]
+  observations: PlanOwnershipObservationFact[]
+  ok: boolean
+}
 
 /** #445: authoritative plan evidence kinds retained immutably for the cycle. */
 export type PlanEvidenceKind = 'plan-review' | 'review-verdict' | 'acceptance' | 'evidence-run' | 'merge-authorization'

@@ -716,6 +716,36 @@ workspace lock ([tower:owner-live]), while live roster agents or a foreign works
 one `takeover` activity line, and releases an orphaned previous-owner lock. There is no automatic
 release of ownership. See `tower.repo.doctor({})` inside `tower_script`'s `tower-owner` check for the current facts.
 
+## Plan ownership audit and doctor discrepancies
+
+Plan execution ownership is authoritative in the durable `plan.attemptLog[]`
+ledger, not in roster rows, activity or scheduler projections. A Tower operator
+inspects the complete chain inside `tower_script` with
+`tower.mission.planDag({ auditOffset: 0, auditLimit: 10 })` (or one attempt
+with `{ attemptId, actionOffset, actionLimit }`): `ownershipAudit` entries show
+the frozen plan revision/input digest, current/previous owners, ordered
+acquire/transfer/fence/confirmed-stop/release/return/terminal actions with
+actor/role/time/ref/bounded reason, confirmed-stop source/time/freshness,
+quarantine records, first terminal receipts and the current
+`requiredOperatorAction` (for example `agent.confirmStop`, an explicit
+`agent.returnForRetry`/`releaseWithoutRetry`/`releaseOwnership` failure choice,
+an explicit replacement, or `agent.resolveLegacy`). Workers and reviewers see
+only their own attempt identity, frozen input digest and minimal state; they
+never receive the operator audit, other actors' reasons/refs or withdrawn plan
+revisions. Credentials/raw prompts/model output never enter ledgers or built
+views; existing raw completion/session stores keep their access controls.
+
+When `tower.repo.doctor({})` reports the advisory `plan-ownership` row as
+`warn`, treat it as a read-only disagreement to investigate: the detail names
+the exact attempt/derived row facts (for example a roster row still `active`
+for a terminal/fenced attempt, an unknown stamped attempt id, or an active
+attempt whose live observation is stale/unconfirmed). Doctor never repairs,
+reconciles, reassigns or fabricates ownership and never changes `ok`; read the
+authoritative chain with `mission.planDag`, fix the derived projection or let
+an authorised operator perform the explicit action. A legacy plan without an
+attempt ledger is reported `legacy / unknown-provenance`, never as healthy or
+dead.
+
 ## Stale or corrupt state
 
 If `state.json` is unreadable, stop all agents first. The plugin reports corruption instead of guessing.

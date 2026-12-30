@@ -198,12 +198,15 @@ export function findPlanAttemptForActor(plan, missionId, actor, options = {}) {
  * interrupt/terminal write. Never falls back to mission/role: a row's stamped
  * `planAttemptId` is authoritative when present (even if stale/terminal), and
  * only an un-stamped row may match an active attempt by its runtimeRefs agent
- * identity. Returns null when no safe binding exists.
+ * identity. `includeFenced` also recognizes a fenced runtime-identified
+ * attempt for privacy callers after a stop has fenced that attempt. Returns
+ * null when no safe binding exists.
  * @param {any} plan
  * @param {any} row
+ * @param {{ includeFenced?: boolean }} [options]
  * @returns {Record<string, any> | null}
  */
-export function planAttemptBoundToRosterRow(plan, row) {
+export function planAttemptBoundToRosterRow(plan, row, options = {}) {
   if (!isPlainObject(row) || !isNonEmptyString(row.missionId)) return null
   if (isNonEmptyString(row.planAttemptId)) {
     const bound = planAttemptById(plan, row.planAttemptId)
@@ -216,7 +219,8 @@ export function planAttemptBoundToRosterRow(plan, row) {
   const log = planAttemptLog(plan)
   for (let index = log.length - 1; index >= 0; index -= 1) {
     const attempt = log[index]
-    if (!attempt || attempt.missionId !== row.missionId || attempt.state !== 'active') continue
+    const matchable = attempt && (attempt.state === 'active' || (options.includeFenced === true && attempt.state === 'fenced'))
+    if (!matchable || attempt.missionId !== row.missionId) continue
     if (isNonEmptyString(row.role) && attempt.role !== row.role) continue
     const refs = isPlainObject(attempt.runtimeRefs) ? attempt.runtimeRefs : {}
     if (refs.agentId === agentId) return attempt

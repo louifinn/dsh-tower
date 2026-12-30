@@ -296,9 +296,12 @@ domain/plan/attempt-choices.js
 domain/plan/attempt-constants.js
 domain/plan/attempt-views.js
 domain/plan/attempts.js
+domain/plan/audit-text.js
+domain/plan/audit.js
 domain/plan/choices.js
 domain/plan/confirmed-stop.js
 domain/plan/cycle.js
+domain/plan/discrepancies.js
 domain/plan/edit.js
 domain/plan/evidence-validation.js
 domain/plan/evidence.js
@@ -363,6 +366,7 @@ host/doctor-links.js
 host/doctor-locks.js
 host/doctor-model-routing.js
 host/doctor-perf.js
+host/doctor-plan-ownership.js
 host/doctor-plan-review.js
 host/doctor-worktrees.js
 host/doctor.js
