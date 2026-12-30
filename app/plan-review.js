@@ -33,6 +33,7 @@ import { appendPlanReviewEvidence } from '../domain/plan/evidence.js'
 import { armPlanReview, emitPlanRevised } from './plan-control.js'
 import { withPlanActionGate } from './plan-action-gate.js'
 import { restoreClosedPlanAuthority } from './plan-cycle.js'
+import { sanitizePlanAuditText } from '../domain/plan/audit-text.js'
 
 /**
  * Run one plan-reviewer round if the current revision is pending. Safe to call
@@ -521,7 +522,7 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
   }
   const now = Number.isFinite(options.now) ? Number(options.now) : Date.now()
   const limits = planReviewLimits(config)
-  const explicitOpinion = typeof input.opinion === 'string' ? input.opinion.trim().slice(0, 2000) : ''
+  const explicitOpinion = typeof input.opinion === 'string' ? sanitizePlanAuditText(input.opinion.trim().slice(0, 2000), 2000) : ''
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     if (!isPlainObject(state.plan) || !Number.isInteger(state.plan.revision) || state.plan.revision < 1) {
@@ -536,7 +537,7 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
     // free-text opinion is durable on review.humanOpinion; an explicit
     // mission.revisePlan without a new opinion carries that recorded opinion
     // into the next reviewer prompt instead of dropping it.
-    const recordedOpinion = isPlainObject(plan.review) && typeof plan.review.humanOpinion === 'string' ? plan.review.humanOpinion.trim().slice(0, 2000) : ''
+    const recordedOpinion = isPlainObject(plan.review) && typeof plan.review.humanOpinion === 'string' ? sanitizePlanAuditText(plan.review.humanOpinion.trim().slice(0, 2000), 2000) : ''
     const opinion = explicitOpinion || recordedOpinion
     if (input.expectedRevision !== undefined && input.expectedRevision !== plan.revision) {
       throw new TowerToolError('plan-revision-conflict', `plan revision is ${plan.revision}, but expectedRevision was ${String(input.expectedRevision)}; re-read mission.planDag before deciding`, { details: { expectedRevision: input.expectedRevision, currentRevision: plan.revision } })

@@ -611,3 +611,48 @@ test('#454 privacy boundary: credential-like reasons are redacted in ledgers/sta
     assert.doesNotThrow(() => validateState(structuredClone(state)))
   })
 })
+
+
+test('#454 privacy boundary: credential-shaped hot-edit notes, pause reasons and resume notes are sanitized before storage or activity', async () => {
+  await withHarness(REVIEW_CONFIG, async (harness) => {
+    const clock = installClock(harness)
+    const { operatorExec } = await addOperator(harness, 'operator-narrative-privacy-454', 'operator-agent-narrative-privacy-454')
+    await planMissions(harness, [{ title: 'Narrative privacy node', scope: ['src/a.js'], tasks: ['a'] }])
+    const EDIT_SECRET = 'ghp_EDITNOTESENTINEL454abcdefghijklmnop'
+    const PAUSE_SECRET = 'sk-PAUSEREASONSENTINEL454abcdefgh'
+    const RESUME_SECRET = 'ghp_RESUMENOTESENTINEL454abcdefghijklmnop'
+    const before = await harness.tower.load({ persist: false })
+
+    const edited = await callFacade(harness.tools, `tower.mission.hotEdit(${JSON.stringify({
+      expectedRevision: before.plan.revision,
+      operations: [{ op: 'retitle', missionId: 'M1', title: 'Narrative privacy title' }],
+      note: `operator edit note ${EDIT_SECRET}`,
+    })})`, operatorExec)
+    assert.equal(edited.ok, true, edited.output)
+    clock.advance(1000)
+    const paused = await callFacade(harness.tools, `tower.mission.pauseScheduler(${JSON.stringify({ reason: `pause narrative ${PAUSE_SECRET}` })})`, operatorExec)
+    assert.equal(paused.ok, true, paused.output)
+    const pausedState = await harness.tower.load({ persist: false })
+    assert.match(pausedState.scheduler.workflow.pauseReason, /pause narrative/)
+    assert.match(pausedState.scheduler.workflow.pauseReason, /\[redacted\]/)
+    clock.advance(1000)
+    const resumed = await callFacade(harness.tools, `tower.mission.resumeScheduler(${JSON.stringify({ note: `resume narrative ${RESUME_SECRET}` })})`, operatorExec)
+    assert.equal(resumed.ok, true, resumed.output)
+
+    const state = await harness.tower.load({ persist: false })
+    const activity = fs.readFileSync(harness.tower.paths.activity, 'utf8')
+    const serialized = JSON.stringify(state)
+    for (const [secret, narrative] of [[EDIT_SECRET, 'operator edit note'], [PAUSE_SECRET, 'pause narrative'], [RESUME_SECRET, 'resume narrative']]) {
+      assert.equal(serialized.includes(secret), false, `serialized state contains the ${narrative} credential sentinel`)
+      assert.equal(activity.includes(secret), false, `activity contains the ${narrative} credential sentinel`)
+    }
+    assert.match(state.plan.revisionLog.at(-1).reason, /operator edit note/)
+    assert.match(state.plan.revisionLog.at(-1).reason, /\[redacted\]/)
+    assert.match(activity, /operator edit note[^\n]*\[redacted\]/)
+    assert.match(activity, /scheduler paused: pause narrative[^\n]*\[redacted\]/)
+    assert.match(activity, /scheduler resumed[^\n]*resume narrative[^\n]*\[redacted\]/)
+    const dag = await callFacade(harness.tools, 'tower.mission.planDag({ includeGraph: false })', operatorExec)
+    assert.equal(dag.plan.revision, 2, JSON.stringify(dag))
+    for (const secret of [EDIT_SECRET, PAUSE_SECRET, RESUME_SECRET]) assert.equal(JSON.stringify(dag).includes(secret), false, 'operator planDag view never contains narrative credential sentinels')
+  })
+})
