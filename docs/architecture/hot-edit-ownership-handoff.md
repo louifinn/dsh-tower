@@ -1,6 +1,17 @@
 # Hot-edit ownership implementation handoff (#434 / #440)
 
-- Status: Implementation handoff accompanying the accepted
+> **Implementation status (2026-12-30, #455 / M374):** The target contracts in
+> ADR 0031–0033 are now implemented by tickets #444–#455 on the
+> `feat/443-hot-edit-ownership` integration branch. This file is retained as
+> the accepted rc.4 design handoff and historical baseline record; its
+> "not implemented", proposed-target, future-mission and open-question wording
+> below describes the design-time baseline and is not the shipped runtime
+> contract. See the [closure handoff and evidence map](hot-edit-ownership-closure.md)
+> for the ADR/ticket-to-enforcement/test mapping, adversarial matrix, property
+> invariants, mutation proofs and final gate record. Accepted ADR history is
+> unchanged.
+
+- Status: Accepted design handoff accompanying the accepted
   [ADR 0031](../adr/0031-hot-edit-revisions-and-attempt-snapshots.md),
   [ADR 0032](../adr/0032-execution-ownership-and-handoff.md) and
   [ADR 0033](../adr/0033-durable-attempt-history-and-recovery.md). Those ADRs

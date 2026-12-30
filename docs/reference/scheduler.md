@@ -2445,6 +2445,40 @@ pack-manifest.txt` lists the new domain/host modules. Role/refusal behaviour
 for every tower-only mutation is unchanged: unauthorized calls still fail
 closed with no state or audit write.
 
+## Adversarial integration closure and release gates (#455)
+
+#455 adds no new method, input, output, error code, schema version, config key,
+component or UI layout. It closes the #444–#454 contract with:
+
+- the public/Host-boundary adversarial matrix in
+  `tests/ownership-adversarial.test.mjs` — concurrent edit vs claim in both
+  serialised orders, unstarted takeover vs pending intents, fence vs late
+  worker terminal/evidence/review/merge, confirmed-stop + replacement vs late
+  old-worker output over real Git, simultaneous duplicate/conflicting terminal
+  reports, crash/reopen at each durable write boundary, unknown liveness and
+  unreadable catalogs for manual and scheduler attempts, mixed legacy/new
+  cycles, archive close/legal extension and worker/reviewer redaction
+  sentinels;
+- bounded durable time-domain properties in
+  `tests/property/ownership-durability.prop.mjs` (monotonic revisions and
+  consume-only-on-accepted, immutable snapshots/evidence, one owning attempt
+  per live node, first-wins single terminal receipt/no duplicate effect, no
+  forged confirmed stop from missing/stale/mismatched evidence, no ownership
+  change from derived recovery observations, and lossless
+  close/archive/reopen/extension without renumber or reuse); and
+- nine actual red-first mutation proofs for the snapshot-before-launch write,
+  unfenced/current-owner terminal guard, app and domain first-wins arbitration,
+  confirmed-stop predicate, archive reload-before-append, operator-audit and
+  attempt-visibility role filters, and active-owner duplicate acquisition.
+
+The complete ADR 0031–0033 decision and ticket #444–#455 enforcement/test map,
+mutation commands and observed red/green evidence, privacy/surface/generated
+decisions and final gate results are in the
+[hot-edit ownership closure handoff](../architecture/hot-edit-ownership-closure.md).
+Operator actions for `terminating-unconfirmed`, `confirmed-stopped`, held
+manual failures, unknown/unreadable liveness, legacy resolution and archived
+cycles are consolidated in the [operations runbook](../operations/runbook.md#plan-ownership-audit-and-doctor-discrepancies).
+
 ## Limits, migration and known boundaries
 
 - The Host live reviewer activation path (`host/scheduler-runtime.js`) uses

@@ -162,6 +162,7 @@ docs/agents/domain.md
 docs/agents/issue-tracker.md
 docs/agents/triage-labels.md
 docs/agents/workflow.md
+docs/architecture/hot-edit-ownership-closure.md
 docs/architecture/hot-edit-ownership-handoff.md
 docs/architecture/overview.md
 docs/board.md
