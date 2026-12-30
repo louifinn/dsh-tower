@@ -746,6 +746,61 @@ an authorised operator perform the explicit action. A legacy plan without an
 attempt ledger is reported `legacy / unknown-provenance`, never as healthy or
 dead.
 
+### Ownership states, unavailable facts and recovery actions
+
+Plan execution is fail-closed around unavailable or unknown facts; the durable
+ledger, not roster/activity/Host presence, decides what may happen next.
+
+- **`terminating/draining` with `terminating-unconfirmed`:** the attempt is
+  durably `fenced` and its mutation rights are revoked; a timeout, Host
+  cancellation callback/error, missing roster row, unreadable/empty catalog or
+  restart is **not** proof of stop. Do not start a replacement manually or via
+  warm resume. Re-observe the Host and run `tower.agent.confirmStop({ attemptId })`
+  only after a fresh authoritative catalog read bound to that attempt reports
+  its child inactive. `planStopGates`/`ownershipAudit` name the awaited fact and
+  the exact allowed action.
+- **`confirmed-stopped`:** catalog-inactivity evidence was appended once to the
+  fenced attempt; it is not completion and never unfences or terminalizes the
+  attempt. Only an explicit authorised replacement (`agent.spawn` or
+  `agent.takeover` with a new attempt id, current revision snapshot and fresh
+  runtime identity) starts new work; old-attempt late output stays quarantined
+  and cannot modify the replacement or its Git worktree.
+- **`manual-attempt-held` after failed/interrupted/cancelled manual work:** the
+  node is parked, never auto-retried. An authorised Tower operator must choose
+  `agent.returnForRetry({ attemptId, reason })` (normal scheduler policy then
+  decides a fresh attempt under existing gates) or
+  `agent.releaseWithoutRetry`/`agent.releaseOwnership` (no automatic retry).
+  A plain release never implies retry.
+- **Unknown liveness / unreadable or unavailable catalog:** the durable owner
+  and frozen attempt remain unchanged, no duplicate launch/retry occurs, and
+  attention/blocked is surfaced. For scheduler-owned active attempts the node
+  blocks with `liveness-unknown`; for manual-owned active attempts the owner is
+  preserved. Wait for a fresh readable observation or let an authorised operator
+  issue an explicit supported action; never treat unknown as dead. `doctor` and
+  `mission.planDag({ auditOffset, auditLimit })` show the discrepancy and
+  `requiredOperatorAction` without repairing state.
+- **`legacy-active-unowned` / legacy completed records:** rc.4 records are
+  labelled `legacy / unknown-provenance` without rewriting them or inventing an
+  attempt, owner, timestamp or confirmed stop. Content edits and implicit
+  adoption are refused; an authorised operator resolves an unresolved active
+  node only with `agent.resolveLegacy({ missionId, outcome: "stopped" | "abandoned", reason, callRef? })`,
+  which records the attestation and uses the existing paused/abandoned
+  lifecycle. It is never confirmed-stop evidence and starts nothing.
+- **Closed archived plan cycle:** `plan.cycle.status === "closed"` means the
+  complete revision/attempt/evidence/ownership/fence/confirmed-stop/quarantine
+  authority lives in the verified `archive/plan-cycles/plan-cycle-<seq>.json`
+  file; closed ticks are no-ops. Reading rehydrates it. Continuing with new work
+  requires a legal extension (`mission.hotEdit` or `mission.plan` reloads and
+  reopens the archived authority before appending) and the old archive remains
+  immutable. Missing/corrupt/mismatched archive fails closed; restore from a
+  backup rather than fabricating or trimming history.
+- **Audit/privacy boundary:** operator/Tower/doctor views expose the complete
+  redacted chain, while workers/reviewers see only their own attempt identity,
+  frozen input/digest and necessary state. Neither durable ledgers nor derived
+  views/activity/doctor copy credentials, raw prompts, tool outputs,
+  transcripts or reasoning; raw completion/session payloads stay in their
+  existing access-controlled stores.
+
 ## Stale or corrupt state
 
 If `state.json` is unreadable, stop all agents first. The plugin reports corruption instead of guessing.
