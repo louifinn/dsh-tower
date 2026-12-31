@@ -463,7 +463,10 @@ the automatic drain called `tower.merge` from inside its own active background s
 `host/facade-runtime.js` now executes every genuinely mutating facade call through
 `withForegroundWork` (the same shared foreground + cleanup sections as the wrapped tools), and
 `host/job-runtime.js` foreground jobs and direct `app/tower.js` merge/teardown acquire the same
-shared section. The gate now runs at most one background section per repository: scheduler drains
+shared section. The same audit gates the autoGitInit `tower_init` path in `tools/init.js`: because
+authorization opens no Tower before approval, the handler now holds the shared foreground section
+on the newly opened Tower across its bootstrap commit, pending-wake flush and revision read,
+closing known open F205's load-sensitive first-revision race. The gate now runs at most one background section per repository: scheduler drains
 (including automatic worker spawn, reviewer spawn and automatic merge), roster-watchdog passes and
 `host/cleanup-runtime.js` cleanup rounds queue behind the active background writer, while a
 foreground section synchronously skips queued/new writers and waits only for the already-active
@@ -544,10 +547,17 @@ pre-#470 single-argument `withCleanupForeground(() => merge(...))` delegation wh
 optional second argument for reentrant automatic autoMerge. That guard was updated to pin the new
 signature (the same single `app/merge.js` finalizer and foreground guard remain enforced; the
 change weakened no production behavior, assertion threshold or gate), the affected file re-ran
-green alone, and the plain-green rerun at the new tip is the run of record for the final
-structured facts; the raw red summary is history only. The pre-fix failures and diagnostic red
-runs remain history only; a separate plain-green bounded full invocation on the final measured
-M377 tip is the run of record for the final structured facts. That plain-green run had no failed or stalled batch, no
+green alone; the raw red summary is history only. A later raw bounded full run on commit
+`38824bb4` (after that guard fix) finished red only in the batch holding
+`tests/init-authorization.test.mjs`: its approved autoGitInit case observed `result.revision` 0
+instead of the post-wake revision because the pre-existing open F205 race could let the scheduler
+drain consume the pending automatic event while `tower_init`'s `define()` wrapper had authorized
+without a Tower (the newly opened autoGitInit Tower was therefore ungated). `tools/init.js` now
+holds the shared foreground section across that opened Tower's bootstrap commit, pending-wake
+flush and revision read; the known-race file passed alone repeatedly and in focused suites
+afterwards. That raw red summary is history only. The pre-fix failures and diagnostic red runs
+remain history only; a separate plain-green bounded full invocation on the final measured tip
+after this hardening is the run of record for the final structured facts. That plain-green run had no failed or stalled batch, no
 assertion or gate was waived, and the fix weakens neither assertions nor gates.
 
 Other release-preparation checks passed on the final measured tree: `npm run release:prepublish` on the clean
