@@ -107,10 +107,12 @@ function makeCtx(options = {}) {
 test('every tool output satisfies its declared schema across a full mission', async () => {
   const { root, repo } = makeRepo()
   const { ctx, tools, activations, finishActivation } = makeCtx({ holdActivation: true })
-  // #408/#418: isolate this schema walk from the default-on debounced cleanup
-  // round with the supported ordinary-host cleanup-off seam: no partial runtime
-  // object is injected and no background state writer competes with teardown.
-  registerTowerTools(ctx, { cleanup: false })
+  // #408/#418/#470: isolate this schema walk from the default-on debounced
+  // cleanup round and the automatic scheduler/watchdog timers with the
+  // supported ordinary-host opt-out seams: no partial runtime object is
+  // injected and no background state writer competes with the manual spawns,
+  // merge or teardown this walk drives itself.
+  registerTowerTools(ctx, { cleanup: false, watchdog: false, scheduler: false })
   withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const call = async (name, args, exec = towerExec) => {

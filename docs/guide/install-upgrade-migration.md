@@ -177,6 +177,30 @@ and invents no historical facts.
   `tower.repo.doctor({})` gains a read-only `plan-ownership` discrepancy row that flags authority
   vs derived-view mismatches and required operator actions; it never auto-repairs or writes
   authority from derived data.
+- **Manual provisioning is serialized from Tower's own automatic background writers (#470).**
+  A mutating foreground call now holds one repository foreground section across its state prepare
+  and two-phase Git work and until it settles. On the shipped model-facing surface this is the
+  real `tower_script` facade boundary in `host/facade-runtime.js` (`tower.agent.spawn`,
+  `tower.agent.takeover` and every other genuinely mutating facade method), not only the legacy
+  `define()` tool wrapper; durable foreground jobs (`host/job-runtime.js`) and direct
+  merge/teardown (`app/tower.js`) hold the same shared section and cleanup foreground section.
+  Tower's default-on automatic writers — the scheduler drain (including automatic worker and
+  reviewer spawn), the roster-watchdog progress pass and automatic cleanup rounds — run one at a
+  time per repository through the shared gate. A pass already in flight settles before the
+  foreground call reads state; writers arriving during the call are deferred (the scheduler tick
+  is re-armed after the last foreground section ends, the watchdog retries on its next heartbeat
+  and a deferred cleanup round is re-armed after the fixed debounce window), never half-written.
+  Additional automatic writers queue behind the active background section instead of running
+  concurrently. A scheduler drain passes its background-section ownership token to its internal
+  automatic merge, so supported `scheduler.autoMerge: true` work already inside its own background
+  section never waits on itself, while independent foreground calls and other automatic writers
+  remain excluded. A manual spawn therefore no longer rolls back with retryable `stale-base` or
+  races into a duplicate launch because Tower itself advanced the state revision. External writers
+  are unaffected and still fail closed with `stale-base`; manual/scheduler ownership, fencing and
+  history are unchanged, and the scheduler, watchdog and cleanup remain default-on in normal
+  production. Tests that drive manual spawning opt out explicitly through the ordinary-host
+  `scheduler: false` / `watchdog: false` seams alongside the existing `cleanup: false` seam; no
+  runtime configuration key is added.
 
 **Steps.**
 

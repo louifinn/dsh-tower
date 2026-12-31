@@ -7,6 +7,7 @@ import { runAdoptView } from './views/adopt.js'
 import { agentCwd, clearIdentityNoticeAfterInit } from '../host/mode-state.js'
 import { finalizeInitAuthorization, prepareAuthorizedInit } from '../host/git-init-authorization.js'
 import { flushPendingAutomaticWakes } from '../host/auto-event-wake.js'
+import { beginForeground, endForeground } from '../app/foreground-gate.js'
 
 /**
  * @param {any} ctx
@@ -42,55 +43,77 @@ export function registerInitTool(ctx, deps) {
       // any lock or state write.
       const prepared = await prepareAuthorizedInit(ctx, exec, { args, profileInit, cwd: agentCwd(exec?.agent) })
       const tower = await deps.openTower(prepared.repoRoot)
-      const initConfig = tower.config.init ?? {}
-      const snapshotDirty =
-        args.snapshot_dirty === true || (args.snapshot_dirty === undefined && initConfig.snapshotDirty === true)
-      const agentId = exec?.agent?.id !== undefined ? String(exec.agent.id) : null
-      if (!agentId) {
-        throw new TowerToolError('not-authorized', 'tower_init requires a caller agent id; refusing to treat an unidentified caller as the tower')
-      }
-      let state = null
+      // #470: an autoGitInit approval opens its Tower only after authorization
+      // (the define() wrapper authorized with no Tower yet). Hold the shared
+      // foreground section across the bootstrap commit and its pending-wake
+      // flush so the default-on scheduler/cleanup/watchdog writers cannot race
+      // this first state transaction or steal its pending automatic event.
+      let foregroundHeld = false
       try {
-        state = await tower.load()
+        await beginForeground(tower)
+        foregroundHeld = true
       } catch {
-        state = null
+        foregroundHeld = false
       }
-      if (state?.towerAgentId) {
-        const actor = await actorFor(tower, exec)
-        requireTowerActor(actor, 'initialize Tower state')
-      } else if (state) {
-        // Legacy state predating owner binding: an explicit tower_init may
-        // claim ownership once. Other tools remain fail-closed until then.
-        const actor = await actorFor(tower, exec)
-        if (!isTowerRole(actor.role) && !isUnknownRole(actor.role)) {
-          requireTowerActor(actor, 'claim Tower ownership')
+      try {
+        const initConfig = tower.config.init ?? {}
+        const snapshotDirty =
+          args.snapshot_dirty === true || (args.snapshot_dirty === undefined && initConfig.snapshotDirty === true)
+        const agentId = exec?.agent?.id !== undefined ? String(exec.agent.id) : null
+        if (!agentId) {
+          throw new TowerToolError('not-authorized', 'tower_init requires a caller agent id; refusing to treat an unidentified caller as the tower')
+        }
+        let state = null
+        try {
+          state = await tower.load()
+        } catch {
+          state = null
+        }
+        if (state?.towerAgentId) {
+          const actor = await actorFor(tower, exec)
+          requireTowerActor(actor, 'initialize Tower state')
+        } else if (state) {
+          // Legacy state predating owner binding: an explicit tower_init may
+          // claim ownership once. Other tools remain fail-closed until then.
+          const actor = await actorFor(tower, exec)
+          if (!isTowerRole(actor.role) && !isUnknownRole(actor.role)) {
+            requireTowerActor(actor, 'claim Tower ownership')
+          }
+        }
+        const base = args.base ?? workspaceHook?.basePreference?.(exec) ?? undefined
+        const result = await tower.init({
+          base,
+          snapshotDirty,
+          reanchor: args.reanchor,
+          towerAgentId: agentId,
+          ...(prepared.authorization ? { authorization: prepared.authorization } : {}),
+          ...(prepared.humanAnswer ? { humanAnswer: prepared.humanAnswer } : {}),
+        })
+        // Only a successful tower_init folds the pending marker into state and
+        // removes it; a failure keeps the repository and marker for the retry.
+        await finalizeInitAuthorization(prepared)
+        await clearIdentityNoticeAfterInit(exec.agent, prepared.repoRoot)
+        // ADR 0025: the bootstrap commit queued its human.answer event while this
+        // direct Host entry holds no define() wrapper. Drain the one best-effort
+        // wake now that the lock is released; absent/cold agents stays notice-only.
+        if (prepared.humanAnswer) {
+          await flushPendingAutomaticWakes(ctx, tower)
+          // The marker write is a second short transaction when a live owner was
+          // actually woken; report the state revision after that attempt.
+          if (result && typeof result === 'object' && typeof result.revision === 'number') {
+            result.revision = (await tower.load()).revision
+          }
+        }
+        return result
+      } finally {
+        if (foregroundHeld) {
+          try {
+            endForeground(tower)
+          } catch {
+            // leaving foreground mode is advisory; the init result is already final
+          }
         }
       }
-      const base = args.base ?? workspaceHook?.basePreference?.(exec) ?? undefined
-      const result = await tower.init({
-        base,
-        snapshotDirty,
-        reanchor: args.reanchor,
-        towerAgentId: agentId,
-        ...(prepared.authorization ? { authorization: prepared.authorization } : {}),
-        ...(prepared.humanAnswer ? { humanAnswer: prepared.humanAnswer } : {}),
-      })
-      // Only a successful tower_init folds the pending marker into state and
-      // removes it; a failure keeps the repository and marker for the retry.
-      await finalizeInitAuthorization(prepared)
-      await clearIdentityNoticeAfterInit(exec.agent, prepared.repoRoot)
-      // ADR 0025: the bootstrap commit queued its human.answer event while this
-      // direct Host entry holds no define() wrapper. Drain the one best-effort
-      // wake now that the lock is released; absent/cold agents stays notice-only.
-      if (prepared.humanAnswer) {
-        await flushPendingAutomaticWakes(ctx, tower)
-        // The marker write is a second short transaction when a live owner was
-        // actually woken; report the state revision after that attempt.
-        if (result && typeof result === 'object' && typeof result.revision === 'number') {
-          result.revision = (await tower.load()).revision
-        }
-      }
-      return result
     },
   })
 }

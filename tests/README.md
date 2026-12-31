@@ -445,19 +445,71 @@ Evidence: the named matrix/property/closure files, focused suites
 `tests/plan-review.test.mjs`, `tests/plan-r424-runtime.test.mjs`, and the full offline/property
 tiers.
 
+**M377 (#470): manual provisioning, the shipped `tower_script` facade, automatic auto-merge and
+every Tower-owned background writer share one per-repository serialization gate.** The rc.6
+pre-release red in `tests/protocol.e2e.test.mjs` (`#290` tower_teardown) and
+`tests/tool-schemas.test.mjs` was reproduced on base `b791aefe` and root-caused to a real
+production race, not a scheduler-only harness artifact: the default-on roster watchdog interval
+recorded observations/progress for a live worker while a manual `tower_spawn` was inside its
+two-phase Git provisioning, advancing the state revision that provisioning later revalidates. With
+a live owner, the default-on scheduler's detached `setTimeout(0)` tick can advance the same window
+and reject the manual spawn with the raw `[tower:stale-base] ... (1 -> 3)` rollback. The first
+M377 repair added the process-local gate (`app/foreground-gate.js`) and the shared Host wrapper
+`host/foreground-work.js`, but review found two shipped-surface defects: the production
+`tower_script` facade boundary still called only `withForegroundCleanup` (so mutating facade calls
+did not acquire the shared foreground section), and `scheduler.autoMerge:true` deadlocked because
+the automatic drain called `tower.merge` from inside its own active background section and
+`beginForeground` waited on that very drain. Round two fixes both at the real boundaries:
+`host/facade-runtime.js` now executes every genuinely mutating facade call through
+`withForegroundWork` (the same shared foreground + cleanup sections as the wrapped tools), and
+`host/job-runtime.js` foreground jobs and direct `app/tower.js` merge/teardown acquire the same
+shared section. The same audit gates the autoGitInit `tower_init` path in `tools/init.js`: because
+authorization opens no Tower before approval, the handler now holds the shared foreground section
+on the newly opened Tower across its bootstrap commit, pending-wake flush and revision read,
+closing known open F205's load-sensitive first-revision race. The gate now runs at most one background section per repository: scheduler drains
+(including automatic worker spawn, reviewer spawn and automatic merge), roster-watchdog passes and
+`host/cleanup-runtime.js` cleanup rounds queue behind the active background writer, while a
+foreground section synchronously skips queued/new writers and waits only for the already-active
+section. A scheduler drain passes its opaque background ownership token to its internal
+`tower.merge`; work already inside that own section does not wait on itself yet remains excluded
+from independent foreground calls and other automatic writers. Deferred scheduler work is
+re-armed after the last foreground section ends, the watchdog retries on its next heartbeat, and
+a deferred cleanup round is re-armed after the fixed debounce window, so nothing is lost. External
+writers still fail closed `stale-base`; ownership/fencing/history invariants are unchanged, and the
+scheduler, watchdog and cleanup remain default-on in production with no new runtime config key.
+The ordinary-host test aggregate keeps explicit `scheduler: false` and `watchdog: false` seams
+beside `cleanup: false`, used by the manually driven `tests/protocol.e2e.test.mjs` and
+`tests/tool-schemas.test.mjs` walks. `tests/spawn-scheduler-race.test.mjs` keeps its three
+load-bearing manual-tool cases (real auto-attached scheduler + fake timers + real Git barrier,
+real watchdog heartbeat during provisioning, and explicit seams vs default-on registration). New
+`tests/foreground-facade-automerge.test.mjs` adds five real shipped-path cases using production
+`registerCoreTowerTools()` and the real `tower_script` VM/facade — never the test-only
+`legacy-registry.mjs` `define()` bridge: (1) a default-on scheduler tick during manual
+`tower.agent.spawn` through `tower_script` parked in real Git provisioning (deferred, then resumes
+to auto-spawn M2 with one manual attempt, no duplicate and no stale-base), (2) a default-on
+roster-watchdog progress pass during real-timer facade provisioning (no revision advance or catalog
+read while foreground is active), (3) a real automatic drain with `scheduler.autoMerge:true` that
+merges a gate-clear mission through the real `Tower.merge` path within a bounded timeout and
+leaves the gate usable afterwards, (4) competing background sections serializing per repository
+with foreground priority skipping queued writers, and (5) an automatic cleanup round queuing behind
+another background writer and running only after it settles.
+
 **Release-preparation checks and measured evidence.** The newest row of
-[COMPATIBILITY.md](../COMPATIBILITY.md) records the measured totals for this release-preparation
-tree; they are deliberately not restated here as run-local counts. They were produced by a real
+[COMPATIBILITY.md](../COMPATIBILITY.md) records the measured totals on the final rc.6 tip after the
+round-two M377/#470 repair. The final-tip offline totals were produced by a real
 `node scripts/test-shards.mjs --summary <outside-tree file> -- --test-concurrency=1` invocation
-over every `tests/*.test.mjs` file in bounded sequential batches, by `node --test
-tests/property/*.prop.mjs` (same as `npm run test:property`) over every `tests/property/*.prop.mjs`
-file, and by a real pinned-host `node scripts/mount-smoke.mjs --host-dir <preinstalled throwaway
-@deepseek-ai/dsh@0.4.0-rc.1> --keep` run on this release-preparation tree. The raw stdout/stderr
-logs, structured shard summary and retained mount workspace stayed outside the tracked tree and
-were used for the dev-only facts JSON; the exact mount output, duration, loaded counts and client
-entry version are recorded in the newest row. The dev-only `node scripts/release-evidence.mjs
---check --facts <outside-tree file>` verifies the newest row and this block against structured
-facts derived from those measured outputs and the tree; the facts JSON is not committed.
+over every `tests/*.test.mjs` file in bounded sequential batches, and the final-tip property totals
+by `node --test tests/property/*.prop.mjs` (same as `npm run test:property`) over every
+`tests/property/*.prop.mjs` file. The raw stdout/stderr logs and structured shard summary stayed
+outside the tracked tree and were used for the dev-only facts JSON. The measured totals, batch
+plan, property totals and pack count live only in the newest COMPATIBILITY row and are deliberately
+not restated here as run-local figures. The real pinned-host `node scripts/mount-smoke.mjs --host-dir <preinstalled throwaway @deepseek-ai/dsh@0.4.0-rc.1> --keep`
+run was rerun on the final repaired rc.6 tree after the changelog, both upgrade guides and this
+evidence block were updated (while this measured row was being filled) and passed on the first
+attempt; its measured output and wrapper wall time are recorded verbatim in the newest row. The
+dev-only `node scripts/release-evidence.mjs --check --facts <outside-tree file>` verifies the
+newest row and this block against structured facts derived from those measured outputs and the
+tree; the facts JSON is not committed.
 
 **Honest diagnostic history.** An earlier raw full bounded offline pass on the first committed
 release-preparation tree (`77bbcfed557b71572c0f39f421c22035e7504fcd`) finished red in batch 7: the
@@ -466,11 +518,49 @@ decisions by default`, which raised retryable `[tower:stale-base] tower state ch
 worktree was being created (11 -> 12)` during provisioning. That affected file re-ran green alone
 in the normal environment, and the other batches passed. The red counts from that raw invocation
 are not the final measured counts and are recorded as history in the newest COMPATIBILITY row; a
-separate plain-green full invocation on the final release-preparation tree after only measured-
-history wording was amended is the run of record used for the structured facts. No batch stalled,
-no assertion or gate was waived, and no production or test code changed after that diagnostic red.
+separate plain-green full invocation on the release-preparation tree after only measured-history
+wording was amended was the run of record for the earlier preparation. That red was not treated
+as a harmless flake: M377/#470 later reproduced it deterministically on base `b791aefe` and fixed
+the production race with the foreground/background gate and explicit test seams described above.
+A first raw bounded full invocation on the first M377 commit `06ec2da3` also finished red, only in
+batch 10: `tests/types-surface.test.mjs` `types coverage: every root entry point and host module is
+in the shipped runtime set` expected the previous 75-module Host directory count while #470's new
+shipped `host/foreground-work.js` made the real inventory 76. That assertion was updated to record
+76 modules; the production behavior and gate were not weakened. Review of that first repair then
+held M377 on two P1 shipped-surface findings: the production `tower_script` facade bypassed the
+foreground gate (the earlier regression only exercised the test-only legacy `define()` wrapper),
+and enabled `scheduler.autoMerge` self-deadlocked inside its own automatic drain. Before the
+round-two repair, the new `tests/foreground-facade-automerge.test.mjs` was run against the previous
+tip `37688d5c` with the production changes temporarily stashed and finished 5/5 red in one
+deterministic focused invocation: the facade scheduler case failed on the manual facade spawn's
+`stale-base` refusal, the facade watchdog case observed revision `8 !== 6` while the spawn was
+parked (and catalog reads advanced), the real automatic autoMerge drain hit its bounded 5000 ms
+timeout with the merge unpublished, the competing-background gate case saw the second automatic
+writer enter concurrently, and the cleanup case saw `cleanup-start` beside the still-active
+background writer. That red pass is preserved outside the tracked tree and is history only; the
+round-two repair (`41d36ecb`) makes all five pass promptly in the focused run, and all three
+original manual-tool cases still pass. An earlier raw bounded full run on the round-two evidence
+commit `3a8ca3fa` also finished red only in the batch holding `tests/merge-dirty.test.mjs`: its
+`one merge finalizer: app/tower.js carries no duplicate reconciler` static guard still pinned the
+pre-#470 single-argument `withCleanupForeground(() => merge(...))` delegation while
+`app/tower.js` now passes the active scheduler background section's ownership token as its
+optional second argument for reentrant automatic autoMerge. That guard was updated to pin the new
+signature (the same single `app/merge.js` finalizer and foreground guard remain enforced; the
+change weakened no production behavior, assertion threshold or gate), the affected file re-ran
+green alone; the raw red summary is history only. A later raw bounded full run on commit
+`38824bb4` (after that guard fix) finished red only in the batch holding
+`tests/init-authorization.test.mjs`: its approved autoGitInit case observed `result.revision` 0
+instead of the post-wake revision because the pre-existing open F205 race could let the scheduler
+drain consume the pending automatic event while `tower_init`'s `define()` wrapper had authorized
+without a Tower (the newly opened autoGitInit Tower was therefore ungated). `tools/init.js` now
+holds the shared foreground section across that opened Tower's bootstrap commit, pending-wake
+flush and revision read; the known-race file passed alone repeatedly and in focused suites
+afterwards. That raw red summary is history only. The pre-fix failures and diagnostic red runs
+remain history only; a separate plain-green bounded full invocation on the final measured tip
+after this hardening is the run of record for the final structured facts. That plain-green run had no failed or stalled batch, no
+assertion or gate was waived, and the fix weakens neither assertions nor gates.
 
-Other release-preparation checks passed on the measured tree: `npm run release:prepublish` on the clean
+Other release-preparation checks passed on the final measured tree: `npm run release:prepublish` on the clean
 committed tip (release-check prepublish, support:check, docs:check including placeholder and
 release-evidence guards, every generated-reference check and pack:check), `npm run support:check`
 (package engines/lock, DSH 0.4.0-rc.1 host pin, live CI matrix and newest row agree),
@@ -480,8 +570,13 @@ references), `npm run pack:check`, `npm run architecture:check`, `npm run docs:c
 `npm run docs:check:components`, `npm run surface:check`, `npm run deny:check`,
 `npm run workflow:check`, `npm run blockers:check`, `npm run shape:audit`, `npm run domain:check`,
 `npm run types:coverage`, `npm run types:strict:check`, and `npm run types:check` (including
-`tsc --noEmit`, strict tsc and declarations). No gate, assertion threshold or test was weakened and
-no generated reference was hand-edited. Known environment-only skips are the POSIX-only `TMPDIR`
+`tsc --noEmit`, strict tsc and declarations). The pack manifest grew by the two new shipped
+modules (`app/foreground-gate.js`, `host/foreground-work.js`) in the first M377 fix and was
+regenerated then with `node scripts/check-pack.mjs --write`; round two added only the new
+regression test file outside the packed manifest and no shipped module, so every count in the
+newest row still matches the final tree. No gate, assertion threshold or test was weakened and no
+generated reference was hand-edited. Known
+environment-only skips are the POSIX-only `TMPDIR`
 guard in `tests/live-harness.test.mjs` on Windows, the optional live GitHub smoke in
 `tests/forge-github-adapter.test.mjs` skipped cleanly whenever `TOWER_FORGE_LIVE` is not exactly
 `1` or `GITHUB_TOKEN` is missing (when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is

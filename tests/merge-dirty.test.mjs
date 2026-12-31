@@ -263,9 +263,12 @@ test('one merge finalizer: app/tower.js carries no duplicate reconciler', () => 
   }
   // #418 foreground coordination wraps the same single app/merge.js delegation
   // in withCleanupForeground; the finalizer is still the only merge writer.
+  // #470 the wrapper receives the active scheduler background section's
+  // ownership token as its optional second argument, so an automatic autoMerge
+  // already inside its own background section does not wait on itself.
   assert.match(
     source,
-    /return this\.withCleanupForeground\(\(\) => merge\(this, input, \{ describeGitFailure, mergeTimeoutMs, commitParents, removeStaleGitLocks, MERGE_MAX_BUFFER \}\)\)/,
-    'the one merge entry point delegates to app/merge.js inside the cleanup foreground guard',
+    /return this\.withCleanupForeground\(\(\) => merge\(this, input, \{ describeGitFailure, mergeTimeoutMs, commitParents, removeStaleGitLocks, MERGE_MAX_BUFFER \}\), options\?\.background\)/,
+    'the one merge entry point delegates to app/merge.js inside the cleanup foreground guard with the active background ownership token',
   )
 })

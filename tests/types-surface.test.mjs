@@ -149,8 +149,10 @@ test('types coverage: every root entry point and host module is in the shipped r
   // #451 adds host/plan-recovery.js (Host restart/unknown-liveness catalog
   // observation boundary), so the directory carried 74 modules. #454 adds
   // host/doctor-plan-ownership.js (the read-only operator discrepancy row), so
-  // the directory now carries 75.
-  assert.equal(hostModules.length, 75)
+  // the directory carried 75 modules. #470 adds host/foreground-work.js (the
+  // shared foreground gate wrapper for mutating calls), so the directory now
+  // carries 76.
+  assert.equal(hostModules.length, 76)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 
