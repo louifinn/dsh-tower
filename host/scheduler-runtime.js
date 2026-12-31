@@ -37,6 +37,7 @@ import { flushPendingAutomaticWakes } from './auto-event-wake.js'
 import { observePlanRecoveryViaHost } from './plan-recovery.js'
 import { recordQuestionAnswer } from './human-answer-events.js'
 import { RESOLVED_REPO_ROOT } from './tool-repo.js'
+import { isForegroundActive, runInBackground, whenForegroundIdle } from '../app/foreground-gate.js'
 
 /** Internal Host scheduler adapter failure data (deferred/refused/attention), never thrown tool codes. */
 const HOST_FAILURES = Object.freeze({ disposed: 'scheduler-disposed', ownerNotLive: 'owner-not-live', mergeUnavailable: 'merge-unavailable', mergeGate: 'merge-gate' })
@@ -58,6 +59,7 @@ export function createSchedulerRuntime(ctx, options) {
     running: false,
     again: false,
     tower: null,
+    foregroundWaiting: false,
   }
   /** @type {Map<string, { controller: AbortController, promise: Promise<any> }>} */
   const dialogs = new Map()
@@ -640,6 +642,22 @@ export function createSchedulerRuntime(ctx, options) {
   /** @param {any} tower */
   async function drain(tower) {
     if (state.disposed || state.running || !tower) return
+    // #470: an automatic drain never commits beside a mutating foreground call.
+    // If one is active, re-arm once it settles; the durable state write that
+    // triggered the tick is already committed, so nothing is lost.
+    const run = await runInBackground(tower, () => drainPass(tower))
+    if (run.ran || run.reason !== 'foreground' || state.disposed || state.foregroundWaiting) return
+    state.foregroundWaiting = true
+    const resume = () => {
+      state.foregroundWaiting = false
+      if (!state.disposed) arm(state.tower ?? tower, 0)
+    }
+    if (isForegroundActive(tower)) whenForegroundIdle(tower, resume)
+    else queueMicrotask(resume)
+  }
+
+  /** @param {any} tower */
+  async function drainPass(tower) {
     state.running = true
     try {
       do {
@@ -711,6 +729,7 @@ export function createSchedulerRuntime(ctx, options) {
     },
     dispose() {
       state.disposed = true
+      state.foregroundWaiting = false
       clearTimers()
       for (const dialog of dialogs.values()) {
         try { dialog.controller.abort(new Error('scheduler runtime disposed')) } catch { /* ignore */ }

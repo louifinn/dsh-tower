@@ -177,6 +177,19 @@ and invents no historical facts.
   `tower.repo.doctor({})` gains a read-only `plan-ownership` discrepancy row that flags authority
   vs derived-view mismatches and required operator actions; it never auto-repairs or writes
   authority from derived data.
+- **Manual provisioning is serialized from Tower's own automatic background writers (#470).**
+  A mutating foreground call (manual `agent.spawn`/`tower_spawn`, facade, or direct merge/teardown)
+  now holds a repository foreground section across its state prepare and two-phase Git work.
+  Tower's default-on automatic scheduler drain and roster-watchdog progress pass are deferred while
+  that section is active: a pass already in flight settles before the call reads state, a scheduler
+  tick that arrives during the call is delayed and re-armed after the last foreground section ends
+  (delayed, not lost), and the watchdog retries on its next heartbeat. A manual spawn therefore no
+  longer rolls back with retryable `stale-base` or races into a duplicate launch because Tower
+  itself advanced the state revision. External writers are unaffected and still fail closed with
+  `stale-base`; manual/scheduler ownership, fencing and history are unchanged, and the scheduler,
+  watchdog and cleanup remain default-on in normal production. Tests that drive manual spawning opt
+  out explicitly through the ordinary-host `scheduler: false` / `watchdog: false` seams alongside
+  the existing `cleanup: false` seam; no runtime configuration key is added.
 
 **Steps.**
 

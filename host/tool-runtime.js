@@ -30,7 +30,7 @@ import { createDefaultDeps } from '../adapters/default.js'
 import { fs } from '../adapters/store-fs.js'
 export { ensureRepository } from './repo-init.js'
 import { attachDshGoCard } from '../domain/dsh-go-cards.js'
-import { withForegroundCleanup } from './cleanup-runtime.js'
+import { withForegroundWork } from './foreground-work.js'
 // Mutable composition state is grouped in one const object: the registration
 // aggregator is the composition root, not an ambient module-level binding.
 /**
@@ -733,7 +733,7 @@ export function define(ctx, definition) {
               // signal, so tools that never thread `signal` by hand are cancellable
               // too. The context ends with this call: concurrent calls each get
               // their own AsyncLocalStorage frame.
-              return withForegroundCleanup(tower, readsOnly ? null : runtimeState.cleanupRuntime, async () => withHandlerFrame(callFrame, exec, async () => {
+              return withForegroundWork(tower, readsOnly ? null : runtimeState.cleanupRuntime, !readsOnly, async () => withHandlerFrame(callFrame, exec, async () => {
                 // #259/F297-1: reconcile only authorized, non-cancelled mutating calls inside the handler frame; pure reads/pre-auth opens never reach here.
                 const jobs = /** @type {any} */ (runtimeState).jobsRuntime
                 if (!readsOnly && skipReconcile !== true && !degraded && tower && !isCancelled(exec?.signal) && typeof jobs?.reconcileAuthorizedMutation === 'function') {
