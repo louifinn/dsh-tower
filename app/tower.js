@@ -28,7 +28,7 @@ import { isAdditiveScope, normalizeAdditiveScope } from '../domain/missions/wide
 import { plan } from './plan.js'
 import { assertBaseCheckout, assertScopeEntries, plannedScopeEdit, readHeadView, requestWidenUpdate, resolveWidenUpdate, scopeDirectories, trackedPathList, updateMission, updateMissionBatch } from './mission.js'
 import { withPlanActionGate } from './plan-action-gate.js'
-import { beginForeground, endForeground } from './foreground-gate.js'
+import { beginForeground, endForeground, isBackgroundOwner } from './foreground-gate.js'
 import { checkCompletion, complete } from './checkCompletion.js'
 import { missionContext } from './missionContext.js'
 import { writeBoard, boardFile } from './board.js'
@@ -731,10 +731,15 @@ export class Tower {
    * a cleanup runtime adapter is attached to this Tower. Advisory only.
    * @template T
    * @param {() => Promise<T>} operation
+   * @param {any} [background] ownership token of the active background section
    * @returns {Promise<T>}
    */
-  async withCleanupForeground(operation) {
+  async withCleanupForeground(operation, background) {
     const cleanup = /** @type {any} */ (this).cleanupRuntime
+    // #470: work already inside its own background section (scheduler
+    // auto-merge) is excluded from independent foreground calls and other
+    // automatic writers by that active section; it must never wait on itself.
+    if (isBackgroundOwner(this, background)) return operation()
     // #470: a direct merge/teardown call is foreground work for the scheduler
     // and watchdog writers too, not only Tower cleanup.
     let foreground = false
@@ -773,8 +778,8 @@ export class Tower {
     }
   }
 
-  async merge(input) {
-    return this.withCleanupForeground(() => merge(this, input, { describeGitFailure, mergeTimeoutMs, commitParents, removeStaleGitLocks, MERGE_MAX_BUFFER }))
+  async merge(input, options) {
+    return this.withCleanupForeground(() => merge(this, input, { describeGitFailure, mergeTimeoutMs, commitParents, removeStaleGitLocks, MERGE_MAX_BUFFER }), options?.background)
   }
 
   async rebase(input) {

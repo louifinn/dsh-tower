@@ -24,6 +24,7 @@ import { REPO_CODE_JOB_KINDS, jobOutcomeForError, jobOutcomeForResult } from '..
 import { TowerToolError } from '../domain/errors.js'
 import { runtimeState, towerDeps } from './tool-runtime.js'
 import { flushAutomaticEventWakes } from './auto-event-wake.js'
+import { beginForeground, endForeground } from '../app/foreground-gate.js'
 
 /**
  * An AbortError carrying the runtime/disposal reason, raised only at the
@@ -278,11 +279,20 @@ export function createJobRuntime(ctx, options = {}) {
       const cleanup = runtimeState.cleanupRuntime
       let foregroundTower = null
       let foregroundHeld = false
+      let gateHeld = false
       try {
         try {
         freshTower = await openTower(repoRoot)
         if (controller.signal.aborted) throw abortReason(controller.signal)
         foregroundTower = freshTower
+        // #470: a durable mutating job is explicit foreground work for the
+        // shared scheduler/watchdog gate as well as Tower cleanup.
+        try {
+          await beginForeground(freshTower)
+          gateHeld = true
+        } catch {
+          gateHeld = false
+        }
         if (cleanup && typeof cleanup.beginForeground === 'function') {
           try {
             await cleanup.beginForeground(freshTower)
@@ -325,6 +335,13 @@ export function createJobRuntime(ctx, options = {}) {
         if (foregroundHeld && cleanup && typeof cleanup.endForeground === 'function') {
           try {
             cleanup.endForeground(foregroundTower)
+          } catch {
+            // leaving the foreground section is advisory; the job outcome is already final
+          }
+        }
+        if (gateHeld) {
+          try {
+            endForeground(foregroundTower)
           } catch {
             // leaving the foreground section is advisory; the job outcome is already final
           }
