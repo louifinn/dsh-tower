@@ -119,27 +119,31 @@ loses to steps that keep going.
   the repository's spawn slot and `spawn.oldestWaitMs` is the oldest wait; both are read-only
   snapshots, so a wedged queue is visible from another session while the first call is still stuck.
   `spawn.budget` and `spawn.blockedUntil` still carry the provider-cooldown state.
-- **What was released, and what may be left.** The refusal releases every write the pre-flight had
-  already made — the roster reservation it wrote, the worktree it created, a detached sandbox — and
-  reports each one in `details.rollback` as `released`, `removed` or `none`; when a step could not be
-  undone it is reported as `kept` with the path and the reason, and only then is anything left for
-  you to clean up. That report is bounded: the refusal waits up to two seconds for the in-flight step
-  to observe the abort, so `details.rollback` may instead be `{status: "pending", note}` — the unwind
-  was still running when the caller was told, and the activity log records what it released. A
-  `pending` rollback is a reason to read the log, never a reason to assume the writes survived. A
-  worktree the mission already owned before the call is never removed, because it
-  is not this call's to delete. If `rollback` names a kept reservation, the next spawn's pre-check
-  reaps it once it has been stalled for `STALLED_RESERVATION_GRACE_MS` (60s), so waiting that long and
-  retrying is one option; removing the checkout with `tower.repo.teardown` is the other. If `rollback`
-  names a kept worktree, `tower.repo.teardown` is the path that also prunes the branch. Nothing else needs
-  cleanup, and once the cause is fixed the same call can simply be retried. If the mission is no
-  longer `planned`, a child did start: the refusal then reports the activation it could not undo in
-  `details.rollback.reservation` and the normal paths apply — see
-  [A worker died mid-mission](#a-worker-died-mid-mission). A refused **reviewer** spawn reports
-  `rollback.worktree` as `kept` by design: it borrows the reviewed mission's completed branch
-  worktree and creates only the detached review checkout, which the call disposes of itself. If a
-  completed mission's `worktree` record ever disappears after a refused reviewer spawn, that is a
-  bug, not a cleanup step — record it rather than re-provisioning the checkout.
+- **What was released, and what may be left.** Before a Host activation has been requested, the
+  refusal releases every write the pre-flight had already made — the roster reservation it wrote,
+  the worktree it created, a detached sandbox — and reports each one in `details.rollback` as
+  `released`, `removed` or `none`; when a step could not be undone it is reported as `kept` with the
+  path and the reason. That report is bounded: the refusal waits up to two seconds for the in-flight
+  step to observe the abort, so `details.rollback` may instead be `{status: "pending", note}` — the
+  unwind was still running when the caller was told, and the activity log records what it released.
+  A `pending` rollback is a reason to read the log, never a reason to assume the writes survived. A
+  worktree the mission already owned before the call is never removed, because it is not this call's
+  to delete. Once a Host activation request has been durably recorded without a child id, the refusal
+  releases only the roster reservation: it keeps the worktree, detached sandbox and reviewer checkout,
+  reports each as `kept at <path>: Host activation was requested and the child may exist` (the
+  reviewer's checkout is `rollback.reviewCheckout`), leaves the attempt started with its plan
+  ownership active, and points `nextAction` at the preserved attempt instead of a roster row the
+  rollback removed. Before activation, a kept reservation is reaped by the next spawn's pre-check
+  after `STALLED_RESERVATION_GRACE_MS` (60s), so waiting that long and retrying is one option;
+  removing the checkout with `tower.repo.teardown` is the other. A kept worktree is also handled by
+  `tower.repo.teardown`, which prunes the branch. For a preserved attempt, do **not** retry the same
+  name: inspect it with `tower.mission.get({ missionId })` and resolve its unknown outcome
+  explicitly. A refused **reviewer** spawn reports `rollback.worktree` as `kept` by design: it borrows
+  the reviewed mission's completed branch worktree and creates only the detached review checkout.
+  Before Host activation intent, the call disposes of that checkout itself; after intent, the checkout
+  is kept too and reported in `rollback.reviewCheckout`. If a completed mission's `worktree` record
+  ever disappears after a refused reviewer spawn, that is a bug, not a cleanup step — record it rather
+  than re-provisioning the checkout.
 - **When retrying is safe.** A timeout is not a provider cooldown: it does not count toward
   `spawn.backoff`, so one retry after the service settles is the intended recovery. Raise
   `spawn.preflightTimeoutMs` only when the slow part is legitimately expensive — one parent catalog
@@ -191,8 +195,13 @@ live turn is safe.
   written and nothing was started. After activation the message says the worker WAS started, and
   `details.agent:{name, agentId}` names the roster entry and child; do **not** retry the same name.
   `tower.repo.status({})` shows the roster row, and `tower.agent.interrupt` stops the child.
-  The rollback runs with cancellation suppressed for the rest of the call, so it still releases
-  the reservation it wrote; `details.rollback` reports what the cancellation released.
+  If a Host activation request was durably recorded but no child id was returned, the refusal says
+  the child may exist and names `details.attemptId`; it releases the reservation but keeps the
+  worktree, sandbox and reviewer checkout (`details.rollback`), leaves the attempt open, and points
+  `nextAction` at the preserved attempt. Do not retry the same name; inspect the attempt and resolve
+  its unknown outcome. The rollback runs with cancellation suppressed for the rest of the call, so
+  it still releases the reservation it wrote; `details.rollback` reports what the cancellation
+  released.
 - **A cancelled merge.** The merge child is killed, but the commit may already exist. The refusal
   carries `details.mergeLanded` (with `newTip`, `branchTip`, `baseTip`): `false` means the intent
   was retained and nothing landed, so re-running `tower.mission.merge` is the recovery; `true` means the
@@ -706,6 +715,91 @@ workspace lock ([tower:owner-live]), while live roster agents or a foreign works
 ([tower:owner-busy]). The transfer keeps all missions, reviews, findings and unread messages, writes
 one `takeover` activity line, and releases an orphaned previous-owner lock. There is no automatic
 release of ownership. See `tower.repo.doctor({})` inside `tower_script`'s `tower-owner` check for the current facts.
+
+## Plan ownership audit and doctor discrepancies
+
+Plan execution ownership is authoritative in the durable `plan.attemptLog[]`
+ledger, not in roster rows, activity or scheduler projections. A Tower operator
+inspects the complete chain inside `tower_script` with
+`tower.mission.planDag({ auditOffset: 0, auditLimit: 10 })` (or one attempt
+with `{ attemptId, actionOffset, actionLimit }`): `ownershipAudit` entries show
+the frozen plan revision/input digest, current/previous owners, ordered
+acquire/transfer/fence/confirmed-stop/release/return/terminal actions with
+actor/role/time/ref/bounded reason, confirmed-stop source/time/freshness,
+quarantine records, first terminal receipts and the current
+`requiredOperatorAction` (for example `agent.confirmStop`, an explicit
+`agent.returnForRetry`/`releaseWithoutRetry`/`releaseOwnership` failure choice,
+an explicit replacement, or `agent.resolveLegacy`). Workers and reviewers see
+only their own attempt identity, frozen input digest and minimal state; they
+never receive the operator audit, other actors' reasons/refs or withdrawn plan
+revisions. Credentials/raw prompts/model output never enter ledgers or built
+views; existing raw completion/session stores keep their access controls.
+
+When `tower.repo.doctor({})` reports the advisory `plan-ownership` row as
+`warn`, treat it as a read-only disagreement to investigate: the detail names
+the exact attempt/derived row facts (for example a roster row still `active`
+for a terminal/fenced attempt, an unknown stamped attempt id, or an active
+attempt whose live observation is stale/unconfirmed). Doctor never repairs,
+reconciles, reassigns or fabricates ownership and never changes `ok`; read the
+authoritative chain with `mission.planDag`, fix the derived projection or let
+an authorised operator perform the explicit action. A legacy plan without an
+attempt ledger is reported `legacy / unknown-provenance`, never as healthy or
+dead.
+
+### Ownership states, unavailable facts and recovery actions
+
+Plan execution is fail-closed around unavailable or unknown facts; the durable
+ledger, not roster/activity/Host presence, decides what may happen next.
+
+- **`terminating/draining` with `terminating-unconfirmed`:** the attempt is
+  durably `fenced` and its mutation rights are revoked; a timeout, Host
+  cancellation callback/error, missing roster row, unreadable/empty catalog or
+  restart is **not** proof of stop. Do not start a replacement manually or via
+  warm resume. Re-observe the Host and run `tower.agent.confirmStop({ attemptId })`
+  only after a fresh authoritative catalog read bound to that attempt reports
+  its child inactive. `planStopGates`/`ownershipAudit` name the awaited fact and
+  the exact allowed action.
+- **`confirmed-stopped`:** catalog-inactivity evidence was appended once to the
+  fenced attempt; it is not completion and never unfences or terminalizes the
+  attempt. Only an explicit authorised replacement (`agent.spawn` or
+  `agent.takeover` with a new attempt id, current revision snapshot and fresh
+  runtime identity) starts new work; old-attempt late output stays quarantined
+  and cannot modify the replacement or its Git worktree.
+- **`manual-attempt-held` after failed/interrupted/cancelled manual work:** the
+  node is parked, never auto-retried. An authorised Tower operator must choose
+  `agent.returnForRetry({ attemptId, reason })` (normal scheduler policy then
+  decides a fresh attempt under existing gates) or
+  `agent.releaseWithoutRetry`/`agent.releaseOwnership` (no automatic retry).
+  A plain release never implies retry.
+- **Unknown liveness / unreadable or unavailable catalog:** the durable owner
+  and frozen attempt remain unchanged, no duplicate launch/retry occurs, and
+  attention/blocked is surfaced. For scheduler-owned active attempts the node
+  blocks with `liveness-unknown`; for manual-owned active attempts the owner is
+  preserved. Wait for a fresh readable observation or let an authorised operator
+  issue an explicit supported action; never treat unknown as dead. `doctor` and
+  `mission.planDag({ auditOffset, auditLimit })` show the discrepancy and
+  `requiredOperatorAction` without repairing state.
+- **`legacy-active-unowned` / legacy completed records:** rc.4 records are
+  labelled `legacy / unknown-provenance` without rewriting them or inventing an
+  attempt, owner, timestamp or confirmed stop. Content edits and implicit
+  adoption are refused; an authorised operator resolves an unresolved active
+  node only with `agent.resolveLegacy({ missionId, outcome: "stopped" | "abandoned", reason, callRef? })`,
+  which records the attestation and uses the existing paused/abandoned
+  lifecycle. It is never confirmed-stop evidence and starts nothing.
+- **Closed archived plan cycle:** `plan.cycle.status === "closed"` means the
+  complete revision/attempt/evidence/ownership/fence/confirmed-stop/quarantine
+  authority lives in the verified `archive/plan-cycles/plan-cycle-<seq>.json`
+  file; closed ticks are no-ops. Reading rehydrates it. Continuing with new work
+  requires a legal extension (`mission.hotEdit` or `mission.plan` reloads and
+  reopens the archived authority before appending) and the old archive remains
+  immutable. Missing/corrupt/mismatched archive fails closed; restore from a
+  backup rather than fabricating or trimming history.
+- **Audit/privacy boundary:** operator/Tower/doctor views expose the complete
+  redacted chain, while workers/reviewers see only their own attempt identity,
+  frozen input/digest and necessary state. Neither durable ledgers nor derived
+  views/activity/doctor copy credentials, raw prompts, tool outputs,
+  transcripts or reasoning; raw completion/session payloads stay in their
+  existing access-controlled stores.
 
 ## Stale or corrupt state
 

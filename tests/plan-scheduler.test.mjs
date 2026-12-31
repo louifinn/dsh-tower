@@ -13,6 +13,35 @@ import { validateState } from '../domain/state.js'
 import { createPlanTower, createFakeSchedulerRuntime, settleFakeWorker } from './helpers/plan-harness.mjs'
 import { tickScheduler, recordSchedulerActionFailure } from '../app/scheduler.js'
 import { readPlanDag, readSchedulerStatus, hotEditPlan, pauseScheduler, resumeScheduler } from '../app/plan-control.js'
+import { appendReviewVerdictEvidence } from '../domain/plan/evidence.js'
+
+/** #445: record a reviewer verdict through the authoritative bound evidence path. */
+function pushBoundReview(state, missionId, overrides) {
+  const mission = state.missions.find((entry) => entry.id === missionId)
+  const attempts = state.plan.attemptLog
+  const worker = [...attempts].reverse().find((entry) => entry.missionId === missionId && entry.role === 'worker')
+  const reviewer = [...attempts].reverse().find((entry) => entry.missionId === missionId && entry.role === 'reviewer')
+  const row = {
+    id: `r-${state.reviews.length + 1}`,
+    missionId,
+    branch: mission.worktree.branch,
+    round: 1,
+    reviewer: reviewer?.runtimeRefs?.rosterName ?? 'reviewer',
+    reviewerAgentId: reviewer?.runtimeRefs?.agentId ?? null,
+    status: 'clean',
+    mergeVerdict: 'merge',
+    reviewedCommit: 'c'.repeat(40),
+    at: Date.now(),
+    planRevision: worker.planRevision,
+    inputDigest: worker.inputDigest,
+    attemptId: worker.attemptId,
+    ...(reviewer ? { reviewerAttemptId: reviewer.attemptId, reviewerInputDigest: reviewer.inputDigest } : {}),
+    ...overrides,
+  }
+  state.reviews.push(row)
+  appendReviewVerdictEvidence(state, row)
+  return row
+}
 
 const CONFIG = resolveTowerConfig({})
 
@@ -327,54 +356,66 @@ test('acceptance: M1 -> M2 -> M3 advances without model turns; hot edit while M2
   assert.ok(activity.some((entry) => entry.type === 'plan.edit' && /hot edit r2/.test(entry.text)))
 })
 
-test('crash between spawn intent and record reconciles to a death attempt + paused node with no duplicate or silent retry', async () => {
+test('#451 crash between spawn intent and record keeps the recorded write-ahead attempt explicitly pending/unknown, never a fabricated death, pause or retry', async () => {
   const { tower, rt } = await dagTower()
   await tower.plan({ missions: [{ title: 'Crashy', scope: ['src/a.js'], tasks: ['a'] }] })
-  // Simulate the process dying after the intent was written but before the
-  // spawn handler recorded any attempt or roster row.
+  // Simulate the process dying after the claim committed its durable attempt
+  // but before the spawn handler recorded a runtime identity or roster row.
   rt.spawnScheduledAgent = async () => ({ ok: true })
   let t = await tickScheduler(tower, { now: 1000 })
   assert.deepEqual(t.actions.map((a) => a.kind), ['spawn-worker'])
   let state = await tower.load()
   assert.equal(state.scheduler.pending.length, 1)
   assert.equal(state.scheduler.attempts[0].state, 'pending')
-  // Within grace the intent stays pending (never duplicated).
+  assert.equal(state.plan.attemptLog.length, 1, 'claim committed one durable active attempt before the Host call')
+  assert.equal(state.plan.attemptLog[0].owner, 'scheduler')
+  assert.equal(state.plan.attemptLog[0].state, 'active')
+  assert.equal(state.plan.attemptLog[0].runtimeRefs.agentId, 'unknown')
+  // The next tick retires the in-flight marker without death or retry.
   t = await tickScheduler(tower, { now: 2000 })
   assert.equal(t.actions.length, 0)
+  state = await tower.load()
   assert.equal(rt.spawned.filter((a) => a.missionId === 'M1').length, 0, 'the fake runtime recorded nothing (crash window)')
-  // Past the bounded grace window the reconciliation records a death attempt.
+  assert.equal(state.scheduler.pending.length, 0)
+  assert.equal(state.plan.attemptLog.length, 1)
+  assert.equal(state.plan.attemptLog[0].state, 'active')
+  assert.equal(state.plan.attemptLog[0].terminalOutcome, 'unknown')
+  assert.equal(state.plan.attemptLog[0].recovery.outcome, 'unknown')
+  assert.equal(state.plan.attemptLog[0].recovery.reason, 'runtime-identity-unknown')
+  assert.equal(state.missions[0].status, 'planned')
+  assert.equal(state.missions[0].pauseCause, undefined)
+  assert.equal(state.scheduler.blocked.some((entry) => entry.missionId === 'M1' && entry.reason === 'liveness-unknown'), true)
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-liveness-unknown' && n.missionId === 'M1'), true)
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-crash-no-record'), false)
+  assert.notEqual(state.scheduler.attempts.find((a) => a.missionId === 'M1').state, 'died')
+  // Past the old grace window nothing is fabricated: same active attempt, blocked.
   t = await tickScheduler(tower, { now: 1000 + 61_000 })
   state = await tower.load()
-  assert.equal(state.scheduler.pending.length, 0)
-  assert.equal(state.scheduler.running.length, 0)
-  assert.equal(state.missions[0].status, 'paused')
-  assert.equal(state.missions[0].pauseCause, 'failure')
-  const died = state.scheduler.attempts.find((a) => a.missionId === 'M1')
-  assert.equal(died.state, 'died')
-  assert.equal(died.cause, 'crash')
-  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-crash-no-record' && n.missionId === 'M1'), true)
-  // A scheduler.attention automatic event + durable notice once; no retry loop.
-  assert.equal(state.events.filter((e) => e.type === 'scheduler.attention').length, 1)
-  assert.equal(state.events[0].type, 'scheduler.attention')
-  const revision = state.revision
-  t = await tickScheduler(tower, { now: 70_000 })
-  state = await tower.load()
   assert.equal(t.actions.length, 0)
-  assert.equal(state.missions[0].status, 'paused')
-  assert.equal(state.scheduler.attempts.filter((a) => a.missionId === 'M1').length, 1, 'no silent extra attempt')
-  assert.equal(state.events.filter((e) => e.type === 'scheduler.attention').length, 1, 'attention notice emitted once')
-  // Human resumes through the same hot-edit transaction: a new attempt is recorded.
-  const resumed = await hotEditPlan(tower, { expectedRevision: state.plan.revision, operations: [{ op: 'resume', missionId: 'M1' }] })
-  assert.equal(resumed.planRevision, 2)
+  assert.equal(state.scheduler.pending.length, 0)
+  assert.equal(state.plan.attemptLog.length, 1, 'no fabricated death or replacement attempt')
+  assert.equal(state.plan.attemptLog[0].state, 'active')
+  assert.equal(state.missions[0].status, 'planned')
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-crash-no-record' && n.missionId === 'M1'), false)
+  await hotEditPlan(tower, { expectedRevision: state.plan.revision, operations: [{ op: 'annotate', missionId: 'M1', note: 'operator note does not resolve active unknown ownership' }] })
   rt.spawnScheduledAgent = createFakeSchedulerRuntime().spawnScheduledAgent
+  // First tick refreshes the projection for the new plan revision; the next is a no-op.
   t = await tickScheduler(tower, { now: 80_000 })
   state = await tower.load()
-  assert.deepEqual(t.actions.map((a) => `${a.missionId}:${a.kind}`), ['M1:spawn-worker'])
-  assert.equal(state.scheduler.attempts.filter((a) => a.missionId === 'M1').length, 2)
-  assert.notEqual(state.scheduler.attempts[0].attemptId, state.scheduler.attempts[1].attemptId)
+  assert.deepEqual(t.actions, [])
+  const blockedRevision = state.revision
+  t = await tickScheduler(tower, { now: 80_100 })
+  state = await tower.load()
+  assert.deepEqual(t.actions, [])
+  assert.equal(t.changed, false)
+  assert.equal(state.plan.attemptLog.length, 1, 'no automatic retry or replacement while unknown')
+  assert.equal(state.scheduler.pending.length, 0)
+  assert.equal(rt.spawned.length, 0)
+  assert.equal(state.revision, blockedRevision, 'repeated blocked ticks are idempotent')
+  assert.doesNotThrow(() => validateState(structuredClone(state)))
 })
 
-test('dead worker -> paused node, death attempt record, attention once, no silent respawn; resume starts a new recorded attempt', async () => {
+test('#451 absent roster/liveness without an authoritative terminal end keeps the durable worker attempt active and blocked with attention, never auto-retried', async () => {
   const { tower, rt } = await dagTower()
   await tower.plan({ missions: [{ title: 'Dies', scope: ['src/a.js'], tasks: ['a'] }] })
   let now = 5000
@@ -385,28 +426,28 @@ test('dead worker -> paused node, death attempt record, attention once, no silen
   let t = await tick()
   let state = await tower.load()
   assert.equal(t.actions.length, 0)
-  assert.equal(state.missions[0].status, 'paused')
-  assert.equal(state.missions[0].pauseCause, 'failure')
-  assert.equal(state.scheduler.running.length, 0)
-  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-died' && n.missionId === 'M1'), true)
+  const attempt = state.plan.attemptLog.find((entry) => entry.missionId === 'M1')
+  assert.ok(attempt)
+  assert.equal(attempt.state, 'active', 'derived roster/liveness absence never fabricates a terminal death')
+  assert.equal(attempt.owner, 'scheduler')
+  assert.equal(attempt.terminalOutcome, 'unknown')
+  assert.equal(attempt.recovery.outcome, 'unknown')
+  assert.equal(state.missions[0].status, 'active')
+  assert.equal(state.missions[0].pauseCause, undefined)
+  assert.equal(state.scheduler.running.length, 1)
+  assert.equal(state.scheduler.running[0].phase, 'unverified')
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-liveness-unknown' && n.missionId === 'M1'), true)
+  assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-died'), false)
+  assert.equal(state.scheduler.blocked.some((entry) => entry.missionId === 'M1' && entry.reason === 'liveness-unknown'), true)
   assert.equal(state.events.filter((e) => e.type === 'scheduler.attention').length, 1)
-  const pausedRevision = state.revision
+  const unknownRevision = state.revision
   for (let i = 0; i < 3; i += 1) t = await tick()
   state = await tower.load()
-  assert.equal(t.actions.length, 0, 'a dead node is never retried silently')
+  assert.equal(t.actions.length, 0, 'an unknown node is never retried silently')
   assert.equal(rt.spawned.length, 1)
-  assert.equal(state.revision, pausedRevision, 'idle ticks make no state change')
-  assert.match(state.scheduler.blocked.find((b) => b.missionId === 'M1').reason, /paused/)
-  // Resume: a new attempt/action id is recorded; a repeated tick does not duplicate.
-  await hotEditPlan(tower, { expectedRevision: state.plan.revision, operations: [{ op: 'resume', missionId: 'M1' }] })
-  t = await tick()
-  state = await tower.load()
-  assert.deepEqual(t.actions.map((a) => `${a.missionId}:${a.kind}`), ['M1:spawn-worker'])
-  assert.equal(state.scheduler.attempts.filter((a) => a.missionId === 'M1').length, 2)
-  assert.notEqual(state.scheduler.attempts[0].attemptId, state.scheduler.attempts[1].attemptId)
-  t = await tick()
-  assert.equal(t.actions.length, 0)
-  assert.equal(rt.spawned.length, 2)
+  assert.equal(state.revision, unknownRevision, 'repeated unknown ticks make no state change')
+  assert.equal(state.plan.attemptLog.filter((entry) => entry.missionId === 'M1').length, 1)
+  assert.equal(state.scheduler.blocked.find((b) => b.missionId === 'M1').reason, 'liveness-unknown')
 })
 
 test('action failure (spawn refused) records attempt failure, pauses node and never loops; merge refusal holds without bypass', async () => {
@@ -458,7 +499,7 @@ test('gates and review modes stay hard gates: review required spawns one reviewe
   await tower.withStateLock(async (_paths, held) => {
     const s = await tower.load()
     s.reviews = s.reviews ?? []
-    s.reviews.push({ id: 'r-1', missionId: 'M1', branch: s.missions[0].worktree.branch, round: 1, reviewer: 'reviewer-M1-2', reviewerAgentId: 'agent-reviewer-M1-2', status: 'clean', mergeVerdict: 'merge', reviewedCommit: 'c'.repeat(40), at: Date.now() })
+    pushBoundReview(s, 'M1', { id: 'r-1', status: 'clean', mergeVerdict: 'merge', reviewedCommit: 'c'.repeat(40) })
     s.revision += 1
     validateState(s, tower.paths.state)
     await tower.writeState(s, held)
@@ -484,7 +525,7 @@ test('gates and review modes stay hard gates: review required spawns one reviewe
   await second.tower.withStateLock(async (_paths, held) => {
     const s = await second.tower.load()
     s.reviews = s.reviews ?? []
-    s.reviews.push({ id: 'r-bad', missionId: 'M1', branch: s.missions[0].worktree.branch, round: 1, reviewer: 'reviewer-M1-2', status: 'p1-1items', mergeVerdict: 'fix-then-merge', reviewedCommit: 'c'.repeat(40), at: Date.now() })
+    pushBoundReview(s, 'M1', { id: 'r-bad', round: 1, status: 'p1-1items', mergeVerdict: 'fix-then-merge', reviewedCommit: 'c'.repeat(40), at: Date.now() })
     s.revision += 1
     validateState(s, second.tower.paths.state)
     await second.tower.writeState(s, held)

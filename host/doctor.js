@@ -42,7 +42,7 @@ import { resolveBaseTip } from '../app/landing.js'
 import { inspectHostPtcRuntime } from './ptc-floor.js'
 import { modelRoutingCheck } from './doctor-model-routing.js'
 import { planReviewCheck } from './doctor-plan-review.js'
-
+import { planOwnershipRowsForDoctor } from './doctor-plan-ownership.js'
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 /** Read the committed concept-budget baseline read-only; null when absent. */
 async function readSurfaceBaseline() {
@@ -58,11 +58,9 @@ async function readSurfaceBaseline() {
 function check(id, status, detail, action) {
   return { id, status, detail, ...(action ? { action } : {}) }
 }
-
 /** #F69: name the preset row the reader sees, not the internal preset id. */
 const presetLabel = (id) =>
   ({ 'tower-worker': 'Tower Worker preset', 'tower-reviewer': 'Tower Reviewer preset', 'tower-survey': 'Tower Survey preset', 'tower-survey-sandbox': 'Tower Survey Sandbox preset' }[id] ?? id)
-
 /** Render a lock age the same way the state-lock checker does. */
 function durationText(ms) {
   if (!Number.isFinite(ms)) return 'an unknown duration'
@@ -157,13 +155,13 @@ export async function runDoctor(input) {
   const ownedBudget = providedBudget ? null : createInspectBudget({ budgetMs: input?.budgetMs, now: input?.now, timer: input?.timer })
   const budget = providedBudget ?? ownedBudget
   try {
-    return await runDoctorWithBudget(input, budget)
+    return await runDoctorWithBudget({ ...input, now: input?.now }, budget)
   } finally {
     ownedBudget?.dispose()
   }
 }
 
-async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibilityFile, loaderRows, surface }, budget) {
+async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibilityFile, loaderRows, surface, now }, budget) {
   const checks = []
   let reportsReport = null
   let stateLockReport = null
@@ -357,7 +355,9 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
   // ADR 0021 (#267): plan auto-review row only when enabled; default-off doctor output is unchanged.
   const planReviewRow = planReviewCheck(state, tower.config)
   if (planReviewRow) checks.push(planReviewRow)
+  checks.push(...(await planOwnershipRowsForDoctor(tower, state, { now }))) // #454 read-only plan ownership discrepancy row
   const forgeDoctor = forgeDoctorFacts(state, tower.config)
+
   if (forgeDoctor.check) checks.push(forgeDoctor.check)
   // #M76: report the bounding policy and the live/rotated bytes so an unexpectedly
   // large log has a visible cause; a missing path is a fixture limit, not a failure.

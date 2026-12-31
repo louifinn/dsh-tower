@@ -21,6 +21,12 @@ import { componentEnabled } from './capability-registry.js'
 import { runRuleSet } from './facade-rule.js'
 import { runPlanReviseHumanGate } from './plan-review-human.js'
 import { readPlanDag, readSchedulerStatus, hotEditPlan, pauseScheduler, resumeScheduler, requestPlanReview } from '../app/plan-control.js'
+import { hydrateClosedPlanForRead } from '../app/plan-cycle.js'
+import { assertFacadePlanLifecyclePatch } from '../app/plan-ownership.js'
+import { confirmPlanAttemptStopViaHost } from './plan-confirm-stop.js'
+import { applyManualOwnershipChoice } from '../app/plan-choices.js'
+import { cancelUnlaunchedPlanAttempt } from '../app/plan-unlaunched.js'
+import { resolvePlanLegacyNode } from '../app/plan-legacy.js'
 import { openPullRequest } from '../app/forge-open.js'
 import { prStatus, refreshPullRequest } from '../app/forge-sync.js'
 import { landPullRequest } from '../app/forge-merge.js'
@@ -309,13 +315,33 @@ async function runFacadeExecutor(ctx, call) {
   // M326 (#263/#267): plan DAG / scheduler / plan auto-review. ACL already
   // enforced tower-only for every mutation and a fresh tower actor binding;
   // these call the shared internal app services, never tower_script.
-  if (method === 'mission.planDag') return readPlanDag(tower, input)
-  if (method === 'mission.schedulerStatus') return readSchedulerStatus(tower)
-  if (method === 'mission.hotEdit') return hotEditPlan(tower, input)
+  // #444: plan reads keep their role projection; hot edits record the actor/role.
+  if (method === 'mission.planDag') return readPlanDag(tower, input, { actor })
+  if (method === 'mission.schedulerStatus') return readSchedulerStatus(tower, input, { actor })
+  if (method === 'mission.hotEdit') return hotEditPlan(tower, input, { actor })
   if (method === 'mission.pauseScheduler') return pauseScheduler(tower, input)
   if (method === 'mission.resumeScheduler') return resumeScheduler(tower, input)
   if (method === 'mission.requestPlanReview') return requestPlanReview(tower, input)
   if (method === 'mission.revisePlan') return runPlanReviseHumanGate(ctx, { exec, tower, actor, input })
+  // #449: confirmed stop is recorded only from a fresh Host catalog
+  // observation through the injected subagents service and Tower clock.
+  if (method === 'agent.confirmStop') return confirmPlanAttemptStopViaHost(ctx, tower, actor, { attemptId: input.attemptId, signal: call.exec?.signal })
+  // #450: explicit operator failure choices / release controls over held manual
+  // plan ownership. One state-lock transaction each; never a Host launch.
+  if (method === 'agent.returnForRetry' || method === 'agent.releaseWithoutRetry' || method === 'agent.releaseOwnership') {
+    const action = method === 'agent.returnForRetry' ? 'return-for-retry' : method === 'agent.releaseWithoutRetry' ? 'release-without-retry' : 'release-ownership'
+    return applyManualOwnershipChoice(tower, { attemptId: input.attemptId, action, reason: input.reason, ...(input.callRef !== undefined ? { callRef: input.callRef } : {}), actor })
+  }
+  // #451 F370-1: explicit tower-only cancellation of a proven never-launched
+  // scheduler claim. Never calls the Host and never mints a replacement.
+  if (method === 'agent.cancelUnlaunchedAttempt') {
+    return cancelUnlaunchedPlanAttempt(tower, { attemptId: input.attemptId, reason: input.reason, ...(input.callRef !== undefined ? { callRef: input.callRef } : {}), actor })
+  }
+  // #452: explicit tower-only resolution of an unresolved legacy active-unowned
+  // plan node. Never calls the Host and never mints an attempt, owner or stop.
+  if (method === 'agent.resolveLegacy') {
+    return resolvePlanLegacyNode(tower, { missionId: input.missionId, outcome: input.outcome, reason: input.reason, ...(input.callRef !== undefined ? { callRef: input.callRef } : {}), actor })
+  }
   // M327 (#266, ADR 0020): Tower-owned forge PR landing is reachable only
   // through these tower_script resource methods (or mission.merge in PR mode).
   // landing.status is a pure state read; the three actions are synchronous
@@ -330,13 +356,16 @@ async function runFacadeExecutor(ctx, call) {
   // current plan revision refuses before any job acceptance or side effect.
   // M327: landing.land is a second merge entry and shares the same plan-review gate.
   if ((method === 'agent.spawn' || method === 'agent.takeover' || method === 'mission.merge' || method === 'landing.land') && tower && planAutoReviewEnabled(tower.config)) {
-    const planState = await tower.load({ persist: false })
+    // #453: plan-review gate reads authoritative plan-review evidence; a
+    // closed cycle rehydrates its complete archived history in memory.
+    const planState = await hydrateClosedPlanForRead(tower, await tower.load({ persist: false }))
     const gate = planReviewGate(planState, tower.config)
     if (!gate.ok) {
       throw new TowerToolError('plan-review-blocked', `plan revision ${gate.revision} auto-review is ${gate.status}; ${method === 'mission.merge' ? 'merging' : 'spawning'} under this revision is blocked until the review passes (mission.planDag shows the state; human resolution is mission.revisePlan)`, { details: { status: gate.status, revision: gate.revision, reason: gate.reason ?? null } })
     }
   }
   if (method === 'verify.record') return recordVerifiedCheck(tower, actor, input)
+  if (tower && (method === 'mission.update' || method === 'mission.updateMany')) await assertFacadePlanLifecyclePatch(tower, method, legacy)
   if (method === 'mission.diff') {
     // #F104 participant boundary restored on the production facade path: the
     // generic handler call below bypasses authorize()'s inspectViewAccess.

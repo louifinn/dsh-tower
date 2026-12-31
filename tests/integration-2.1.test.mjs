@@ -53,9 +53,11 @@ function makeCtx(options = {}) {
       activations.push({ ...input, childId })
       return {
         childId,
-        result: options.pending
-          ? new Promise(() => {})
-          : Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }),
+        // #448: the fake Host turn stays open so the manual-owned plan attempt
+        // remains the active owning attempt until tower_complete is called.
+        result: options.pending === false
+          ? Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null })
+          : new Promise(() => {}),
       }
     },
     sendMessage: async () => {},

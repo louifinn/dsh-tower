@@ -29,8 +29,11 @@ import {
   reviewerIndependenceError,
 } from '../domain/plan/review.js'
 import { applyHotEdit } from '../domain/plan/edit.js'
+import { appendPlanReviewEvidence } from '../domain/plan/evidence.js'
 import { armPlanReview, emitPlanRevised } from './plan-control.js'
 import { withPlanActionGate } from './plan-action-gate.js'
+import { restoreClosedPlanAuthority } from './plan-cycle.js'
+import { sanitizePlanAuditText } from '../domain/plan/audit-text.js'
 
 /**
  * Run one plan-reviewer round if the current revision is pending. Safe to call
@@ -55,6 +58,10 @@ export async function runPlanReviewRound(tower, options = {}) {
       claim = { ran: false, status: 'unreviewed', reason: 'no plan revision exists yet' }
       return
     }
+    // #453: a plan-review round appends authoritative verdict evidence. A
+    // closed cycle reloads its complete archived authority and reopens under
+    // this lock before any review claim/evidence can mutate the plan.
+    await restoreClosedPlanAuthority(tower, state, { now })
     ensurePlanState(state, now)
     ensureSchedulerState(state, now)
     syncPlanState(state, now)
@@ -193,6 +200,10 @@ export async function runPlanReviewRound(tower, options = {}) {
   const finishedAt = Number.isFinite(options.now) ? Number(options.now) + 1 : Date.now()
   const result = await tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: finishing a round appends plan-review evidence to the authoritative
+    // ledger; reload/reopen archived authority first. A stale result writes
+    // nothing and leaves the committed closed state untouched.
+    await restoreClosedPlanAuthority(tower, state, { now: finishedAt })
     const current = state.plan?.review
     if (
       !isPlainObject(state.plan) || state.plan.revision !== revision ||
@@ -449,6 +460,17 @@ async function finishRound(tower, { state, held, now, claim, limits, outcome }) 
     const draftEvent = planReviewVerdictDraft(state, { reviewId, revision, round, verdict: passed ? 'pass' : 'needs-human', summary })
     if (draftEvent) eventRow = appendAutomaticEventInState(state, draftEvent, now).event
   } catch { /* notice projection is best effort; review row is durable */ }
+  // #445: append the immutable verdict evidence bound to this exact revision
+  // and canonical plan snapshot digest in the same durable transaction. The
+  // bounded plan.reviews row remains its display projection; old verdicts keep
+  // their own historical binding.
+  appendPlanReviewEvidence(state, {
+    at: now,
+    verdict: passed ? 'pass' : 'needs-human',
+    decidedBy: 'reviewer',
+    reviewId,
+    round,
+  })
   state.revision = (state.revision ?? 0) + 1
   state.updatedAt = now
   validateState(state, tower.paths.state)
@@ -488,7 +510,7 @@ async function finishRound(tower, { state, held, now, claim, limits, outcome }) 
  * supplies authorizationRef; nothing here trusts unverified model consent.
  * @param {any} tower
  * @param {{ expectedRevision?: number, decision: 'pass'|'revise'|'reject', opinion?: string, edits?: any[], authorizationRef?: string }} input
- * @param {{ now?: number }} [options]
+ * @param {{ now?: number, actor?: any }} [options]
  */
 async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
   const config = tower.config
@@ -500,18 +522,22 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
   }
   const now = Number.isFinite(options.now) ? Number(options.now) : Date.now()
   const limits = planReviewLimits(config)
-  const explicitOpinion = typeof input.opinion === 'string' ? input.opinion.trim().slice(0, 2000) : ''
+  const explicitOpinion = typeof input.opinion === 'string' ? sanitizePlanAuditText(input.opinion.trim().slice(0, 2000), 2000) : ''
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     if (!isPlainObject(state.plan) || !Number.isInteger(state.plan.revision) || state.plan.revision < 1) {
       throw new TowerToolError('plan-review-blocked', 'no plan revision exists to decide')
     }
+    // #453: a human pass/reject appends plan-review evidence and a human revise
+    // appends a new revision. A closed cycle reloads and reopens its complete
+    // archived authority under this lock before any decision record is written.
+    await restoreClosedPlanAuthority(tower, state, { now })
     const plan = state.plan
     // A detached dialog's Revise selection has no structured edits but its
     // free-text opinion is durable on review.humanOpinion; an explicit
     // mission.revisePlan without a new opinion carries that recorded opinion
     // into the next reviewer prompt instead of dropping it.
-    const recordedOpinion = isPlainObject(plan.review) && typeof plan.review.humanOpinion === 'string' ? plan.review.humanOpinion.trim().slice(0, 2000) : ''
+    const recordedOpinion = isPlainObject(plan.review) && typeof plan.review.humanOpinion === 'string' ? sanitizePlanAuditText(plan.review.humanOpinion.trim().slice(0, 2000), 2000) : ''
     const opinion = explicitOpinion || recordedOpinion
     if (input.expectedRevision !== undefined && input.expectedRevision !== plan.revision) {
       throw new TowerToolError('plan-revision-conflict', `plan revision is ${plan.revision}, but expectedRevision was ${String(input.expectedRevision)}; re-read mission.planDag before deciding`, { details: { expectedRevision: input.expectedRevision, currentRevision: plan.revision } })
@@ -590,6 +616,16 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
         const draftEvent = planReviewVerdictDraft(state, { reviewId, revision: plan.revision, round, verdict: 'pass', decision: 'human-pass', summary: `plan revision ${plan.revision} round ${round}: human pass override recorded (authorization ${human.authorizationRef})` })
         if (draftEvent) eventRow = appendAutomaticEventInState(state, draftEvent, now).event
       } catch { /* best effort */ }
+      // #445: audited human pass is authoritative evidence for this exact
+      // revision and canonical plan snapshot digest, separate from its display row.
+      appendPlanReviewEvidence(state, {
+        at: now,
+        verdict: 'pass',
+        decidedBy: 'human',
+        reviewId,
+        round,
+        authorizationRef: human.authorizationRef,
+      })
       state.revision = (state.revision ?? 0) + 1
       state.updatedAt = now
       validateState(state, tower.paths.state)
@@ -614,6 +650,14 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
         const draftEvent = planReviewVerdictDraft(state, { reviewId, revision: plan.revision, round, verdict: 'rejected', decision: 'human-reject', summary: `plan revision ${plan.revision} round ${round}: human rejected the plan; it stays unspawned` })
         if (draftEvent) eventRow = appendAutomaticEventInState(state, draftEvent, now).event
       } catch { /* best effort */ }
+      appendPlanReviewEvidence(state, {
+        at: now,
+        verdict: 'reject',
+        decidedBy: 'human',
+        reviewId,
+        round,
+        ...(typeof human.authorizationRef === 'string' ? { authorizationRef: human.authorizationRef } : {}),
+      })
       state.revision = (state.revision ?? 0) + 1
       state.updatedAt = now
       validateState(state, tower.paths.state)
@@ -655,7 +699,9 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
     const previousFindings = (previousRow?.findings ?? []).map((finding) => typeof finding === 'string' ? finding : `${finding.title}: ${finding.summary}`)
     const previousSuggestions = Array.isArray(previousRow?.suggestions) ? previousRow.suggestions : []
     const editInput = { expectedRevision: plan.revision, operations: input.edits, ...(opinion ? { note: `human revise: ${opinion}` } : {}) }
-    const edited = applyHotEdit(state, editInput, { now, knownTerminalIds, read: { commit: state.baseCommit ?? state.snapshotCommit ?? undefined, dirty: [] } })
+    // #444: human revise is an accepted plan edit through this same transaction,
+    // so it appends one immutable record with the acting tower operator identity.
+    const edited = applyHotEdit(state, editInput, { now, knownTerminalIds, read: { commit: state.baseCommit ?? state.snapshotCommit ?? undefined, dirty: [] }, actor: options.actor })
     const draft = /** @type {Record<string, any>} */ (edited.state)
     // The previous revision's round records the human revise decision.
     const human = { decision: 'revise', opinion, by: 'human', at: now, ...(typeof input.authorizationRef === 'string' && input.authorizationRef.trim() ? { authorizationRef: boundPlanText(input.authorizationRef.trim(), 200) } : {}) }
@@ -701,7 +747,7 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
  * concurrent human gate change.
  * @param {any} tower
  * @param {{ expectedRevision?: number, decision: 'pass'|'revise'|'reject', opinion?: string, edits?: any[], authorizationRef?: string }} input
- * @param {{ now?: number }} [options]
+ * @param {{ now?: number, actor?: any }} [options]
  */
 export async function resolveHumanPlanDecision(tower, input, options = {}) {
   return withPlanActionGate(tower, () => resolveHumanPlanDecisionBody(tower, input, options))

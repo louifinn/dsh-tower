@@ -31,8 +31,6 @@ import {
   classifyMergeCommit,
   gateTipDrift,
   isExpectedMergeShape,
-  landedMergeCandidate,
-  landedMergeEvidence,
   landedMergeNote,
   landedMergeRecordingResult,
   landedMergeResult,
@@ -52,13 +50,14 @@ import {
   recordedMergeResult,
   staleBaseResult,
 } from '../domain/integration/merge.js'
-import { latestReview, reviewsForBranch } from '../domain/integration/review.js'
 import { appendActivityAfterGit, baseFallbackWarning, writeMergeRecord, writeStateAfterGit } from './merge-write.js'
-import { findLandedMerge, observeRecordFacts, observeUnrecordedLanding, applyLandedRecordWrite } from './merge-record.js'
+import { findLandedMerge, observeLandedMerge, observeRecordFacts, observeUnrecordedLanding, applyLandedRecordWrite } from './merge-record.js'
 import { overwrittenPaths, staleBaseBlocker } from '../domain/integration/gate.js'
 import { changedPaths, dirtyPaths } from './gate.js'
 import { missionLandingMode } from '../domain/forge/model.js'
 import { mergePullRequest } from './forge-merge.js'
+import { appendMergeAuthorizationEvidence, evaluateReviewEvidence } from '../domain/plan/evidence.js'
+import { hydrateClosedPlanForRead, restoreClosedPlanAuthorityForMissionWork } from './plan-cycle.js'
 
 // A revision CAS that loses a race is retried this many times before the merge
 // reports the same retryable stale-base the previous revision policy produced.
@@ -123,60 +122,6 @@ async function applyMergeIntentReconcile(tower, stateRevision, missionId, eviden
 
 
 
-
-/**
- * Unlocked observation half of `reconcileLandedMerge`: the same review /
- * exemption / ancestry evidence rules the domain reconciler applies, but only
- * reading Git. Returns null when there is nothing to reconcile, a
- * `reviewStale` blocker when only the reviewed commit landed, or the evidence
- * needed by the locked write half.
- */
-async function observeLandedMerge(tower, state, mission) {
-  const candidate = landedMergeCandidate(mission, state.reviews, tower.config)
-  if (!candidate) return null
-  const { latest } = candidate
-  let baseTip
-  let branchTip
-  try {
-    // #249: the base may outlive its branch name; the resolver records which
-    // fallback answered and this observation stays read-only.
-    baseTip = (await resolveBaseTip(tower, state)).commit
-    branchTip = await tower.branchTip(mission)
-  } catch {
-    return null
-  }
-  const reviewedTip = latest?.reviewedCommit ?? null
-  const branchLanded = await tower.isAncestor(tower.root, branchTip, baseTip)
-  const reviewedLanded = reviewedTip ? await tower.isAncestor(tower.root, reviewedTip, baseTip) : false
-  if (!branchLanded) {
-    const evidence = landedMergeEvidence({
-      missionId: mission.id,
-      base: state.base,
-      baseTip,
-      branchTip,
-      reviewedTip,
-      branchLanded,
-      reviewedLanded,
-      found: null,
-      latest,
-    })
-    return 'reviewStale' in evidence ? { reviewStale: evidence.reviewStale } : null
-  }
-  const tips = new Set([branchTip, reviewedTip].filter(Boolean))
-  const found = await findLandedMerge(tower, baseTip, tips)
-  const evidence = landedMergeEvidence({
-    missionId: mission.id,
-    base: state.base,
-    baseTip,
-    branchTip,
-    reviewedTip,
-    branchLanded,
-    reviewedLanded,
-    found,
-    latest,
-  })
-  return 'measured' in evidence ? evidence.measured : null
-}
 
 /** Locked write half of `reconcileLandedMerge`, guarded by the revision CAS. */
 async function applyLandedMergeReconcile(tower, stateRevision, missionId, observed) {
@@ -257,7 +202,10 @@ async function prepareMerge(tower, input, deps) {
 
 async function prepareFromState(tower, input, deps) {
   const { mergeTimeoutMs, MERGE_MAX_BUFFER } = deps
-  let state = await tower.load()
+  // #453: merge preparation reads authoritative plan authority (fenced
+  // attempts, bound review evidence). A closed cycle rehydrates its complete
+  // archived history in memory for these reads; no state is written here.
+  let state = await hydrateClosedPlanForRead(tower, await tower.load())
   let mission = state.missions.find((entry) => entry.id === input.missionId)
   if (!mission) {
     // An archived terminal mission still answers `alreadyMerged` (or the same
@@ -280,7 +228,7 @@ async function prepareFromState(tower, input, deps) {
       const applied = await applyMergeIntentReconcile(tower, state.revision, mission.id, evidence)
       if (applied.retry) return applied
       if (applied.result) return applied
-      state = applied.state
+      state = await hydrateClosedPlanForRead(tower, applied.state)
       mission = state.missions.find((entry) => entry.id === input.missionId)
       if (!mission) return { result: missionMissingResult(input.missionId) }
     }
@@ -313,6 +261,7 @@ async function prepareFromState(tower, input, deps) {
         config: tower.config,
         record,
         facts,
+        reviewEvidence: evaluateReviewEvidence(state, mission, mission.worktree?.branch ?? null),
       })
       if ('blocker' in decision) {
         return {
@@ -416,6 +365,14 @@ async function recordMergeIntent(tower, plan, signal) {
       return { result: pendingMergeIntentResult(plan.missionId, state.mergeIntent) }
     }
     const now = Date.now()
+    // #453: merge authorization is authoritative evidence. A closed cycle
+    // reloads its archived authority under this lock before the append, but
+    // ONLY for a plan-linked mission (retained node or archived plan attempt);
+    // merging an unrelated non-plan legacy mission keeps the closed cycle
+    // compact and never fabricates a reopened empty-authority cycle.
+    await restoreClosedPlanAuthorityForMissionWork(tower, state, { now }, { missionId: mission.id })
+    // #445: authorize this merge against the exact bound tuple/reviewed commit.
+    appendMergeAuthorizationEvidence(state, mission, { at: now, reviewedCommit: plan.branchTip, source: 'manual' })
     state.mergeIntent = buildMergeIntent({
       missionId: mission.id,
       baseTip: plan.baseTip,

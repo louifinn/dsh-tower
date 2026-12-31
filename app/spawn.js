@@ -22,10 +22,13 @@ import {
   reconcileMissionOnDeath,
 } from './attempts.js'
 import { closeTurnInState, openTurnInState } from './turns.js'
+import { planAttemptBoundToRosterRow, settlePlanAttemptInState } from '../domain/plan/attempts.js'
 import { linkWorktreeDependencies } from './dependency-links.js'
 import { describeModelAssignment, isValidModelAssignment } from '../domain/routing/provenance.js'
+import { restoreClosedPlanAuthorityForTargets } from './plan-cycle.js'
+import { derivedInterruptInputFor } from './plan-attempt-links.js'
+import { sanitizePlanAuditText } from '../domain/plan/audit-text.js'
 export { linkTargetIdentity, linkTargetKeepReason } from './dependency-links.js'
-
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
 }
@@ -161,6 +164,12 @@ export async function recordSpawnOutcome(tower, input) {
       })
       return null
     }
+    // #453/R499: only a durable planAttemptId (roster row or started row) or plan-node membership links; requestId never reopens.
+    const linkedPlanAttemptId = entry.planAttemptId ?? (Array.isArray(state.attempts) ? state.attempts : [])
+      .filter((row) => row && row.state === ATTEMPT_STATE.started && row.missionId === entry.missionId)
+      .map((row) => row.planAttemptId)
+      .find((id) => typeof id === 'string' && id.length > 0)
+    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: entry.missionId, planAttemptId: linkedPlanAttemptId }) // #453
     applySpawnOutcome(entry, input, now)
     // ADR 0027: persist failed/routed provenance with the outcome in the same
     // state write. A started child keeps the actual assignment it was given;
@@ -212,8 +221,24 @@ export async function recordInterrupt(tower, input) {
     )
     if (!entry) fail(`unknown roster agent "${input.name ?? input.agentId}"`)
     const now = Date.now()
-    applyInterrupt(entry, input, now)
-    endAttemptForInterrupt(state, input, entry, now, lastTip)
+    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: entry.missionId, planAttemptId: entry.planAttemptId }) // #453
+    const derivedInput = derivedInterruptInputFor(state, entry, input) // #454 plan-bound derived rows stay narrative-neutral
+    applyInterrupt(entry, derivedInput, now)
+    endAttemptForInterrupt(state, derivedInput, entry, now, lastTip)
+    // #446/R481 F365-2: settle only the durable plan attempt explicitly bound
+    // to THIS roster row (entry.planAttemptId, or an active attempt whose
+    // runtimeRefs name this row's agent when unstamped). Never fall back to
+    // mission/role: an older quiet predecessor row must not terminalise a newer
+    // live attempt or free its shared capacity.
+    const boundPlanAttempt = planAttemptBoundToRosterRow(state.plan, entry)
+    if (boundPlanAttempt && boundPlanAttempt.state === 'active') {
+      settlePlanAttemptInState(state, {
+        attemptId: boundPlanAttempt.attemptId,
+        outcome: 'interrupted',
+        at: now,
+        detail: `tower_interrupt closed the plan attempt bound to ${entry.name}`,
+      })
+    }
     // #295: the terminal interrupt also closes the turn it stopped, in the same
     // write. `endAttemptInState` already closes it when an open attempt exists;
     // this covers a row whose attempt ledger is silent (a wake turn).
@@ -265,7 +290,7 @@ export async function recordTurnInterrupt(tower, input) {
     if (!entry) fail(`unknown roster agent "${input.name ?? input.agentId}"`)
     const now = Date.now()
     entry.turnInterruptedAt = now
-    entry.turnInterruptReason = String(input.reason ?? 'interrupted by tower').slice(0, 1000)
+    entry.turnInterruptReason = sanitizePlanAuditText(derivedInterruptInputFor(state, entry, input).reason ?? 'interrupted by tower', 1000)
     // #295: a confirmed turn stop closes its turn. `unconfirmed` is the
     // #287/R248 non-authoritative quiet read: the stop was only requested, so
     // the row, any open attempt AND its turn stay open — a weak read never
@@ -351,10 +376,11 @@ export async function reconcileWokenTurn(tower, input) {
     entry.progressBase = null
     entry.wokeAt = now
     entry.wokeFrom = previousState
+    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: entry.missionId, planAttemptId: entry.planAttemptId }) // #453
     // #295: an accepted wake starts a new turn. The message that asked for it is
     // the best record of why the turn exists, so promptBy carries its id; an
     // older open turn for this agent (a lost ending) is closed as interrupted.
-    openTurnInState(
+    const wokeTurn = openTurnInState(
       state,
       {
         missionId: entry.missionId,
@@ -366,6 +392,27 @@ export async function reconcileWokenTurn(tower, input) {
       },
       now,
     )
+    // #446: a durable plan attempt wake links the roster/turn projection and
+    // restores mission authorisation provenance in the same transaction. Plain
+    // legacy (non-plan) wake behavior keeps its historical fields untouched.
+    if (wokeTurn?.planAttemptId) {
+      entry.planAttemptId = wokeTurn.planAttemptId
+      const mission = (state.missions ?? []).find((candidate) => candidate && candidate.id === entry.missionId)
+      if (mission && isWorkerRole(entry.role)) {
+        const generation = (mission.ownerGeneration ?? 0) + 1
+        mission.ownerGeneration = generation
+        mission.owner = entry.name
+        // #446/R481 F365-1: only a Host-confirmed wake delivery reaches this
+        // transaction. Clearing the operator gate here (rather than at durable
+        // registration) means failed/timed-out wakes leave paused/blocked/
+        // completed gate state untouched and retryable.
+        const priorStatus = mission.status
+        mission.status = 'active'
+        if (priorStatus === 'paused') delete mission.pauseCause
+        if (priorStatus === 'blocked') mission.blockers = []
+        mission.updatedAt = now
+      }
+    }
     state.revision += 1
     entry.revision = state.revision
     state.updatedAt = now
@@ -547,8 +594,8 @@ export async function reserveRoster(tower, input) {
  * left to the failed-outcome path (F57), which is what makes a *real* activation
  * failure legible instead of invisible.
  * @param {any} tower
- * @param {{ missionId?: string, name: string, reservationId?: string }} input
- * @returns {Promise<{ released: boolean, reason?: string }>}
+ * @param {{ missionId?: string, name: string, reservationId?: string, attemptId?: string }} input
+ * @returns {Promise<{ released: boolean, reason?: string, settledAttemptId?: string }>}
  */
 export async function releaseRosterReservation(tower, input) {
   return tower.withStateLock(async (_paths, held) => {
@@ -569,6 +616,42 @@ export async function releaseRosterReservation(tower, input) {
     }
     state.roster = state.roster.filter((row) => row !== entry)
     const now = Date.now()
+    // #451 F370-5: when this spawn's own operational attempt is still open and
+    // provably has no Host activation-request intent yet, settle it truthfully
+    // as ended/cancelled in the SAME durable write that deletes the reservation
+    // (no child was recorded; the linked plan attempt is terminalized by the
+    // first-wins arbiter). If activation intent WAS recorded, leave the row
+    // started and the plan attempt active: a Host call was requested and its
+    // rejection without a childId does not prove that no child exists.
+    // R495 follow-up: the marker check below is the boundary between those
+    // paths. It is not enough for the proof API to fail closed; rollback itself
+    // must not terminalize a possibly launched attempt and let policy retry.
+    // still released so no stale reserved row survives.
+    let settledAttemptId
+    const attemptId = typeof input.attemptId === 'string' && input.attemptId.length > 0 ? input.attemptId : ''
+    if (attemptId && Array.isArray(state.attempts)) {
+      const attempt = state.attempts.find((row) => row && row.attemptId === attemptId)
+      if (
+        attempt &&
+        attempt.state === ATTEMPT_STATE.started &&
+        !attempt.agentId &&
+        (attempt.endedAt === undefined || attempt.endedAt === null) &&
+        !attempt.cause &&
+        !attempt.code &&
+        (attempt.activationRequestedAt === undefined || attempt.activationRequestedAt === null) &&
+        attempt.missionId === input.missionId &&
+        attempt.rosterName === entry.name
+      ) {
+        await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: attempt.missionId, planAttemptId: attempt.planAttemptId }) // #453/R499: no requestId link
+        endAttemptInState(state, attempt, {
+          cause: DEATH_CAUSE.cancelled,
+          detail: 'spawn reservation released during refusal rollback before any child was recorded; no Host launch was confirmed',
+          lastEvent: 'refused before activation returned',
+          resume: false,
+        }, now)
+        settledAttemptId = attempt.attemptId
+      }
+    }
     state.revision += 1
     state.updatedAt = now
     validateState(state, tower.paths.state)
@@ -579,7 +662,15 @@ export async function releaseRosterReservation(tower, input) {
       missionId: input.missionId,
       text: `released reservation ${entry.role} ${entry.name}`,
     }).catch(() => {})
-    return { released: true }
+    if (settledAttemptId) {
+      await tower.appendActivity({
+        at: now,
+        type: 'roster',
+        missionId: input.missionId,
+        text: `${entry.name} attempt ${settledAttemptId} ended as cancelled when its refused pre-flight reservation was released`,
+      }).catch(() => {})
+    }
+    return settledAttemptId ? { released: true, settledAttemptId } : { released: true }
   })
 }
 
@@ -608,7 +699,6 @@ export async function recordSpawn(tower, input) {
     const reservationId = reservationTokenFor(tower, input)
     const entry = recordSpawnEntry({
       roster: state.roster,
-      // The live-worker count resolves each roster row's kind, so the whole
       // mission list is required: a survey row is not a build worker (#148).
       missions: state.missions,
       mission,
@@ -617,6 +707,17 @@ export async function recordSpawn(tower, input) {
       maxLiveWorkers: tower.config.spawn.maxLiveWorkers,
       now,
     })
+    // #445: link the roster row to the durable scheduler attempt through the
+    // operational attempt created for this launch (when one exists).
+    const operational = Array.isArray(state.attempts)
+      ? (typeof input.attemptId === 'string' && input.attemptId.length > 0
+          ? state.attempts.find((row) => row && row.attemptId === input.attemptId)
+          : state.attempts.find((row) => row && row.missionId === input.missionId && row.rosterName === input.name && row.state === ATTEMPT_STATE.started))
+      : null
+    if (operational && typeof operational.planAttemptId === 'string' && operational.planAttemptId.length > 0) {
+      entry.planAttemptId = operational.planAttemptId
+    }
+    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: input.missionId, planAttemptId: operational?.planAttemptId }) // #453
     // #265: the same lock attaches the child id to the attempt started before
     // activation, so the ledger and the row name the same agent.
     attachAttemptChild(state, {

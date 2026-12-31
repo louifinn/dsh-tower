@@ -58,10 +58,10 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `mission.plan` | admin | tower | no | no | core | tower only | Create a plan of missions in one state transaction. |
 | `mission.list` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | List missions, newest page first. |
 | `mission.get` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read one mission detail with review projection. |
-| `mission.update` | write | tower, worker, survey, survey-sandbox | no | no | core | tower or the mission owning worker/survey; landing edits are tower-only | Update one mission: lifecycle, tasks, scope, notes, checkpoints; landing edits are tower-only. |
-| `mission.updateMany` | admin | tower | no | no | core | tower only | Atomically update several missions in one call. |
+| `mission.update` | write | tower, worker, survey, survey-sandbox | no | no | core | tower or the mission owning worker/survey; landing edits are tower-only | Update one mission: tasks, metadata and checkpoints; lifecycle or plan-bearing scope patches are refused on plan-bearing nodes and must use hotEdit, scheduler gates or ownership-aware execution. |
+| `mission.updateMany` | admin | tower | no | no | core | tower only | Atomically update several missions in one call; lifecycle or plan-bearing scope patches on plan-bearing nodes are refused per item. |
 | `mission.accept` | admin | tower | no | yes | core | tower only; synchronous human acceptance gate | Record human acceptance of an artifact mission at its committed tip. |
-| `mission.complete` | action | tower, worker, survey, survey-sandbox | yes | no | core | owning worker/survey (tower break-glass subject to state checks) | Report mission completion; default async through the durable job layer. |
+| `mission.complete` | action | tower, worker, survey, survey-sandbox | yes | no | core | owning worker/survey (tower break-glass subject to state checks) | Report mission completion; default async through the durable job layer. On a plan node only the current owning unfenced attempt may commit terminal completion (first write wins, planAttemptReceipt); identical repeats return duplicate:true with the recorded receipt and zero new writes/evidence/action, while conflicting/fenced/stale reports are refused and quarantined only. |
 | `mission.diff` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the bounded mission branch patch or file stats. |
 | `mission.preflight` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the merge-gate digest and ordered blocker plan. |
 | `mission.findings` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the review findings recorded on a mission. |
@@ -70,23 +70,29 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `mission.foldNotes` | admin | tower | no | no | core | tower only | Fold open review notes into the task history. |
 | `mission.merge` | admin | tower | yes | no | core | tower only | Merge a reviewed mission branch; default async through the durable job layer. |
 | `mission.rebase` | admin | tower | no | no | core | tower only | Rebase or adopt a mission branch tip under the merge gate. |
-| `mission.planDag` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read | Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human and plan-review state. |
-| `mission.schedulerStatus` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read | Read compact scheduler status without a graph page. |
-| `mission.hotEdit` | admin | tower | no | no | core | tower only; expectedRevision CAS and editability matrix | Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged. |
+| `mission.planDag` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read (operator/Tower receives the complete role-separated ownership audit chain and may replay any retained attempt/revision; workers/reviewers see only their own attempt identity/frozen input digest/minimal state and never the operator audit, other actors reasons/refs, or withdrawn revision snapshots) | Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human, plan-review state, bounded authoritative revision metadata, attempt records (active/fenced/terminal with bounded fence/confirmedStop/terminalReceipt/quarantine/recovery observation metadata; operator replay includes full fence/confirmedStop/quarantine/recovery plus paged ordered audit actions/freshness/required operator action, own-attempt replay redacts operator narratives and call refs), frozen snapshots/digests, stopGates (per-node confirmed-stop status, awaited fact, legal confirmStop/replacement action), recovery (per-node durable derivation: live-confirmed same attempt, owner-preserved unknown, blocked/attention, fenced/confirmed, pending-start, pending-no-attempt, terminal; observation outcome/reason/time and legal next action), bound gate evidence and operator ownershipAudit (auditOffset/auditLimit paged complete chain per node/attempt: frozen revision/digest, owner history, ordered acquire/transfer/fence/confirmed-stop/release/return/terminal actions with actor/role/time/ref/bounded reason, fences, confirmed-stop source/time/freshness, quarantine records, first terminal receipts and required operator action; non-operators get an explicit operator-only marker); pass revision or attemptId to replay one retained record. |
+| `mission.schedulerStatus` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read (workers/reviewers get only their own attempt metadata and redacted scheduler hold facts; ownership audit entries are available only through operator mission.planDag) | Read compact scheduler status without a graph page, including stopGates and recovery (per-node durable restart/liveness derivation: live-confirmed same attempt, owner-preserved unknown, blocked/attention, fenced/confirmed, pending-start, pending-no-attempt, terminal, with bounded observation outcome/reason/time and legal next action). |
+| `mission.hotEdit` | admin | tower | no | no | core | tower only; expectedRevision CAS and editability matrix | Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged and every accepted edit appends one immutable authoritative revision record. |
 | `mission.pauseScheduler` | admin | tower | no | no | core | tower only | Pause automatic scheduler advancement without killing live workers. |
 | `mission.resumeScheduler` | admin | tower | no | no | core | tower only | Resume automatic scheduler advancement (paused nodes still need a hot-edit resume). |
 | `mission.requestPlanReview` | action | tower | no | no | core | tower only; never overrides a human decision | Explicitly arm or re-request plan auto-review for the current revision when enabled. |
 | `mission.revisePlan` | action | tower | no | yes | core | tower only; explicit human decision through userQuestions | Put a needs-human plan to the human: pass, revise with proposed hot edits and re-review, or reject (audited). |
-| `agent.spawn` | admin | tower | no | no | core | tower only | Spawn a worker, reviewer or survey child; completion arrives through automatic events. |
-| `agent.takeover` | admin | tower | no | no | core | tower only | Replace a live worker entry that is no longer running. |
+| `agent.spawn` | admin | tower | no | no | core | tower only | Spawn a worker, reviewer or survey child; on a plan node this registers a distinct manual-owned durable attempt before Host launch. A node whose previous attempt is fenced refuses replacement until fresh confirmed-stop evidence exists; after confirmation a fresh spawn gets a new attempt id, current snapshot and new runtime identity. Completion arrives through automatic events. |
+| `agent.takeover` | admin | tower | no | no | core | tower only | Take over ownership. On a plan node: transfer a live scheduler-owned attempt in place to manual ownership (same attempt id, worker keeps running, full audit, scheduler stops advancing only that node), register a fresh manual-owned attempt on an unstarted planned node while atomically superseding its unclaimed scheduler intents, or replace a fenced attempt only after fresh confirmed-stop evidence (new attempt id, current snapshot, new runtime identity). A fenced unconfirmed attempt is refused with explicit guidance. On non-plan legacy missions: replace a stale live entry that is no longer running. |
 | `agent.roster` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the roster with live activity and liveness facts. |
 | `agent.get` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read one roster agent with a bounded activity tail. |
 | `agent.transcript` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; bounded Tower activity only, never model conversation logs | Read one agent bounded recent Tower activity transcript. |
 | `agent.send` | write | tower, worker, reviewer | no | no | core | tower, worker or reviewer; preempt is tower-only | Persist a durable message and steer/preempt or wake the recipient. |
-| `agent.interrupt` | admin | tower | no | no | core | tower only | Interrupt one roster agent lifecycle and record evidence. |
+| `agent.interrupt` | admin | tower | no | no | core | tower only | Interrupt one roster agent and record evidence. On a plan-attempt-bound row this is the fenced stop: under the state lock it commits state fenced plus the fence/action record (actor/role, time, call ref, bounded reason, previous->new) and cancellation intent BEFORE any Host cancellation call. Host error/timeout/callback/restart never restores mutation rights and never confirms stop; the attempt remains fenced terminating/unconfirmed until agent.confirmStop records fresh authoritative Host evidence bound to the attempt. Repeat returns the same planFence receipt with duplicate:true and no second call/write. Workers/reviewers are refused. |
+| `agent.confirmStop` | admin | tower | no | no | core | tower only | Record confirmed stop for one fenced plan attempt only from a fresh authoritative Host subagent-catalog observation bound to the attempt agent/roster/parent-session identity and observation time, explicitly reporting the child inactive. Timeout, callback return/error, roster or catalog absence, unreadable catalog, restart or the fence alone are refused and record nothing; the attempt stays fenced terminating/draining with attention and replacement stays blocked. Confirmation appends immutable evidence (never terminalizes or completes the attempt) and makes a fresh replacement eligible with a new attempt id, current snapshot and new runtime identity; repeats are idempotent no-ops. |
+| `agent.returnForRetry` | admin | tower | no | no | core | tower only; plan-node held manual ownership only | Explicit operator failure choice for a held manual plan attempt (terminal failed/interrupted/cancelled after started execution, or fenced with confirmed-stop evidence): in one state-lock transaction append an audited return-for-retry action (actor/role/time/call ref/required bounded reason/previous owner and resulting state) and release manual ownership so normal scheduler dependency/gate/pause/capacity/retry policy decides future admission. Never launches, spawns or takes over from the call, never clears a node/campaign pause or normal gate, never reuses the failed attempt id or its evidence; any later scheduler attempt gets a fresh id/current revision/fresh frozen snapshot. An unconfirmed fence, active/live attempt, scheduler-owned/stale/unknown attempt, terminal/completed node, missing reason or non-tower caller is refused without state/history/activity mutation; same-action repeats return the existing receipt with duplicate:true, conflicting choices are stable refusals. |
+| `agent.releaseWithoutRetry` | admin | tower | no | no | core | tower only; plan-node held manual ownership only | Explicit operator no-retry failure disposition for a held manual plan attempt (terminal failed/interrupted/cancelled after started execution, or fenced with confirmed-stop evidence): in one state-lock transaction append an audited release-without-retry action (actor/role/time/call ref/required bounded reason/previous owner and resulting state), release manual ownership to the scheduler and park an active/planned node as paused for later planning; existing paused/blocked states are preserved. Never triggers a retry, scheduler claim, launch, completion, review, merge or gate change, and a durable scheduler barrier keeps the claim non-retryable across ticks, resume and reopen. Active/live, unconfirmed-fenced, scheduler-owned/stale/unknown, terminal/completed node, missing reason and non-tower calls are refused without mutation; same-action repeats are idempotent duplicates and conflicting choices are stable refusals. |
+| `agent.releaseOwnership` | admin | tower | no | no | core | tower only; plan-node held manual ownership only | Generic plan-node ownership-claim release distinct from releaseWithoutRetry: for a held non-live manual claim (terminal failed/interrupted/cancelled after started execution, or fenced with confirmed-stop evidence) append an audited release-ownership action and release only the ownership claim label; mission lifecycle status, tasks, plan revision/content, pause/blocker gates, evidence and worktree stay untouched, so it neither parks/resumes nor completes/schedules work. A durable barrier prevents automatic scheduler retry/replacement of that attempt across ticks, resume, reopen and pause/resume gates. Active/live, unconfirmed-fenced, scheduler-owned/stale/unknown, terminal/completed node, missing reason and non-tower calls are refused without mutation; same-action repeats are idempotent duplicates and conflicting choices are stable refusals. |
+| `agent.cancelUnlaunchedAttempt` | admin | tower | no | no | core | tower only; active scheduler-owned plan attempt proven never launched | Explicit tower-operator-only recovery for #451: resolve an active current scheduler-owned plan attempt that is PROVEN never to have requested a Host launch (durable write order: no durable activation-request intent was recorded and either no linked operational attempt/roster reservation exists, or the linked operational attempt is still started with endedAt:null, no child id/cause/code, no activation-request intent marker and no roster reservation row — the real beginAttempt link shape with accepted dispatch and recorded operational/roster refs; the intent marker is persisted on the operational row before every Host startActivation call and survives roster rollback, so absence of a reservation alone is never proof), so a crash between the durable claim write and Host launch cannot wedge the node forever. In one state-lock transaction it records terminal cancelled with a first-wins terminal receipt, appends one audited cancel-unlaunched ownership action (actor/role/time/call ref/required bounded reason/proof, and for a settled linked row the persisted normalized operationalSettlement), clears the stale claimed pending marker and derived scheduler run/tracked row, and for the real beginAttempt window atomically settles the linked still-started operational row as ended/cancelled with code never-launched (receipt reports the same operationalSettlement on first and duplicate replays even after the ended row is pruned; no agent-died notification, automatic death event, Host stop or fabricated runtime identity), never calls the Host, launches, mints a replacement or transfers ownership. Refusal rollback that releases this spawn's reservation settles its linked open operational row as ended/cancelled in the same durable write only while no activation-request intent exists; after intent is recorded it releases only the reservation and leaves the marked row open and blocked/attention (an unknown-outcome note, never a death, cancellation or automatic retry). Repeated identical calls replay the receipt with duplicate:true and zero writes; identity-recorded, reserved, activation-request-recorded (even after rollback removed the reservation), ended/bound operational rows, manual-owned, fenced, terminal, stale, missing-reason and non-tower calls are refused without mutation. Follow-up: normal scheduler policy may decide a fresh attempt with a new id under existing gates (or the operator may pause/hot-edit); it is not a #450 manual release or a parallel retry path. |
+| `agent.resolveLegacy` | admin | tower | no | no | core | tower only; unresolved legacy active-unowned plan node with no durable attempt | Explicit tower-operator-only resolution for #452: resolve one unresolved legacy rc.4 active-unowned plan node (raw active status, no durable attempt/ownership provenance) with an explicit operator attestation outcome stopped or abandoned. Validates actor/role, missionId, outcome, bounded non-empty reason, bounded callRef and the unresolved-legacy predicate before mutation; missing/unknown/non-plan/non-legacy/owned targets refuse with no state, revision or activity change. In one state-lock transaction it applies the existing lifecycle only (stopped -> paused with pauseCause "user" for future planning; abandoned -> existing abandon lifecycle with reason note, running task returned to open and terminal status, never bypassing abandon guards or review/merge gates) and appends one durable first-wins attestation (actor, role, time, required reason, outcome, call ref, previous/resulting mission status) to the additive plan.legacyResolutions ledger plus a bounded actor-neutral activity row. Never creates a synthetic plan attempt, owner, revision, snapshot, evidence, confirmed stop or Host launch and never grants retry/start work by itself. Same-outcome repeats return the existing durable attestation with duplicate:true, changed:false and no second audit row or state churn (the first reason/callRef/time stay); the conflicting outcome is a stable refusal. Restart/reopen preserves the attestation; tower-only (workers/reviewers/surveys get not-authorized), no model tool/config key/flag. |
 | `inbox.list` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | own inbox; pure read, never acknowledges | Read the caller inbox newest first without acknowledging anything. |
 | `inbox.ack` | action | tower, worker, reviewer, survey, survey-sandbox | no | no | core | own inbox; explicit acknowledgement | Explicitly acknowledge the returned unread inbox page in one write. |
-| `review.submit` | write | tower, reviewer | no | no | core | assigned reviewer; tower break-glass only | Submit a structured review verdict, optionally with an atomic widen request. |
+| `review.submit` | write | tower, reviewer | no | no | core | assigned reviewer; tower break-glass only | Submit a structured review verdict, optionally with an atomic widen request. On a plan node the reviewer attempt is arbitrated first-wins: an accepted verdict records its planAttemptReceipt; an identical repeat returns duplicate:true with the same receipt/review and zero new audit/evidence; fenced or conflicting verdicts are refused and quarantined only, never changing reviews, evidence, node or merge eligibility. |
 | `finding.report` | write | tower, worker, reviewer, survey, survey-sandbox | no | no | core | known roster role or tower | Report a finding to the bounded reported-findings ledger. |
 | `finding.list` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read or filter the reported-findings ledger. |
 | `finding.update` | write | tower, worker, reviewer, survey, survey-sandbox | no | no | core | known roster role or tower | Update a finding status, note or fix link. |
@@ -116,9 +122,9 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 
 ## Methods per role
 
-### `tower` (65)
+### `tower` (71)
 
-`repo.init`, `repo.adopt`, `repo.status`, `repo.gate`, `repo.doctor`, `repo.cleanup`, `repo.teardown`, `mission.plan`, `mission.list`, `mission.get`, `mission.update`, `mission.updateMany`, `mission.accept`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.resolveWiden`, `mission.foldNotes`, `mission.merge`, `mission.rebase`, `mission.planDag`, `mission.schedulerStatus`, `mission.hotEdit`, `mission.pauseScheduler`, `mission.resumeScheduler`, `mission.requestPlanReview`, `mission.revisePlan`, `agent.spawn`, `agent.takeover`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `agent.interrupt`, `inbox.list`, `inbox.ack`, `review.submit`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `test.run`, `job.list`, `job.get`, `lock.status`, `lock.clearStale`, `lock.clearWorkspace`, `rule.set`, `landing.status`, `landing.open`, `landing.sync`, `landing.land`, `batch.status`, `batch.create`, `batch.close`, `batch.abandon`, `lease.status`, `lease.acquire`, `lease.release`, `import.snapshot`, `import.map`, `import.status`.
+`repo.init`, `repo.adopt`, `repo.status`, `repo.gate`, `repo.doctor`, `repo.cleanup`, `repo.teardown`, `mission.plan`, `mission.list`, `mission.get`, `mission.update`, `mission.updateMany`, `mission.accept`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.resolveWiden`, `mission.foldNotes`, `mission.merge`, `mission.rebase`, `mission.planDag`, `mission.schedulerStatus`, `mission.hotEdit`, `mission.pauseScheduler`, `mission.resumeScheduler`, `mission.requestPlanReview`, `mission.revisePlan`, `agent.spawn`, `agent.takeover`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `agent.interrupt`, `agent.confirmStop`, `agent.returnForRetry`, `agent.releaseWithoutRetry`, `agent.releaseOwnership`, `agent.cancelUnlaunchedAttempt`, `agent.resolveLegacy`, `inbox.list`, `inbox.ack`, `review.submit`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `test.run`, `job.list`, `job.get`, `lock.status`, `lock.clearStale`, `lock.clearWorkspace`, `rule.set`, `landing.status`, `landing.open`, `landing.sync`, `landing.land`, `batch.status`, `batch.create`, `batch.close`, `batch.abandon`, `lease.status`, `lease.acquire`, `lease.release`, `import.snapshot`, `import.map`, `import.status`.
 
 Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
 
@@ -256,12 +262,12 @@ Read one mission detail with review projection. Access: `read`; roles: tower, wo
 
 ### `mission.update`
 
-Update one mission: lifecycle, tasks, scope, notes, checkpoints; landing edits are tower-only. Access: `write`; roles: tower, worker, survey, survey-sandbox; ownership: tower or the mission owning worker/survey; landing edits are tower-only.
+Update one mission: tasks, metadata and checkpoints; lifecycle or plan-bearing scope patches are refused on plan-bearing nodes and must use hotEdit, scheduler gates or ownership-aware execution. Access: `write`; roles: tower, worker, survey, survey-sandbox; ownership: tower or the mission owning worker/survey; landing edits are tower-only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
 | `missionId` | yes | string | Mission id, e.g. M1. |
-| `status` | no | string (enum: planned, active, completed, blocked, paused, merged, abandoned) | New lifecycle status: planned, active, completed, blocked, paused, merged or abandoned. |
+| `status` | no | string (enum: planned, active, completed, blocked, paused, merged, abandoned) | New lifecycle status for non-plan legacy missions: planned, active, completed, blocked, paused, merged or abandoned. On plan-bearing nodes direct lifecycle patches are refused with guidance to mission.hotEdit, scheduler gates or ownership-aware execution. |
 | `note` | no | string | Append a decision-log note. |
 | `blocker` | no | string | Report a blocker (also sets status to blocked). |
 | `clearBlockers` | no | boolean | Clear all recorded blockers. |
@@ -271,7 +277,7 @@ Update one mission: lifecycle, tasks, scope, notes, checkpoints; landing edits a
 | `taskAdd` | no | array (items: string) | Append 1-20 open task strings. |
 | `taskStart` | no | string | Start the first task containing this text. |
 | `taskStop` | no | string | Return the in-progress task to open. |
-| `scope` | no | any | Full relative-glob array or additive { add, remove } patch. |
+| `scope` | no | any | Full relative-glob array or additive { add, remove } patch. On plan-bearing nodes generic scope patches are refused because they can reopen completed work without an accepted revision; use mission.hotEdit retask scope instead. |
 | `allowMissingScope` | no | boolean | Accept scope entries matching no tracked file yet. |
 | `deferred` | no | boolean | Tower: step a planned/active mission out of the overlap check, or false to rejoin. |
 | `widen` | no | object | Tower: how a scope widen treats conflicting neighbours. |
@@ -283,7 +289,7 @@ Update one mission: lifecycle, tasks, scope, notes, checkpoints; landing edits a
 
 ### `mission.updateMany`
 
-Atomically update several missions in one call. Access: `admin`; roles: tower; ownership: tower only.
+Atomically update several missions in one call; lifecycle or plan-bearing scope patches on plan-bearing nodes are refused per item. Access: `admin`; roles: tower; ownership: tower only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
@@ -303,7 +309,7 @@ Record human acceptance of an artifact mission at its committed tip. Access: `ad
 
 ### `mission.complete`
 
-Report mission completion; default async through the durable job layer. Access: `action`; roles: tower, worker, survey, survey-sandbox; ownership: owning worker/survey (tower break-glass subject to state checks).
+Report mission completion; default async through the durable job layer. On a plan node only the current owning unfenced attempt may commit terminal completion (first write wins, planAttemptReceipt); identical repeats return duplicate:true with the recorded receipt and zero new writes/evidence/action, while conflicting/fenced/stale reports are refused and quarantined only. Access: `action`; roles: tower, worker, survey, survey-sandbox; ownership: owning worker/survey (tower break-glass subject to state checks).
 
 | Input | Required | Type | Description |
 |---|---|---|---|
@@ -403,17 +409,29 @@ Rebase or adopt a mission branch tip under the merge gate. Access: `admin`; role
 
 ### `mission.planDag`
 
-Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human and plan-review state. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles; pure bounded read.
+Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human, plan-review state, bounded authoritative revision metadata, attempt records (active/fenced/terminal with bounded fence/confirmedStop/terminalReceipt/quarantine/recovery observation metadata; operator replay includes full fence/confirmedStop/quarantine/recovery plus paged ordered audit actions/freshness/required operator action, own-attempt replay redacts operator narratives and call refs), frozen snapshots/digests, stopGates (per-node confirmed-stop status, awaited fact, legal confirmStop/replacement action), recovery (per-node durable derivation: live-confirmed same attempt, owner-preserved unknown, blocked/attention, fenced/confirmed, pending-start, pending-no-attempt, terminal; observation outcome/reason/time and legal next action), bound gate evidence and operator ownershipAudit (auditOffset/auditLimit paged complete chain per node/attempt: frozen revision/digest, owner history, ordered acquire/transfer/fence/confirmed-stop/release/return/terminal actions with actor/role/time/ref/bounded reason, fences, confirmed-stop source/time/freshness, quarantine records, first terminal receipts and required operator action; non-operators get an explicit operator-only marker); pass revision or attemptId to replay one retained record. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles; pure bounded read (operator/Tower receives the complete role-separated ownership audit chain and may replay any retained attempt/revision; workers/reviewers see only their own attempt identity/frozen input digest/minimal state and never the operator audit, other actors reasons/refs, or withdrawn revision snapshots).
 
 | Input | Required | Type | Description |
 |---|---|---|---|
 | `offset` | no | integer (min 0) | Graph node page offset (default 0). |
 | `limit` | no | integer (min 1; max 200) | Bounded page size for graph nodes and status lists (default 50, max 200). |
 | `includeGraph` | no | boolean | Include graph nodes/edges (default true); false returns revision and scheduler state only. |
+| `revision` | no | integer (min 1) | Retrieve and replay one retained authoritative plan revision: returns planReplay with its canonical snapshot and (tower only) full metadata. Missing/legacy revisions report available:false; nothing is fabricated. |
+| `revisionOffset` | no | integer (min 0) | Authoritative revision metadata page offset (default 0); paging never trims the retained ledger. |
+| `revisionLimit` | no | integer (min 1; max 100) | Bounded authoritative revision metadata page size (default 20, max 100). planRevisions.total/truncated still report the complete retained count. |
+| `attemptId` | no | string (maxLength 260) | Retrieve one retained authoritative scheduler attempt: returns planAttempt with its frozen inputSnapshot and digest. Non-operators see only their own attempt; others report available:false. |
+| `attemptOffset` | no | integer (min 0) | Authoritative attempt metadata page offset (default 0); paging never trims the retained attempt ledger. |
+| `attemptLimit` | no | integer (min 1; max 100) | Bounded authoritative attempt metadata page size (default 20, max 100). planAttempts.total/truncated still report the complete visible count. |
+| `evidenceOffset` | no | integer (min 0) | Authoritative plan evidence metadata page offset (default 0); paging never trims the retained evidence ledger. |
+| `evidenceLimit` | no | integer (min 1; max 100) | Bounded authoritative plan evidence metadata page size (default 20, max 100). Non-operators see only records for their own attempt. |
+| `auditOffset` | no | integer (min 0) | Operator ownership-audit page offset (default 0). Pass auditOffset and/or auditLimit to opt in to the ownershipAudit field; default planDag output omits it to preserve the existing Host budget. Supplying either returns complete totals/truncated/nextOffset markers alongside the bounded page. Non-operators never receive the operator audit. |
+| `auditLimit` | no | integer (min 1; max 50) | Operator ownership-audit page size over durable attempts/nodes (default 10, max 50). Each entry exposes ordered actions preview plus complete fence/confirmed-stop freshness/observation/quarantine/terminal-receipt/required-action facts; further actions page through attemptId with actionOffset/actionLimit. |
+| `actionOffset` | no | integer (min 0) | Ordered operator audit action page offset for one attemptId replay (default 0); non-operators never receive the operator action stream. |
+| `actionLimit` | no | integer (min 1; max 200) | Ordered operator audit action page size for one attemptId replay (default 50, max 200); actionsTotal/truncated/nextOffset never hide remaining authoritative actions. |
 
 ### `mission.schedulerStatus`
 
-Read compact scheduler status without a graph page. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles; pure bounded read.
+Read compact scheduler status without a graph page, including stopGates and recovery (per-node durable restart/liveness derivation: live-confirmed same attempt, owner-preserved unknown, blocked/attention, fenced/confirmed, pending-start, pending-no-attempt, terminal, with bounded observation outcome/reason/time and legal next action). Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles; pure bounded read (workers/reviewers get only their own attempt metadata and redacted scheduler hold facts; ownership audit entries are available only through operator mission.planDag).
 
 | Input | Required | Type | Description |
 |---|---|---|---|
@@ -421,7 +439,7 @@ Read compact scheduler status without a graph page. Access: `read`; roles: tower
 
 ### `mission.hotEdit`
 
-Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged. Access: `admin`; roles: tower; ownership: tower only; expectedRevision CAS and editability matrix.
+Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged and every accepted edit appends one immutable authoritative revision record. Access: `admin`; roles: tower; ownership: tower only; expectedRevision CAS and editability matrix.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
@@ -465,7 +483,7 @@ Put a needs-human plan to the human: pass, revise with proposed hot edits and re
 
 ### `agent.spawn`
 
-Spawn a worker, reviewer or survey child; completion arrives through automatic events. Access: `admin`; roles: tower; ownership: tower only.
+Spawn a worker, reviewer or survey child; on a plan node this registers a distinct manual-owned durable attempt before Host launch. A node whose previous attempt is fenced refuses replacement until fresh confirmed-stop evidence exists; after confirmation a fresh spawn gets a new attempt id, current snapshot and new runtime identity. Completion arrives through automatic events. Access: `admin`; roles: tower; ownership: tower only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
@@ -479,21 +497,25 @@ Spawn a worker, reviewer or survey child; completion arrives through automatic e
 | `environment` | no | string (enum: auto, reuse, recreate) | With context worker:<name>: auto (default), reuse or recreate. |
 | `attemptId` | no | string | Optional caller-supplied idempotency token. |
 | `spawnModel` | no | string | Per-spawn model selection: a profile-defined spawn.models alias, or "inherit" to follow the tower/parent current model. Omit for the role default. Only agent.spawn and agent.takeover accept it. |
+| `reason` | no | string (maxLength 400) | Optional bounded audit reason recorded on the manual-owned plan attempt this spawn, warm resume or takeover registers. |
+| `callRef` | no | string (maxLength 200) | Optional bounded call/session reference recorded in the plan ownership audit action this spawn registers or this takeover transfers (max 200). Omit on live takeover to record the operator session and on non-plan legacy missions it is ignored. |
 | `full` | no | boolean | Return full objects. |
 
 ### `agent.takeover`
 
-Replace a live worker entry that is no longer running. Access: `admin`; roles: tower; ownership: tower only.
+Take over ownership. On a plan node: transfer a live scheduler-owned attempt in place to manual ownership (same attempt id, worker keeps running, full audit, scheduler stops advancing only that node), register a fresh manual-owned attempt on an unstarted planned node while atomically superseding its unclaimed scheduler intents, or replace a fenced attempt only after fresh confirmed-stop evidence (new attempt id, current snapshot, new runtime identity). A fenced unconfirmed attempt is refused with explicit guidance. On non-plan legacy missions: replace a stale live entry that is no longer running. Access: `admin`; roles: tower; ownership: tower only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
-| `missionId` | yes | string | Mission id whose stale live roster entry to replace. |
-| `role` | no | string (enum: worker, reviewer) | worker or reviewer. |
-| `name` | no | string | Roster name of the stale entry to replace. |
-| `instructions` | no | string | Extra tower instructions for the replacement. |
+| `missionId` | yes | string | Mission id to take over. On a plan node a live scheduler-owned attempt is transferred in place to manual ownership (same attempt id, worker keeps running) and an unstarted planned node gets a fresh manual-owned attempt with its unclaimed scheduler intents atomically superseded. On non-plan legacy missions this replaces a stale live roster entry that is no longer running. |
+| `role` | no | string (enum: worker, reviewer) | worker or reviewer; on a live plan attempt it must match the attempt role (default worker). |
+| `name` | no | string | Roster name of the stale entry to replace on non-plan legacy missions; ignored for a live plan transfer. |
+| `instructions` | no | string | Extra tower instructions for the replacement on non-plan legacy missions or a fresh manual attempt on an unstarted planned node. |
 | `worktreeRoot` | no | string | Optional absolute parent directory for the worktree. |
 | `includeDirtyBase` | no | boolean | Use the recorded snapshotCommit baseline when true. |
-| `spawnModel` | no | string | Per-spawn model selection for the replacement: a profile-defined spawn.models alias, or "inherit". Omit for the role default. Only agent.spawn and agent.takeover accept it. |
+| `spawnModel` | no | string | Per-spawn model selection for the replacement or fresh manual attempt: a profile-defined spawn.models alias, or "inherit". Omit for the role default. Only agent.spawn and agent.takeover accept it. |
+| `reason` | no | string (maxLength 400) | Optional bounded audit reason recorded in the ownership transfer or acquire action this takeover performs on a plan node. |
+| `callRef` | no | string (maxLength 200) | Optional bounded call/session reference recorded in the ownership transfer or acquire audit action; omit to record the operator session reference for a live transfer or the operational attempt reference for a fresh manual attempt. |
 | `full` | no | boolean | Return full objects. |
 
 ### `agent.roster`
@@ -534,18 +556,78 @@ Persist a durable message and steer/preempt or wake the recipient. Access: `writ
 | `body` | yes | string | Full message body (markdown). |
 | `scope` | no | string | Optional scope tag, e.g. the mission id. |
 | `preempt` | no | boolean | Tower-only: preempt the recipient in-flight turn so the message takes effect; never stops the agent. |
-| `wake` | no | boolean | Start a turn for a stopped recipient by delivering the persisted message. |
+| `wake` | no | boolean | Start a turn for a stopped recipient by delivering the persisted message. On a plan node an eligible wake registers a fresh manual-owned attempt before delivery; steering a running owned attempt changes nothing. |
 | `consentRef` | no | string | Optional audit reference recording who consented to this instruction. |
+| `reason` | no | string (maxLength 400) | Optional bounded audit reason recorded on the fresh manual-owned plan attempt an eligible wake registers. |
 
 ### `agent.interrupt`
 
-Interrupt one roster agent lifecycle and record evidence. Access: `admin`; roles: tower; ownership: tower only.
+Interrupt one roster agent and record evidence. On a plan-attempt-bound row this is the fenced stop: under the state lock it commits state fenced plus the fence/action record (actor/role, time, call ref, bounded reason, previous->new) and cancellation intent BEFORE any Host cancellation call. Host error/timeout/callback/restart never restores mutation rights and never confirms stop; the attempt remains fenced terminating/unconfirmed until agent.confirmStop records fresh authoritative Host evidence bound to the attempt. Repeat returns the same planFence receipt with duplicate:true and no second call/write. Workers/reviewers are refused. Access: `admin`; roles: tower; ownership: tower only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
 | `to` | no | string | Roster name to interrupt. |
 | `agentId` | no | string | Agent/session id to interrupt (alternative to to). |
-| `reason` | no | string | Why the agent is being interrupted. |
+| `reason` | no | string | Why the agent is being interrupted. On a plan-attempt-bound row this bounded reason is recorded in the durable fence/action record before any Host cancellation. |
+
+### `agent.confirmStop`
+
+Record confirmed stop for one fenced plan attempt only from a fresh authoritative Host subagent-catalog observation bound to the attempt agent/roster/parent-session identity and observation time, explicitly reporting the child inactive. Timeout, callback return/error, roster or catalog absence, unreadable catalog, restart or the fence alone are refused and record nothing; the attempt stays fenced terminating/draining with attention and replacement stays blocked. Confirmation appends immutable evidence (never terminalizes or completes the attempt) and makes a fresh replacement eligible with a new attempt id, current snapshot and new runtime identity; repeats are idempotent no-ops. Access: `admin`; roles: tower; ownership: tower only.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| `attemptId` | yes | string (maxLength 260) | Fenced plan attempt id whose stop should be confirmed from a fresh authoritative Host catalog observation bound to that attempt identity. Never confirm from timeout, callback return/error, roster/catalog absence, unreadable catalog, restart or the fence alone. |
+
+### `agent.returnForRetry`
+
+Explicit operator failure choice for a held manual plan attempt (terminal failed/interrupted/cancelled after started execution, or fenced with confirmed-stop evidence): in one state-lock transaction append an audited return-for-retry action (actor/role/time/call ref/required bounded reason/previous owner and resulting state) and release manual ownership so normal scheduler dependency/gate/pause/capacity/retry policy decides future admission. Never launches, spawns or takes over from the call, never clears a node/campaign pause or normal gate, never reuses the failed attempt id or its evidence; any later scheduler attempt gets a fresh id/current revision/fresh frozen snapshot. An unconfirmed fence, active/live attempt, scheduler-owned/stale/unknown attempt, terminal/completed node, missing reason or non-tower caller is refused without state/history/activity mutation; same-action repeats return the existing receipt with duplicate:true, conflicting choices are stable refusals. Access: `admin`; roles: tower; ownership: tower only; plan-node held manual ownership only.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| `attemptId` | yes | string (maxLength 260) | Held manual plan attempt id: the current attempt whose terminal outcome is failed/interrupted/cancelled after started execution, or the current fenced manual attempt with confirmedStop evidence. Stale/superseded, active/live, unconfirmed-fenced, scheduler-owned and unknown ids are refused without mutation. |
+| `reason` | yes | string (minLength 1; maxLength 400) | Required non-empty bounded operator reason recorded with the audited return choice. |
+| `callRef` | no | string (maxLength 200) | Optional bounded call/session reference recorded in the audited choice action (max 200); omit to record the operator session or a deterministic per-choice reference. |
+
+### `agent.releaseWithoutRetry`
+
+Explicit operator no-retry failure disposition for a held manual plan attempt (terminal failed/interrupted/cancelled after started execution, or fenced with confirmed-stop evidence): in one state-lock transaction append an audited release-without-retry action (actor/role/time/call ref/required bounded reason/previous owner and resulting state), release manual ownership to the scheduler and park an active/planned node as paused for later planning; existing paused/blocked states are preserved. Never triggers a retry, scheduler claim, launch, completion, review, merge or gate change, and a durable scheduler barrier keeps the claim non-retryable across ticks, resume and reopen. Active/live, unconfirmed-fenced, scheduler-owned/stale/unknown, terminal/completed node, missing reason and non-tower calls are refused without mutation; same-action repeats are idempotent duplicates and conflicting choices are stable refusals. Access: `admin`; roles: tower; ownership: tower only; plan-node held manual ownership only.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| `attemptId` | yes | string (maxLength 260) | Held manual plan attempt id whose failed/interrupted/cancelled or confirmed-stopped claim is deliberately released without retry. Active, unconfirmed-fenced, scheduler-owned, stale, unknown and terminal-node targets are refused without mutation. |
+| `reason` | yes | string (minLength 1; maxLength 400) | Required non-empty bounded operator reason recorded with the audited no-retry release. |
+| `callRef` | no | string (maxLength 200) | Optional bounded call/session reference recorded in the audited no-retry release (max 200). |
+
+### `agent.releaseOwnership`
+
+Generic plan-node ownership-claim release distinct from releaseWithoutRetry: for a held non-live manual claim (terminal failed/interrupted/cancelled after started execution, or fenced with confirmed-stop evidence) append an audited release-ownership action and release only the ownership claim label; mission lifecycle status, tasks, plan revision/content, pause/blocker gates, evidence and worktree stay untouched, so it neither parks/resumes nor completes/schedules work. A durable barrier prevents automatic scheduler retry/replacement of that attempt across ticks, resume, reopen and pause/resume gates. Active/live, unconfirmed-fenced, scheduler-owned/stale/unknown, terminal/completed node, missing reason and non-tower calls are refused without mutation; same-action repeats are idempotent duplicates and conflicting choices are stable refusals. Access: `admin`; roles: tower; ownership: tower only; plan-node held manual ownership only.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| `attemptId` | yes | string (maxLength 260) | Held manual plan attempt id whose ownership claim label is released without changing the node lifecycle or gates. Active/live, unconfirmed-fenced, scheduler-owned, stale, unknown and terminal-node targets are refused without mutation. |
+| `reason` | yes | string (minLength 1; maxLength 400) | Required non-empty bounded operator reason recorded with the audited ownership-only release. |
+| `callRef` | no | string (maxLength 200) | Optional bounded call/session reference recorded in the audited ownership-only release (max 200). |
+
+### `agent.cancelUnlaunchedAttempt`
+
+Explicit tower-operator-only recovery for #451: resolve an active current scheduler-owned plan attempt that is PROVEN never to have requested a Host launch (durable write order: no durable activation-request intent was recorded and either no linked operational attempt/roster reservation exists, or the linked operational attempt is still started with endedAt:null, no child id/cause/code, no activation-request intent marker and no roster reservation row — the real beginAttempt link shape with accepted dispatch and recorded operational/roster refs; the intent marker is persisted on the operational row before every Host startActivation call and survives roster rollback, so absence of a reservation alone is never proof), so a crash between the durable claim write and Host launch cannot wedge the node forever. In one state-lock transaction it records terminal cancelled with a first-wins terminal receipt, appends one audited cancel-unlaunched ownership action (actor/role/time/call ref/required bounded reason/proof, and for a settled linked row the persisted normalized operationalSettlement), clears the stale claimed pending marker and derived scheduler run/tracked row, and for the real beginAttempt window atomically settles the linked still-started operational row as ended/cancelled with code never-launched (receipt reports the same operationalSettlement on first and duplicate replays even after the ended row is pruned; no agent-died notification, automatic death event, Host stop or fabricated runtime identity), never calls the Host, launches, mints a replacement or transfers ownership. Refusal rollback that releases this spawn's reservation settles its linked open operational row as ended/cancelled in the same durable write only while no activation-request intent exists; after intent is recorded it releases only the reservation and leaves the marked row open and blocked/attention (an unknown-outcome note, never a death, cancellation or automatic retry). Repeated identical calls replay the receipt with duplicate:true and zero writes; identity-recorded, reserved, activation-request-recorded (even after rollback removed the reservation), ended/bound operational rows, manual-owned, fenced, terminal, stale, missing-reason and non-tower calls are refused without mutation. Follow-up: normal scheduler policy may decide a fresh attempt with a new id under existing gates (or the operator may pause/hot-edit); it is not a #450 manual release or a parallel retry path. Access: `admin`; roles: tower; ownership: tower only; active scheduler-owned plan attempt proven never launched.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| `attemptId` | yes | string (maxLength 260) | Active current scheduler-owned plan attempt PROVEN never to have requested a Host launch: no linked operational attempt/roster reservation exists, or the linked operational attempt is still started with endedAt:null, no child id/cause/code and no roster reservation row (the real post-beginAttempt linked shape). Identity-recorded, reserved/activation-possible, ended/bound operational rows, manual-owned, fenced, terminal and stale/unknown targets are refused without mutation. |
+| `reason` | yes | string (minLength 1; maxLength 400) | Required non-empty bounded operator reason recorded with the audited cancel-unlaunched recovery action. |
+| `callRef` | no | string (maxLength 200) | Optional bounded call/session reference recorded with the audited cancel-unlaunched recovery action (max 200). |
+
+### `agent.resolveLegacy`
+
+Explicit tower-operator-only resolution for #452: resolve one unresolved legacy rc.4 active-unowned plan node (raw active status, no durable attempt/ownership provenance) with an explicit operator attestation outcome stopped or abandoned. Validates actor/role, missionId, outcome, bounded non-empty reason, bounded callRef and the unresolved-legacy predicate before mutation; missing/unknown/non-plan/non-legacy/owned targets refuse with no state, revision or activity change. In one state-lock transaction it applies the existing lifecycle only (stopped -> paused with pauseCause "user" for future planning; abandoned -> existing abandon lifecycle with reason note, running task returned to open and terminal status, never bypassing abandon guards or review/merge gates) and appends one durable first-wins attestation (actor, role, time, required reason, outcome, call ref, previous/resulting mission status) to the additive plan.legacyResolutions ledger plus a bounded actor-neutral activity row. Never creates a synthetic plan attempt, owner, revision, snapshot, evidence, confirmed stop or Host launch and never grants retry/start work by itself. Same-outcome repeats return the existing durable attestation with duplicate:true, changed:false and no second audit row or state churn (the first reason/callRef/time stay); the conflicting outcome is a stable refusal. Restart/reopen preserves the attestation; tower-only (workers/reviewers/surveys get not-authorized), no model tool/config key/flag. Access: `admin`; roles: tower; ownership: tower only; unresolved legacy active-unowned plan node with no durable attempt.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| `missionId` | yes | string (maxLength 128) | Plan node id of an unresolved legacy active-unowned record (raw active status with no durable attempt or ownership provenance) to resolve explicitly. Missing/unknown/non-plan/owned/paused/completed/terminal targets are refused without mutation. |
+| `outcome` | yes | string (enum: stopped, abandoned) | Explicit operator attestation: stopped applies the existing paused-for-future-work lifecycle (pauseCause "user"); abandoned applies the existing abandon lifecycle (terminal). Neither mints an attempt, owner, confirmed stop, plan revision, snapshot, evidence or Host launch. |
+| `reason` | yes | string (minLength 1; maxLength 400) | Required non-empty bounded operator reason recorded in the durable legacy-resolution attestation; blank or overlong values are refused before mutation. |
+| `callRef` | no | string (maxLength 200) | Optional bounded call/session reference recorded in the durable attestation (max 200). |
 
 ### `inbox.list`
 
@@ -567,7 +649,7 @@ Explicitly acknowledge the returned unread inbox page in one write. Access: `act
 
 ### `review.submit`
 
-Submit a structured review verdict, optionally with an atomic widen request. Access: `write`; roles: tower, reviewer; ownership: assigned reviewer; tower break-glass only.
+Submit a structured review verdict, optionally with an atomic widen request. On a plan node the reviewer attempt is arbitrated first-wins: an accepted verdict records its planAttemptReceipt; an identical repeat returns duplicate:true with the same receipt/review and zero new audit/evidence; fenced or conflicting verdicts are refused and quarantined only, never changing reviews, evidence, node or merge eligibility. Access: `write`; roles: tower, reviewer; ownership: assigned reviewer; tower break-glass only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|

@@ -511,7 +511,7 @@ export function reviewNoteRecords({ notes, seq, round, reviewerName, now }) {
 
 /**
  * Project the persisted review record.
- * @param {{ seq: number, missionId: string, branch: string, tip: string, verdict: { status: string, merge: string, findings: ReviewFinding[], checks: string[], decision: string, notes?: string[] }, reviewerName: string, reviewerRole: string, round: number, now: number, breakGlassReason?: string }} params
+ * @param {{ seq: number, missionId: string, branch: string, tip: string, verdict: { status: string, merge: string, findings: ReviewFinding[], checks: string[], decision: string, notes?: string[] }, reviewerName: string, reviewerRole: string, round: number, now: number, breakGlassReason?: string, binding?: { planRevision: number, inputDigest: string, attemptId: string, reviewerAttemptId?: string, reviewerInputDigest?: string } | null }} params
  * @returns {Review}
  */
 export function reviewRecord({
@@ -525,6 +525,7 @@ export function reviewRecord({
   round,
   now,
   breakGlassReason,
+  binding,
 }) {
   /** @type {any} */
   const record = {
@@ -543,6 +544,19 @@ export function reviewRecord({
     round,
     at: now,
     ...(reviewerRole === 'tower' ? { breakGlassReason } : {}),
+  }
+  // #445: when the node has a durable scheduler worker attempt, bind the
+  // verdict to the exact (planRevision, inputDigest, attempt, reviewedCommit)
+  // tuple it examined; the reviewer's own durable attempt is recorded as the
+  // producer when known. Legacy/manual plan nodes stay unbound.
+  if (binding) {
+    record.planRevision = binding.planRevision
+    record.inputDigest = binding.inputDigest
+    record.attemptId = binding.attemptId
+    if (typeof binding.reviewerAttemptId === 'string' && binding.reviewerAttemptId.length > 0) {
+      record.reviewerAttemptId = binding.reviewerAttemptId
+      if (typeof binding.reviewerInputDigest === 'string' && binding.reviewerInputDigest.length > 0) record.reviewerInputDigest = binding.reviewerInputDigest
+    }
   }
   // #221: the note channel is optional and additive. Rows written before it
   // existed stay shape-identical, so legacy snapshots keep validating.

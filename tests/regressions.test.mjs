@@ -51,9 +51,7 @@ function makeCtx(options = {}) {
       activations.push({ ...input, childId })
       return {
         childId,
-        result: options.pending
-          ? new Promise(() => {})
-          : Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }),
+        result: options.pending === false ? Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }) : new Promise(() => {}),
       }
     },
     sendMessage: async () => {},
@@ -202,7 +200,9 @@ test('regression: a duplicate live worker is rejected before any activation', as
 
 test('regression: rework rounds can spawn again with unique default names and takeover', async () => {
   const { root, repo } = makeRepo()
-  const { ctx, tools, activations } = makeCtx()
+  // This historical rework test expects the fake activation outcome to settle
+  // the first turn before the second spawn; #448 otherwise keeps it live.
+  const { ctx, tools, activations } = makeCtx({ pending: false })
   registerTowerTools(ctx)
   withRepoRootCwd(tools)
   try {

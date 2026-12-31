@@ -8,8 +8,14 @@
 // @ts-check
 import { TowerToolError } from '../domain/errors.js'
 import { withPlanActionGate } from './plan-action-gate.js'
+import { hydrateClosedPlanForRead, restoreClosedPlanAuthority } from './plan-cycle.js'
 import { validateState } from '../domain/state.js'
+import { sanitizePlanAuditText } from '../domain/plan/audit-text.js'
 import { applyHotEdit } from '../domain/plan/edit.js'
+import { appendPlanRevision, canonicalPlanSnapshot } from '../domain/plan/revisions.js'
+import { ensurePlanAttemptLedger } from '../domain/plan/attempts.js'
+import { ensurePlanEvidenceLedger } from '../domain/plan/evidence.js'
+import { isTowerRole } from '../domain/roles.js'
 import {
   ensurePlanState,
   ensureSchedulerState,
@@ -17,6 +23,8 @@ import {
   planReadView,
   isPlainObject,
   boundPlanText,
+  projectPlanReviewForReader,
+  projectPlanSchedulerRow,
 } from '../domain/plan/state.js'
 import {
   planAutoReviewEnabled,
@@ -64,8 +72,8 @@ export function armPlanReview(draft, input) {
     reviewerPreset: limits.reviewerPreset,
     reviewerModel: limits.reviewerModel,
   }
-  const opinion = typeof input.humanOpinion === 'string' ? input.humanOpinion.trim() : ''
-  if (opinion.length > 0) review.humanOpinion = boundPlanText(opinion, 2000)
+  const opinion = typeof input.humanOpinion === 'string' ? sanitizePlanAuditText(input.humanOpinion.trim(), 2000) : ''
+  if (opinion.length > 0) review.humanOpinion = opinion
   if (Array.isArray(input.previousFindings) && input.previousFindings.length > 0) review.previousFindings = input.previousFindings.slice(0, 20).map((item) => boundPlanText(String(item), 500))
   if (Array.isArray(input.previousSuggestions) && input.previousSuggestions.length > 0) review.previousSuggestions = input.previousSuggestions.slice(0, 20).map((item) => boundPlanText(String(item), 500))
   plan.review = review
@@ -76,7 +84,7 @@ export function armPlanReview(draft, input) {
  * Apply a newly created plan revision (`mission.plan`) to the state draft.
  * Called by app/plan.js before persistence. Returns the new plan revision.
  * @param {Record<string, any>} state
- * @param {{ now: number, config: any }} input
+ * @param {{ now: number, config: any, actor?: any, created?: any[] }} input
  */
 export function registerCreatedPlan(state, input) {
   const config = input.config ?? {}
@@ -84,6 +92,23 @@ export function registerCreatedPlan(state, input) {
   const plan = ensurePlanState(state, now)
   plan.revision += 1
   syncPlanState(state, now)
+  // #444: the initial real plan records revision 1 with its complete canonical
+  // snapshot in this same durable transaction, before any worker can be
+  // scheduled. An existing legacy plan starts its ledger at its next revision.
+  const snapshot = canonicalPlanSnapshot(state)
+  const createdIds = new Set((Array.isArray(input.created) ? input.created : []).map((mission) => mission?.id).filter((id) => typeof id === 'string'))
+  const plannedNodes = createdIds.size > 0 ? snapshot.nodes.filter((node) => createdIds.has(node.id)) : snapshot.nodes
+  appendPlanRevision(state, {
+    revision: plan.revision,
+    previousRevision: plan.revision - 1,
+    operations: [{ op: 'plan', missions: plannedNodes }],
+    actor: input.actor,
+    at: now,
+  })
+  // #445: new plan cycles start empty authoritative attempt/evidence ledgers
+  // (legacy states omit them and remain readable without invented history).
+  ensurePlanAttemptLedger(plan)
+  ensurePlanEvidenceLedger(plan)
   const scheduler = ensureSchedulerState(state, now)
   const wf = scheduler.workflow
   if (wf.status === 'idle' || wf.status === 'completed') {
@@ -133,29 +158,74 @@ function planReviewView(state, config) {
   return { ...(isPlainObject(state?.plan?.review) ? state.plan.review : {}), ...planReviewProjection(state, config) }
 }
 
-/** Pure read: bounded plan DAG, revision, readiness, attempts and review state. */
-export async function readPlanDag(tower, input = {}) {
+/** @param {any} tower */
+function planReadNow(tower) {
+  const clock = tower?.deps?.clock
+  if (clock && typeof clock.now === 'function') {
+    const value = Number(clock.now())
+    if (Number.isFinite(value)) return value
+  }
+  return Date.now()
+}
+
+/** @param {any} state @param {any} tower @param {boolean} operator */
+function readerReviewView(state, tower, operator) {
+  return projectPlanReviewForReader(planReviewView(state, tower.config), operator)
+}
+
+/**
+ * Pure read: bounded plan DAG, revision, readiness, attempts and review state.
+ * #444 adds `planRevisions` metadata and optional `planReplay`; tower/operator
+ * callers see full operator metadata, other roles a redacted projection.
+ * @param {any} tower
+ * @param {Record<string, any>} [input]
+ * @param {{ actor?: any }} [options]
+ */
+export async function readPlanDag(tower, input = {}, options = {}) {
   const state = await tower.load({ persist: false })
-  const view = planReadView(state, {
+  // #453: a closed campaign cycle keeps only a compact archive pointer hot;
+  // public reads rehydrate the complete archived authority in memory.
+  const readable = await hydrateClosedPlanForRead(tower, state)
+  const operator = Object.hasOwn(options, 'actor') ? isTowerRole(options.actor?.role) : true
+  const now = planReadNow(tower)
+  const view = planReadView(readable, {
     config: tower.config,
     offset: Number.isInteger(input.offset) ? input.offset : 0,
     limit: Number.isInteger(input.limit) ? input.limit : 50,
     includeGraph: input.includeGraph !== false,
+    ...(Number.isInteger(input.revision) && input.revision >= 1 ? { revision: input.revision } : {}),
+    ...(Number.isInteger(input.revisionOffset) ? { revisionOffset: input.revisionOffset } : {}),
+    ...(Number.isInteger(input.revisionLimit) ? { revisionLimit: input.revisionLimit } : {}),
+    ...(Number.isInteger(input.attemptOffset) ? { attemptOffset: input.attemptOffset } : {}),
+    ...(Number.isInteger(input.attemptLimit) ? { attemptLimit: input.attemptLimit } : {}),
+    ...(typeof input.attemptId === 'string' && input.attemptId.length > 0 ? { attemptId: input.attemptId } : {}),
+    ...(Number.isInteger(input.evidenceOffset) ? { evidenceOffset: input.evidenceOffset } : {}),
+    ...(Number.isInteger(input.evidenceLimit) ? { evidenceLimit: input.evidenceLimit } : {}),
+    ...(Number.isInteger(input.auditOffset) ? { auditOffset: input.auditOffset } : {}),
+    ...(Number.isInteger(input.auditLimit) ? { auditLimit: input.auditLimit } : {}),
+    ...(Number.isInteger(input.actionOffset) ? { actionOffset: input.actionOffset } : {}),
+    ...(Number.isInteger(input.actionLimit) ? { actionLimit: input.actionLimit } : {}),
+    now,
+    operator,
+    actor: options.actor ?? null,
   })
   return {
     ...view,
     stateRevision: Number.isInteger(state.revision) ? state.revision : 0,
-    pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending.slice(0, 20) : [],
-    holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds.slice(0, 20) : [],
-    planReview: planReviewView(state, tower.config),
+    pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending.slice(0, 20).map((row) => projectPlanSchedulerRow(row, operator)) : [],
+    holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds.slice(0, 20).map((row) => projectPlanSchedulerRow(row, operator)) : [],
+    planReview: readerReviewView(state, tower, operator),
     schedulerReadOnly: false,
   }
 }
 
 /** Pure read: compact scheduler status (no graph pages). */
-export async function readSchedulerStatus(tower, input = {}) {
+export async function readSchedulerStatus(tower, input = {}, options = {}) {
   const state = await tower.load({ persist: false })
-  const view = planReadView(state, { config: tower.config, offset: 0, limit: 1, includeGraph: false })
+  const readable = await hydrateClosedPlanForRead(tower, state)
+  const operator = Object.hasOwn(options, 'actor') ? isTowerRole(options.actor?.role) : true
+  const now = planReadNow(tower)
+  const view = planReadView(readable, { config: tower.config, offset: 0, limit: 1, includeGraph: false, operator, actor: options.actor ?? null, now })
   return {
     stateRevision: Number.isInteger(state.revision) ? state.revision : 0,
     plan: view.plan,
@@ -166,9 +236,15 @@ export async function readSchedulerStatus(tower, input = {}) {
     queue: view.queue,
     needsHuman: view.needsHuman,
     attempts: view.attempts,
-    pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending : [],
-    holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds : [],
-    planReview: planReviewView(state, tower.config),
+    pending: Array.isArray(state.scheduler?.pending) ? state.scheduler.pending.map((row) => projectPlanSchedulerRow(row, operator)) : [],
+    holds: Array.isArray(state.scheduler?.holds) ? state.scheduler.holds.map((row) => projectPlanSchedulerRow(row, operator)) : [],
+    planReview: readerReviewView(state, tower, operator),
+    planAttempts: view.planAttempts,
+    planEvidence: view.planEvidence,
+    gateBindings: view.gateBindings,
+    stopGates: view.stopGates,
+    recovery: view.recovery,
+    legacyProvenance: view.legacyProvenance,
   }
 }
 
@@ -176,17 +252,24 @@ export async function readSchedulerStatus(tower, input = {}) {
  * One atomic hot-edit transaction with expectedRevision CAS.
  * @param {any} tower
  * @param {{ expectedRevision: number, operations: any[], note?: string, allowMissingScope?: boolean }} input
- * @param {{ reviewRound?: number, humanOpinion?: string, previousFindings?: string[], previousSuggestions?: string[], source?: string, now?: number, afterEdit?: (draft: any) => void }} [options]
+ * @param {{ reviewRound?: number, humanOpinion?: string, previousFindings?: string[], previousSuggestions?: string[], source?: string, now?: number, actor?: any, role?: string, afterEdit?: (draft: any) => void }} [options]
  */
 async function hotEditPlanBody(tower, input, options = {}) {
   const now = Number.isFinite(options.now) ? Number(options.now) : Date.now()
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: a legal edit is an extension of a closed campaign cycle only after
+    // its complete archived authority is reloaded into this locked draft. The
+    // archive reader validates the digest/pointer and fails closed; nothing is
+    // appended or persisted on refusal.
+    await restoreClosedPlanAuthority(tower, state, { now })
     const knownTerminalIds = await archivedIdsFor(tower, state)
     const result = applyHotEdit(state, input, {
       now,
       knownTerminalIds,
       read: { commit: state.baseCommit ?? state.snapshotCommit ?? undefined, dirty: [] },
+      actor: options.actor,
+      role: options.role,
     })
     const draft = /** @type {Record<string, any>} */ (result.state)
     const plan = ensurePlanState(draft, now)
@@ -222,7 +305,7 @@ async function hotEditPlanBody(tower, input, options = {}) {
       at: now,
       type: 'plan.edit',
       planRevision: plan.revision,
-      text: `${options.source === 'human-revise' ? 'human revise' : options.source === 'plan-review' ? 'plan review edit' : 'hot edit'} r${plan.revision}: ${result.applied.map((entry) => `${entry.op} ${entry.missionId ?? ''}`.trim()).join(', ')}${input.note ? ` — ${boundPlanText(input.note, 300)}` : ''}`,
+      text: `${options.source === 'human-revise' ? 'human revise' : options.source === 'plan-review' ? 'plan review edit' : 'hot edit'} r${plan.revision}: ${result.applied.map((entry) => `${entry.op} ${entry.missionId ?? ''}`.trim()).join(', ')}${input.note ? ` — ${sanitizePlanAuditText(boundPlanText(input.note, 300), 300)}` : ''}`,
     })
     await emitPlanRevised(tower, draft, { planRevision: plan.revision, now, operations: result.applied.map((entry) => entry.op), summary, source: options.source ?? 'hot-edit' })
     const view = planReadView(draft, { config: tower.config, limit: 20 })
@@ -257,7 +340,7 @@ async function pauseSchedulerBody(tower, input = {}) {
     const draft = await tower.load()
     ensurePlanState(draft, now)
     const scheduler = ensureSchedulerState(draft, now)
-    const reason = typeof input.reason === 'string' && input.reason.trim().length > 0 ? boundPlanText(input.reason.trim(), 300) : 'paused by tower'
+    const reason = typeof input.reason === 'string' && input.reason.trim().length > 0 ? sanitizePlanAuditText(boundPlanText(input.reason.trim(), 300), 300) : 'paused by tower'
     const already = scheduler.workflow.status === 'paused'
     scheduler.workflow.status = 'paused'
     scheduler.workflow.pausedAt = scheduler.workflow.pausedAt ?? now
@@ -298,7 +381,7 @@ async function resumeSchedulerBody(tower, input = {}) {
     draft.updatedAt = now
     validateState(draft, tower.paths.state)
     await tower.writeState(draft, held)
-    await tower.appendActivity({ at: now, type: 'scheduler', text: `scheduler resumed (plan revision ${draft.plan.revision})${typeof input.note === 'string' && input.note.trim() ? `: ${boundPlanText(input.note.trim(), 300)}` : ''}` })
+    await tower.appendActivity({ at: now, type: 'scheduler', text: `scheduler resumed (plan revision ${draft.plan.revision})${typeof input.note === 'string' && input.note.trim() ? `: ${sanitizePlanAuditText(boundPlanText(input.note.trim(), 300), 300)}` : ''}` })
     return { resumed: wasPaused, planRevision: draft.plan.revision, workflow: wf, revision: draft.revision, summary: `scheduler active at plan revision ${draft.plan.revision}` }
   })
 }
@@ -320,6 +403,9 @@ async function requestPlanReviewBody(tower, input = {}) {
     if (!isPlainObject(draft.plan) || !Number.isInteger(draft.plan.revision) || draft.plan.revision < 1) {
       throw new TowerToolError('plan-review-blocked', 'no plan revision exists to review yet; record a plan with mission.plan or mission.hotEdit first')
     }
+    // #453: review projection validates the pass against authoritative
+    // plan-review evidence; reload/reopen a closed cycle's archived authority.
+    await restoreClosedPlanAuthority(tower, draft, { now })
     const plan = ensurePlanState(draft, now)
     if (input.expectedRevision !== undefined) {
       if (!Number.isInteger(input.expectedRevision) || input.expectedRevision !== plan.revision) {

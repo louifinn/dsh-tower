@@ -147,6 +147,17 @@ const initAuthorizationSchema = S.obj(
   ['at', 'method', 'channel', 'cwd', 'gitInit', 'answer', 'sessionId', 'actorId', 'headCommit'],
 )
 
+// #448: bounded plan-attempt fence/terminal receipt returned by completion,
+// review and interrupt calls. Quarantine details stay on the durable attempt;
+// receipts carry identifiers, outcome, actor/role, time and bounded evidence
+// references only — never raw prompts, reports, output or transcripts.
+const planAttemptReceiptSchema = S.obj({
+  receiptId: S.str, kind: S.str, attemptId: S.str, missionId: S.str, state: S.str, previousState: S.str, outcome: S.str,
+  at: S.int, actor: S.str, role: S.str, ref: S.str, reason: S.str, previousOwner: S.str, owner: S.str, ownerAtTerminal: S.str,
+  planRevision: S.int, inputDigest: S.str, evidenceRefs: S.arr(S.str), requestDigest: S.str,
+  cancellation: S.obj({ requested: S.bool, at: S.int, ref: S.str }),
+})
+
 /** @type {Record<string, any>} */
 const SCHEMAS = {
   init: S.obj(
@@ -266,6 +277,15 @@ const SCHEMAS = {
       rosterEntry: S.obj(),
       // #264 Phase 1: context/environment provenance on spawn outcomes.
       attemptId: S.any,
+      // #446/#447: durable plan attempt registered or transferred by this call.
+      planAttemptId: S.any,
+      planOwner: S.str,
+      planRevision: S.int,
+      inputDigest: S.str,
+      planOwnershipAction: S.str,
+      transferred: S.bool,
+      previousOwner: S.str,
+      ownershipAction: S.any,
       environment: S.str,
       context: S.str,
       // #264 Phase 2: bounded Tower-authored summary source and character length.
@@ -348,6 +368,12 @@ const SCHEMAS = {
         pending: S.arr(S.str),
         alreadyClosed: S.arr(S.obj({ id: S.str, status: S.str })),
       }),
+      // #448: present when the completion settled or matched a durable plan
+      // attempt. `duplicate:true` means an identical repeat returned the
+      // existing recorded receipt with no new write/audit/evidence/action.
+      planAttemptReceipt: planAttemptReceiptSchema,
+      receipt: planAttemptReceiptSchema,
+      duplicate: S.bool,
     },
     ['mission', 'commits', 'unread'],
   ),
@@ -395,7 +421,10 @@ const SCHEMAS = {
     ['counts', 'total'],
   ),
   review: S.obj(
-    { review: S.obj(), branchTip: S.str, missionStatus: S.str, round: S.int, appended: S.bool, reviewerRounds: S.int, request: S.obj() },
+    // #448: duplicate:true returns the already-recorded verdict receipt/review
+    // for an identical repeat; conflicting or fenced late verdicts are refused
+    // and quarantined on the old attempt only.
+    { review: S.obj(), branchTip: S.str, missionStatus: S.str, round: S.int, appended: S.bool, reviewerRounds: S.int, request: S.obj(), planAttemptReceipt: planAttemptReceiptSchema, receipt: planAttemptReceiptSchema, duplicate: S.bool },
     ['review', 'branchTip', 'missionStatus', 'round', 'reviewerRounds'],
   ),
   preflight: S.obj(
@@ -525,6 +554,20 @@ const SCHEMAS = {
       previousActivity: S.str,
       entry: S.obj(),
       reason: S.str,
+      // #448: plan-attempt-bound rows fence durably before Host cancellation.
+      // `planFence`/`planAttemptReceipt` is the durable fence receipt; a repeat
+      // stop returns duplicate:true with the same receipt and no second call.
+      // `fenced:true` never claims confirmed stop; the node stays terminating.
+      requested: S.bool,
+      pending: S.bool,
+      retired: S.bool,
+      fenced: S.bool,
+      duplicate: S.bool,
+      planFence: planAttemptReceiptSchema,
+      planAttemptReceipt: planAttemptReceiptSchema,
+      details: S.obj(),
+      nextAction: S.str,
+      note: S.str,
     },
     ['ok', 'interrupted'],
   ),

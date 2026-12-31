@@ -57,6 +57,10 @@ import {
 import { openTurnInState } from './turns.js'
 import { isNotResumable, registerSpawnReservation } from './spawn.js'
 import { activateAndRecordSpawn, activationSignalFor, buildSpawnBriefing } from './spawn-support.js'
+import { activePlanAttemptForNode, appendManualPlanAttempt } from '../domain/plan/ownership.js'
+import { fencedAttemptReplacementRefusal } from '../domain/plan/confirmed-stop.js'
+import { preflightManualPlanAttempt } from './plan-ownership.js'
+import { hydrateClosedPlanForRead, restoreClosedPlanAuthority, restoreClosedPlanAuthorityForNodes } from './plan-cycle.js'
 import { describeModelAssignment, modelAssignmentView } from '../domain/routing/provenance.js'
 import { removeUnrecordedWorktree, resolveCheckoutRoot } from './provision.js'
 
@@ -113,7 +117,7 @@ function warmResumeModelWarning(plan, entry) {
  * promise (sendMessage has no completion result).
  * @param {{
  *   tower: any, ctx: any, config: any, context: any, mission: any, role: string, shape: any,
- *   args: any, request: any, view: any, observed: any, exec: any, signal: any,
+ *   args: any, request: any, view: any, observed: any, exec: any, signal: any, actor?: any,
  *   subagents: any, provider: any, preset: string, routingPlan?: any, readModelPolicy?: any,
  *   reach: (phase: string) => void, assertLive: (phase: string) => void,
  *   markStarted?: any, recordSpawnSuccess: any, recordSpawnThrottle: any,
@@ -122,7 +126,7 @@ function warmResumeModelWarning(plan, entry) {
  */
 export async function spawnWithWorkerContext(options) {
   const {
-    tower, config, context, mission, role, shape, args, request, view, observed, exec, signal,
+    tower, config, context, mission, role, shape, args, request, view, observed, exec, signal, actor = null,
     subagents, provider, preset, routingPlan, readModelPolicy, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
     runMissionDiscovery, isSpawnAdmission,
   } = options
@@ -130,11 +134,26 @@ export async function spawnWithWorkerContext(options) {
   const maxDepth = config.spawn.maxDepth ?? 1
   const maxLiveWorkers = config.spawn.maxLiveWorkers
   const now = Date.now()
-  const state = await tower.load()
+  // #453: early refusals read the authoritative attempt ledger; a closed cycle
+  // rehydrates its complete archived authority in memory for these checks.
+  const state = await hydrateClosedPlanForRead(tower, await tower.load())
   // #264 one-token guarantee: read-only early refusal before any environment/git work.
   if (request.requestId) {
     const existing = findAttemptByRequestId(state, request.requestId)
     if (existing) throw duplicateAttemptTokenError(existing, { requestId: request.requestId, missionId, environment: request.environment, context: request.contextLabel })
+  }
+  // #449: a fenced plan attempt gates warm resume/wake before target-row
+  // heuristics or any operational open-attempt check. Unconfirmed is refused
+  // with the awaited confirmed-stop action; confirmed never warm-resumes the
+  // dead runtime identity (late old output must stay distinguishable), so only
+  // a fresh replacement identity through agent.spawn/agent.takeover is legal.
+  const fencedCurrent = activePlanAttemptForNode(state.plan, missionId)
+  if (fencedCurrent && fencedCurrent.state === 'fenced') {
+    const refusal = fencedAttemptReplacementRefusal(fencedCurrent, {
+      agentId: fencedCurrent.runtimeRefs?.agentId,
+      rosterName: fencedCurrent.runtimeRefs?.rosterName,
+    })
+    if (refusal) throw refusal
   }
   const target = resolveWorkerContextTarget({ roster: state.roster ?? [], missionId, request })
   const openAttempts = openAttemptsForRoster(state, missionId, target.name)
@@ -179,6 +198,18 @@ export async function spawnWithWorkerContext(options) {
       },
     )
   }
+  // #446: eligibility and shared capacity are revalidated through the ownership
+  // authority before any git/provisioning work or Host sendMessage.
+  await preflightManualPlanAttempt(tower, {
+    missionId,
+    role,
+    actor: actor ?? { name: 'tower', role: 'tower' },
+    config,
+    source: 'warm-resume',
+    rosterName: target.name,
+    agentId: target.agentId,
+    ...(typeof args.reason === 'string' ? { reason: args.reason } : {}),
+  })
   const priorAttempt = latestAttemptForRoster(state, missionId, target.name, target.agentId)
   const recordedTip = recordedAttemptTip(priorAttempt)
   const reuse = await evaluateReuseEnvironment(tower, { mission, target, priorAttempt, recordedTip, exec })
@@ -288,6 +319,9 @@ export async function spawnWithWorkerContext(options) {
     // Concurrent calls see the open attempt or the used token and cannot send twice.
     const claimed = await tower.withStateLock(async (_paths, held) => {
       const current = await tower.load()
+      // #453: warm resume registers a new manual-owned plan attempt; reload
+      // and reopen a closed cycle's archived authority under this lock first.
+      await restoreClosedPlanAuthorityForNodes(tower, current, { now: Date.now() }, missionId)
       if (request.requestId) {
         const existing = findAttemptByRequestId(current, request.requestId)
         if (existing) {
@@ -347,6 +381,26 @@ export async function spawnWithWorkerContext(options) {
         },
         claimNow,
       )
+      // #446: the warm new turn is registered as a fresh manual-owned plan
+      // attempt in this same state transaction, before sendMessage.
+      const planAttempt = appendManualPlanAttempt(current, {
+        missionId,
+        role,
+        actor: actor ?? { name: 'tower', role: 'tower' },
+        ref: request.requestId ?? attempt.attemptId,
+        at: claimNow,
+        source: 'warm-resume',
+        rosterName: row.name,
+        agentId: String(row.agentId),
+        operationalAttemptId: attempt.attemptId,
+        requestToken: request.requestId ?? attempt.attemptId,
+        config,
+        ...(typeof args.reason === 'string' ? { reason: args.reason } : {}),
+      })
+      if (planAttempt) {
+        attempt.planAttemptId = planAttempt.attemptId
+        row.planAttemptId = planAttempt.attemptId
+      }
       row.resumeClaim = { attemptId: attempt.attemptId, at: claimNow }
       // #274: persist the expected parent common dir on legacy/resumed rows
       // too, so every live child has the child-side identity assertion.
@@ -400,6 +454,9 @@ export async function spawnWithWorkerContext(options) {
     }
     const confirmed = await tower.withStateLock(async (_paths, held) => {
       const current = await tower.load()
+      // #453: opening the resumed turn may link the active plan attempt's
+      // runtime refs; reload/reopen closed archived authority before that write.
+      await restoreClosedPlanAuthorityForNodes(tower, current, { now: Date.now() }, missionId)
       const missionNow = current.missions.find((entry) => entry.id === missionId)
       const row = (current.roster ?? []).find((entry) => entry?.name === target.name && entry?.missionId === missionId)
       const attemptNow = findAttempt(current, { attemptId: attempt.attemptId })
@@ -528,6 +585,7 @@ export async function spawnWithWorkerContext(options) {
       briefingChars: briefing.length,
       takeover: false,
       rosterEntry: entry,
+      planAttemptId: confirmed.attempt.planAttemptId ?? null,
       attemptId: confirmed.attempt.attemptId,
       environment,
       context: request.contextLabel,
@@ -616,6 +674,8 @@ export async function spawnWithWorkerContext(options) {
       sandbox: null,
       provisioning: 'branch-worktree',
       created: true,
+      actor: actor ?? { name: 'tower', role: 'tower' },
+      ownershipReason: typeof args.reason === 'string' ? args.reason : null,
       placement: {
         created: true,
         worktree: newWorktree,
@@ -678,6 +738,14 @@ async function failReuseClaim(tower, input) {
     const row = (state.roster ?? []).find((entry) => entry?.name === input.name && entry?.missionId === input.missionId)
     const attempt = findAttempt(state, { attemptId: input.attemptId })
     const now = Date.now()
+    // #453: ending the resume attempt may settle its linked durable plan
+    // attempt; reload/reopen a closed cycle's archived authority first, but only
+    // for a retained plan node or a real durable planAttemptId (R499: a generic
+    // operational requestId from a non-plan resume is not a plan link).
+    await restoreClosedPlanAuthorityForNodes(tower, state, { now }, input.missionId)
+    if (state.plan?.cycle?.status === 'closed' && typeof attempt?.planAttemptId === 'string' && attempt.planAttemptId.length > 0) {
+      await restoreClosedPlanAuthority(tower, state, { now })
+    }
     if (row) {
       delete row.resumeClaim
       applySpawnOutcome(row, { state: 'failed', detail: input.detail }, now)

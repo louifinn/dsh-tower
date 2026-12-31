@@ -74,6 +74,18 @@ export function attemptProvenanceProblem(attempts, where = '') {
         return `attempt ${id} has invalid requestId${where}`
       }
     }
+    // #451 F370-5: durable Host activation-request intent written BEFORE any
+    // startActivation call. Absent/null means no recorded intent; any present
+    // value must be a bounded finite non-negative timestamp (fail closed).
+    if (attempt.activationRequestedAt !== undefined && attempt.activationRequestedAt !== null) {
+      if (
+        typeof attempt.activationRequestedAt !== 'number' ||
+        !Number.isFinite(attempt.activationRequestedAt) ||
+        attempt.activationRequestedAt < 0
+      ) {
+        return `attempt ${id} has invalid activationRequestedAt${where}`
+      }
+    }
     for (const field of ['context', 'resumeOf']) {
       const value = attempt[field]
       if (value !== undefined && value !== null && (typeof value !== 'string' || value.trim().length === 0)) {

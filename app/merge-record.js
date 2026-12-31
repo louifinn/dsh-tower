@@ -10,6 +10,7 @@ import { validateState } from '../domain/state.js'
 import {
   applyLandedMerge,
   landedMergeCandidate,
+  landedMergeEvidence,
   landedRecordDecision,
   landedUnrecordedResult,
   missionMissingResult,
@@ -19,6 +20,7 @@ import {
 import { latestReview, reviewsForBranch } from '../domain/integration/review.js'
 import { appendActivityAfterGit } from './merge-write.js'
 import { resolveBaseTip } from './landing.js'
+import { evaluateReviewEvidence } from '../domain/plan/evidence.js'
 
 /**
  * `rev-list --parents -n 1` through the Tower git port (never under the state lock).
@@ -46,6 +48,68 @@ export async function findLandedMerge(tower, baseTip, tips) {
     if (parents.slice(1).some((parent) => tips.has(parent))) return { commit, parents }
   }
   return null
+}
+
+/**
+ * Unlocked observation half of `reconcileLandedMerge`: the same review /
+ * exemption / ancestry evidence rules the domain reconciler applies, but only
+ * reading Git. Returns null when there is nothing to reconcile, a
+ * `reviewStale` blocker when only the reviewed commit landed, or the evidence
+ * needed by the locked write half. #445: automatic reconciliation authorizes
+ * only the verdict bound to the current worker attempt/revision/digest whose
+ * node input is unchanged; a predecessor's clean verdict never marks a
+ * successor attempt merged.
+ * @param {any} tower
+ * @param {any} state
+ * @param {any} mission
+ * @returns {Promise<any | null>}
+ */
+export async function observeLandedMerge(tower, state, mission) {
+  const reviewEvidence = evaluateReviewEvidence(state, mission, mission.worktree?.branch ?? null)
+  const candidate = landedMergeCandidate(mission, state.reviews, tower.config, reviewEvidence)
+  if (!candidate) return null
+  const { latest } = candidate
+  let baseTip
+  let branchTip
+  try {
+    // #249: the base may outlive its branch name; the resolver records which
+    // fallback answered and this observation stays read-only.
+    baseTip = (await resolveBaseTip(tower, state)).commit
+    branchTip = await tower.branchTip(mission)
+  } catch {
+    return null
+  }
+  const reviewedTip = latest?.reviewedCommit ?? null
+  const branchLanded = await tower.isAncestor(tower.root, branchTip, baseTip)
+  const reviewedLanded = reviewedTip ? await tower.isAncestor(tower.root, reviewedTip, baseTip) : false
+  if (!branchLanded) {
+    const evidence = landedMergeEvidence({
+      missionId: mission.id,
+      base: state.base,
+      baseTip,
+      branchTip,
+      reviewedTip,
+      branchLanded,
+      reviewedLanded,
+      found: null,
+      latest,
+    })
+    return 'reviewStale' in evidence ? { reviewStale: evidence.reviewStale } : null
+  }
+  const tips = new Set([branchTip, reviewedTip].filter(Boolean))
+  const found = await findLandedMerge(tower, baseTip, tips)
+  const evidence = landedMergeEvidence({
+    missionId: mission.id,
+    base: state.base,
+    baseTip,
+    branchTip,
+    reviewedTip,
+    branchLanded,
+    reviewedLanded,
+    found,
+    latest,
+  })
+  return 'measured' in evidence ? evidence.measured : null
 }
 
 /**
@@ -87,7 +151,11 @@ async function commitLanding(tower, baseTip, commit) {
  * @returns {Promise<any | null>}
  */
 export async function observeRecordFacts(tower, state, mission, record) {
-  const candidate = landedMergeCandidate(mission, state.reviews, tower.config)
+  // #445: the record path also evaluates bound evidence for the current worker
+  // attempt, so an old clean verdict for a predecessor is neither `clean` for
+  // this attempt nor silently routed into automatic landed reconciliation.
+  const reviewEvidence = evaluateReviewEvidence(state, mission, mission.worktree?.branch ?? null)
+  const candidate = landedMergeCandidate(mission, state.reviews, tower.config, reviewEvidence)
   let baseTip
   let branchTip
   /** @type {{ commit: string, source: 'base' | 'baseCommit' | 'baseTag' | 'origin', ref: string, base: string } | null} */
@@ -103,7 +171,9 @@ export async function observeRecordFacts(tower, state, mission, record) {
     return null
   }
   const branchReviews = reviewsForBranch(state.reviews, mission.worktree?.branch)
-  const latest = latestReview(branchReviews)
+  const latest = reviewEvidence.mode === 'bound'
+    ? (reviewEvidence.applicable && reviewEvidence.coversCurrentInput ? reviewEvidence.review : null)
+    : latestReview(branchReviews)
   const reviewedTip = latest?.reviewedCommit ?? null
   const branchLanded = await tower.isAncestor(tower.root, branchTip, baseTip)
   const reviewedLanded = reviewedTip ? await tower.isAncestor(tower.root, reviewedTip, baseTip) : false
@@ -212,13 +282,21 @@ export async function observeUnrecordedLanding(tower, state, mission) {
     return null
   }
   const branchReviews = reviewsForBranch(state.reviews, mission.worktree.branch)
-  const latest = latestReview(branchReviews)
+  const reviewEvidence = evaluateReviewEvidence(state, mission, mission.worktree.branch)
+  const bound = reviewEvidence.mode === 'bound'
+  const latest = bound
+    ? (reviewEvidence.applicable && reviewEvidence.coversCurrentInput ? reviewEvidence.review : null)
+    : latestReview(branchReviews)
   const reviewedTip = latest?.reviewedCommit ?? null
   const cleanAtTip =
     latest !== null && latest.status === 'clean' && latest.mergeVerdict === 'merge' && reviewedTip === branchTip
   if (cleanAtTip) return null
   const branchLanded = await tower.isAncestor(tower.root, branchTip, baseTip)
   if (branchLanded) {
+    // No applicable bound verdict for the current attempt: the ordinary gate
+    // owns the stale/inherited review diagnosis. There is no landed-review
+    // remedy to offer here because record could not legitimately apply either.
+    if (bound && latest === null) return null
     return landedUnrecordedResult({
       missionId: mission.id,
       base: state.base,
@@ -273,6 +351,7 @@ export async function decideLandedRecord(tower, state, mission, record) {
     config: tower.config,
     record,
     facts,
+    reviewEvidence: evaluateReviewEvidence(state, mission, mission.worktree?.branch ?? null),
   })
   return { facts, decision }
 }

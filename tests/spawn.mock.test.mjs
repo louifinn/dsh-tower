@@ -29,6 +29,7 @@ const { validateState } = await import('../domain/state.js')
 const { stateShapeError } = await import('../domain/state/schema.js')
 const { STALLED_RESERVATION_GRACE_MS } = await import('../app/roster.js')
 const { applySpawnOutcome } = await import('../domain/collab/spawn.js')
+const { appendManualPlanAttempt } = await import('../domain/plan/ownership.js')
 const { selectAgentActivity } = await import('../domain/read/views.js')
 
 after(() => removeTemp(home))
@@ -392,7 +393,17 @@ test('reviewer spawn: rejected before completion, tower-reviewer afterwards', as
       },
     )
 
-    await tower.mission({ id: 'M1', status: 'active' })
+    // #446 fixture: shape a pre-completion active node without using a refused
+    // generic status patch on the public plan-bearing surface.
+    const fixtureStatus = (status) => tower.withStateLock(async (_paths, held) => {
+      const draft = await tower.load()
+      draft.missions.find((entry) => entry.id === 'M1').status = status
+      draft.revision += 1
+      draft.updatedAt = Date.now()
+      validateState(draft, tower.paths.state)
+      await tower.writeState(draft, held)
+    })
+    await fixtureStatus('active')
     // #F109: the mission now has an owning worker, so the route is to finish
     // the work and file the completion — never the catalogue's status sentence.
     await assert.rejects(
@@ -416,6 +427,23 @@ test('reviewer spawn: rejected before completion, tower-reviewer afterwards', as
     fs.writeFileSync(path.join(wt, 'src', 'a.txt'), 'a\n')
     git(wt, ['add', '-A'])
     git(wt, ['commit', '-m', 'M1 work'])
+    await fixtureStatus('planned')
+    // #446: the fixture's manually recorded worker owns a durable plan attempt;
+    // completion settles it, and the later manual reviewer attempt freezes it
+    // as its subject.
+    await tower.withStateLock(async (_paths, held) => {
+      const draft = await tower.load()
+      const now = Date.now()
+      const attempt = appendManualPlanAttempt(draft, {
+        missionId: 'M1', role: 'worker', actor: { name: 'tower', role: 'tower' }, ref: 'fixture-manual-worker',
+        at: now, rosterName: 'worker-m1', agentId: 'worker-1', config: tower.config,
+      })
+      assert.equal(attempt?.owner, 'manual')
+      draft.revision += 1
+      draft.updatedAt = now
+      validateState(draft, tower.paths.state)
+      await tower.writeState(draft, held)
+    })
     await tower.recordSpawn({
       missionId: 'M1',
       name: 'worker-m1',

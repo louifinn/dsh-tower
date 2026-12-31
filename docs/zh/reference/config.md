@@ -336,8 +336,10 @@ worktree、分离的 sandbox——`details.rollback` 会逐项报告 released、
 与内部预算都一致；其他每个工具同样由其文档化的最大值推导上界（见
 [tools.md](tools.md#取消与已声明的预算245246)）。reviewer 是看起来反常但正确的情况：它只为简报借用被评审
 mission 已完成的 branch worktree，
-自己创建的只是分离的 review checkout，因此 `details.rollback.worktree` 报告 `kept`，而它真正创建的
-checkout 会按路径单独清理。调用方取消自己的 signal 时会得到同一个错误（消息为 `cancelled`），而不必等到
+自己创建的只是分离的 review checkout，因此 `details.rollback.worktree` 报告 `kept`；在尚未向 Host
+请求激活前，它自己创建的 checkout 会按路径清理。一旦已持久记录 Host 激活请求但仍没有子代理 id，
+rollback 也会保留该 checkout，并在 `details.rollback.reviewCheckout` 报告
+`kept at <path>: Host activation was requested and the child may exist`。调用方取消自己的 signal 时会得到同一个错误（消息为 `cancelled`），而不必等到
 截止时间。同一个键也
 限制一个 spawn 在等待同仓库其他 spawn 时的排队时长；该失败报告 `phase: "queue"` 与
 `{waitedMs, depth}`，而 `tower.repo.status({})` 以 `spawn.depth` 与

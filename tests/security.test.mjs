@@ -37,7 +37,7 @@ function fakeSubagents() {
     list: () => ['spawn'],
     async startActivation() {
       counter += 1
-      return { childId: `child-sec-${counter}`, result: Promise.resolve({ stopReason: 'completed', output: [] }) }
+      return { childId: `child-sec-${counter}`, result: new Promise(() => {}) }
     },
     async sendMessage() {},
     async listDescendants() {

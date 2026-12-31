@@ -168,6 +168,18 @@ async function spawnWorker(repo, tools) {
   return { spawned, name: spawned.name, childId: spawned.agentId }
 }
 
+/** Make a pre-plan fixture a legacy non-plan mission (#446 keeps its behavior unchanged). */
+async function legacyNonPlan(tower) {
+  await tower.withStateLock(async (_paths, held) => {
+    const draft = await tower.load()
+    delete draft.plan
+    delete draft.scheduler
+    draft.revision += 1
+    draft.updatedAt = Date.now()
+    await tower.writeState(draft, held)
+  })
+}
+
 /** Init + plan + record a worker directly (no activation, no worktree). */
 async function rosterWorker(repo, tools, { name = 'worker-m1', agentId = 'agent-interrupt-worker' } = {}) {
   await call(tools, 'tower_init', { repoRoot: repo })
@@ -176,6 +188,7 @@ async function rosterWorker(repo, tools, { name = 'worker-m1', agentId = 'agent-
     missions: [{ title: 'Interrupt case', scope: ['src/**'], tasks: ['work'] }],
   })
   const tower = await Tower.open(repo)
+  await legacyNonPlan(tower)
   await tower.recordSpawn({
     missionId: 'M1',
     name,
@@ -312,7 +325,9 @@ test('tower_interrupt: interrupts the running child, records the roster and is i
     assert.equal(first.interrupted, true)
     assert.equal(first.previousActivity, 'running')
     assert.equal(first.entry.state, 'interrupted')
-    assert.equal(first.entry.outcome, 'runaway loop')
+    // #454: a plan-attempt-bound roster row is derived; the operator reason is
+    // retained only in the durable fence/ownership audit, not copied here.
+    assert.equal(first.entry.outcome, 'plan attempt stop recorded in the durable ownership audit')
     assert.equal(subagents.interrupts.length, 1)
     assert.equal(subagents.interrupts[0].id, childId)
     assert.equal(subagents.interrupts[0].options.kind, 'ancestor')
@@ -321,10 +336,10 @@ test('tower_interrupt: interrupts the running child, records the roster and is i
     const roster = await call(tools, 'tower_inspect', { view: 'roster', repoRoot: repo })
     const entry = roster.roster.find((candidate) => candidate.agentId === childId)
     assert.equal(entry.state, 'interrupted')
-    assert.equal(entry.outcome, 'runaway loop')
+    assert.equal(entry.outcome, 'plan attempt stop recorded in the durable ownership audit')
 
     const status = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo })
-    assert.ok(status.activity.some((line) => /interrupted: runaway loop/.test(line.text ?? '')))
+    assert.ok(status.activity.some((line) => /interrupted: plan attempt stop recorded in the durable ownership audit/.test(line.text ?? '')))
 
     const tower = await Tower.open(repo)
     const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 30)
@@ -334,8 +349,8 @@ test('tower_interrupt: interrupts the running child, records the roster and is i
     // agentId yet; the roster name is the target it can state.
     assert.equal(requestedRows[0].agentId, null)
     assert.equal(requestedRows[0].name, name)
-    assert.equal(requestedRows[0].reason, 'runaway loop')
-    assert.equal(requestedRows[0].actor, 'tower')
+    assert.equal(requestedRows[0].reason, 'plan attempt stop recorded in the durable ownership audit')
+    assert.equal(requestedRows[0].actor, null)
 
     // Second call: the child is no longer running, so nothing is interrupted.
     const second = await call(tools, 'tower_interrupt', { repoRoot: repo, to: name, reason: 'again' })
@@ -494,6 +509,7 @@ test('tower_send: the shipped default delivers without interrupting the running 
 })
 
 test('tower_send advertises the wake contract without undeclared parameters', () => {
+  // #446 adds the optional bounded audit reason for plan-node manual registration.
   const { tools } = makeCtx()
   const send = tools.get('tower_send')
   assert.equal(send.parameters.additionalProperties, false)
@@ -501,6 +517,7 @@ test('tower_send advertises the wake contract without undeclared parameters', ()
     'body',
     'consentRef',
     'interrupt',
+    'reason',
     'scope',
     'subject',
     'to',
@@ -547,7 +564,10 @@ test('tower_send interrupt:true stops the running turn and keeps the roster row 
     assert.notEqual(row.state, 'interrupted')
     assert.equal(row.outcome, undefined, 'a turn interrupt is not a roster outcome')
     assert.equal(typeof row.turnInterruptedAt, 'number', 'the turn stop is recorded on the row')
-    assert.equal(row.turnInterruptReason, 'tower_send msg-1: stop current work')
+    // #454 R501: this plan-bound row keeps only the neutral derived outcome;
+    // the message subject stays in the durable inbox, not the roster reason.
+    assert.equal(row.turnInterruptReason, 'plan attempt stop recorded in the durable ownership audit')
+    assert.equal(row.turnInterruptReason.includes('stop current work'), false)
     assert.ok(row.revision > beforeRow.revision, 'the turn interrupt write stamped a new row revision')
     assert.equal(mission.owner, beforeMission.owner, 'the mission owner is unchanged')
     assert.equal(mission.ownerGeneration, beforeMission.ownerGeneration, 'the ownership generation is unchanged')
@@ -559,7 +579,8 @@ test('tower_send interrupt:true stops the running turn and keeps the roster row 
     assert.equal(visible.state, 'active')
     assert.equal(visible.turnInterruptedAt, row.turnInterruptedAt)
     const detail = await call(tools, 'tower_inspect', { view: 'roster', repoRoot: repo, agent: name })
-    assert.ok(detail.activity.some((line) => /turn interrupted: tower_send msg-1: stop current work/.test(line.text ?? '')), 'the activity log names the interrupted turn')
+    assert.ok(detail.activity.some((line) => /turn interrupted: plan attempt stop recorded in the durable ownership audit/.test(line.text ?? '')), 'the activity log names the interrupted turn with the neutral outcome')
+    assert.equal(detail.activity.some((line) => /turn interrupted:.*stop current work/.test(line.text ?? '')), false, 'the interrupt activity never copies the message subject')
 
     // Without interrupt the message is delivered without stopping the turn.
     subagents.running.add(childId)
@@ -729,6 +750,7 @@ test('#296 tower_send: a broadcast still delivers the healthy targets after a hu
       ],
     })
     const tower = await Tower.open(repo)
+    await legacyNonPlan(tower)
     await tower.recordSpawn({
       missionId: 'M1', name: 'worker-hung', role: 'worker', agentId: 'agent-hung',
       parentSessionId: 'tower-agent', cwd: null, branch: null,
@@ -913,7 +935,13 @@ test('#296 tower_send: the ordinary wake path keeps its receipt and writes no de
       wake: true,
     })
     assert.deepEqual(subagents.order, ['send'])
-    assert.deepEqual(sent.deliveries, [{ target: name, pushed: true, interrupted: false, woke: true }])
+    // #446: waking a stopped worker on a plan node also returns its fresh manual attempt receipt.
+    const { planAttemptId, planOwner, planRevision, inputDigest, ...wakeReceipt } = sent.deliveries[0]
+    assert.deepEqual(wakeReceipt, { target: name, pushed: true, interrupted: false, woke: true })
+    assert.match(planAttemptId, /^plan-attempt-\d+-M1-worker$/)
+    assert.equal(planOwner, 'manual')
+    assert.equal(planRevision, 1)
+    assert.match(inputDigest, /^[0-9a-f]{64}$/)
     const tower = await Tower.open(repo)
     const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
     assert.equal(
@@ -945,7 +973,12 @@ test('tower_send wake:true starts a turn for a stopped agent and reports it', as
     assert.deepEqual(subagents.order, ['send'], 'wake delivers the persisted message to the idle child')
     assert.equal(subagents.sends.length, 1)
     assert.equal(subagents.sends[0][1], childId)
-    assert.deepEqual(sent.deliveries, [{ target: name, pushed: true, interrupted: false, woke: true }])
+    const { planAttemptId, planOwner, planRevision, inputDigest, ...wakeReceipt } = sent.deliveries[0]
+    assert.deepEqual(wakeReceipt, { target: name, pushed: true, interrupted: false, woke: true })
+    assert.match(planAttemptId, /^plan-attempt-\d+-M1-worker$/)
+    assert.equal(planOwner, 'manual')
+    assert.equal(planRevision, 1)
+    assert.match(inputDigest, /^[0-9a-f]{64}$/)
 
     // #243: a turn that was actually started is visible to liveness checks.
     const after = await tower.load()
@@ -1204,6 +1237,7 @@ test('tower_send broadcast delivers the live target and refuses the terminal one
       ],
     })
     const tower = await Tower.open(repo)
+    await legacyNonPlan(tower)
     await tower.recordSpawn({
       missionId: 'M1', name: 'worker-live', role: 'worker', agentId: 'agent-live',
       parentSessionId: 'tower-agent', cwd: null, branch: null,
@@ -1256,6 +1290,7 @@ test('tower_send broadcast keeps its receipts when a per-target wake reconcile f
       ],
     })
     const tower = await Tower.open(repo)
+    await legacyNonPlan(tower)
     await tower.recordSpawn({
       missionId: 'M1', name: 'worker-repaired', role: 'worker', agentId: 'agent-repaired',
       parentSessionId: 'tower-agent', cwd: null, branch: null,

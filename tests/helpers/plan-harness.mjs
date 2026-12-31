@@ -27,7 +27,7 @@ export async function createPlanTower(overrides = {}, options = {}) {
     ...(overrides.merge ? { merge: overrides.merge } : {}),
   }
   const CONFIG = { ...resolveTowerConfig(raw), components: { enabled: (id) => id !== 'tower-board' && id !== 'tower-archive', reason: (id) => `disabled by component ${id}` }, worktrees: { root: PLAN_WORKTREES }, init: { autoExclude: false } }
-  const store = createMemoryStore()
+  const store = options.storeHooks ? createMemoryStore({ hooks: options.storeHooks }) : createMemoryStore()
   const vcs = createScriptedVcs({ repoRoot: PLAN_REPO_ROOT })
   vcs.seed({ branch: 'main', message: 'seed' })
   let uuidSeq = 0
@@ -47,7 +47,7 @@ export async function createPlanTower(overrides = {}, options = {}) {
       },
     },
     caseSensitivity: { detect: async () => false },
-    archive: { readIndex: archive.readArchiveIndex, readEntry: archive.readArchivedEntry, writeEntries: archive.writeArchiveEntries },
+    archive: { readIndex: archive.readArchiveIndex, readEntry: archive.readArchivedEntry, writeEntries: archive.writeArchiveEntries, readPlanCycle: archive.readPlanCycle, writePlanCycle: archive.writePlanCycle },
     state: { loadStateFile },
     config: { runtimeConfig: () => CONFIG, resolveRepoConfig: async () => CONFIG },
     clock: { now: () => Date.now() },
@@ -56,7 +56,7 @@ export async function createPlanTower(overrides = {}, options = {}) {
   }
   const tower = new Tower({ root: PLAN_REPO_ROOT, commonDir: PLAN_COMMON_DIR, branch: 'main' }, CONFIG, deps)
   if (options.init !== false) await tower.init({ base: 'main', towerAgentId: options.towerAgentId ?? 'agent-tower' })
-  return { tower, store, vcs, config: CONFIG, emitted }
+  return { tower, store, vcs, config: CONFIG, emitted, deps }
 }
 
 /**

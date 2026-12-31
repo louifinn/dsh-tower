@@ -3,6 +3,8 @@ import { TowerToolError, cancelledBeforeWriteError } from '../domain/errors.js'
 import { checkResolutions } from '../domain/gate.js'
 import { MAX_RED_PROOFS, isRedProofReceipt, missionBaseCommit } from '../domain/evidence-red.js'
 import { validateState } from '../domain/state.js'
+import { appendEvidenceRunEvidence, evidenceRunBindingForState } from '../domain/plan/evidence.js'
+import { restoreClosedPlanAuthorityForNodes } from './plan-cycle.js'
 
 /** A receipt binds to a full lowercase sha; anything else is not evidence (#310). */
 const RECORDED_COMMIT = /^[0-9a-f]{40}$/
@@ -90,6 +92,10 @@ export async function recordTestRun(tower, input = {}) {
   const work = async (_paths, held) => {
     const state = await tower.load()
     throwIfCancelled(`${facts.tool} was cancelled after acquiring the state lock and before the test receipt write began; no receipt was written`)
+    // #453: a plan-node receipt binds to the authoritative attempt and appends
+    // immutable evidence-run evidence. A closed cycle reloads/reopens its
+    // archived authority under this lock before binding or append.
+    await restoreClosedPlanAuthorityForNodes(tower, state, { now: Date.now() }, input.missionId)
     const mission = state.missions.find((entry) => entry.id === input.missionId)
     if (!mission) fail(`unknown mission "${input.missionId}"`)
     // #206: receipts carry a durable id so `tower_complete` checks can cite the
@@ -111,11 +117,15 @@ export async function recordTestRun(tower, input = {}) {
     // #252: the receipt names its source (by, role) when the caller supplies an
     // actor; the caller cannot smuggle a conflicting value past it.
     const source = receiptSource(input.source ?? input.actor)
+    const binding = evidenceRunBindingForState(state, mission, input.source ?? input.actor)
     const rawReceipt = {
       id: receiptId,
       missionId: mission.id,
       ...input.receipt,
       ...(source ?? {}),
+      // #445: bind the receipt to the plan attempt/revision/digest that actually
+      // ran/examined it; stamped after caller fields so they cannot be overridden.
+      ...(binding ? { planRevision: binding.planRevision, inputDigest: binding.inputDigest, attemptId: binding.attemptId } : {}),
       recordedAt: Date.now(),
     }
     rawReceipt.missionId = mission.id
@@ -138,6 +148,14 @@ export async function recordTestRun(tower, input = {}) {
     const MAX_RUNS_BYTES = 512 * 1024
     while (mission.testRuns.length > 1 && Buffer.byteLength(JSON.stringify(mission.testRuns), 'utf8') > MAX_RUNS_BYTES) {
       mission.testRuns.shift()
+    }
+    if (binding) {
+      // #445: immutable evidence metadata bound to the same attempt tuple; the
+      // receipt stays the payload carrier and bounded projection.
+      appendEvidenceRunEvidence(state, mission, receipt, binding, {
+        runKind: typeof receipt.kind === 'string' && receipt.kind.length > 0 ? receipt.kind : facts.tool,
+        ...(typeof receipt.id === 'string' ? { runId: receipt.id } : {}),
+      })
     }
     state.revision += 1
     state.updatedAt = Date.now()
@@ -187,6 +205,9 @@ export async function recordRedProof(tower, input = {}) {
   const work = async (_paths, held) => {
     const state = await tower.load()
     throwIfCancelled(`${facts.tool} was cancelled after acquiring the state lock and before the red-proof write began; no red proof was recorded`)
+    // #453: red-proof evidence binds to the authoritative attempt; a closed
+    // cycle reloads/reopens its archived authority before the append.
+    await restoreClosedPlanAuthorityForNodes(tower, state, { now: Date.now() }, input.missionId)
     const mission = state.missions.find((entry) => entry.id === input.missionId)
     if (!mission) fail(`unknown mission "${input.missionId}"`)
     const source = receiptSource(input.source ?? input.actor)
@@ -231,14 +252,28 @@ export async function recordRedProof(tower, input = {}) {
       const match = /^red-(\d+)$/.exec(String(entry?.id ?? ''))
       return match ? Math.max(max, Number(match[1])) : max
     }, 0)
-    const receipt = {
+    const receipt = /** @type {Record<string, any>} */ ({
       id: `red-${highest + 1}`,
       ...draft,
       at: Date.now(),
       ...(source ?? {}),
+    })
+    const redBinding = evidenceRunBindingForState(state, mission, source)
+    if (redBinding) {
+      receipt.planRevision = redBinding.planRevision
+      receipt.inputDigest = redBinding.inputDigest
+      receipt.attemptId = redBinding.attemptId
     }
     record.redProofs.push(receipt)
     if (record.redProofs.length > MAX_RED_PROOFS) record.redProofs = record.redProofs.slice(-MAX_RED_PROOFS)
+    if (redBinding) {
+      appendEvidenceRunEvidence(state, mission, { ...receipt, recordedAt: receipt.at, ok: true, tipCommit: receipt.tipCommit }, redBinding, {
+        runKind: 'red-proof',
+        runId: receipt.id,
+        name: receipt.test,
+        reviewedCommit: receipt.tipCommit,
+      })
+    }
     state.revision += 1
     state.updatedAt = Date.now()
     validateState(state, tower.paths.state)
@@ -284,6 +319,9 @@ export async function recordCheckRun(tower, input = {}) {
   const detail = typeof requested.detail === 'string' ? requested.detail.trim().slice(0, 4000) : ''
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: an outside check-run receipt binds to the authoritative attempt and
+    // appends immutable evidence; a closed cycle reloads/reopens its archive.
+    await restoreClosedPlanAuthorityForNodes(tower, state, { now: Date.now() }, missionId)
     const mission = state.missions.find((entry) => entry.id === missionId)
     if (!mission) fail(`unknown mission "${missionId}"`)
     const declared = declaredCheckNames(mission)
@@ -308,8 +346,18 @@ export async function recordCheckRun(tower, input = {}) {
     if (!Array.isArray(record.checkRuns)) record.checkRuns = []
     const checkRun = { name, ok: requested.ok, commit, recordedAt: Date.now() }
     if (detail) checkRun.detail = detail
+    // #445: a plan-node outside check binds to the current worker attempt tuple.
+    const checkBinding = evidenceRunBindingForState(state, mission, { name: 'tower', role: 'tower' })
+    if (checkBinding) {
+      checkRun.planRevision = checkBinding.planRevision
+      checkRun.inputDigest = checkBinding.inputDigest
+      checkRun.attemptId = checkBinding.attemptId
+    }
     record.checkRuns.push(checkRun)
     if (record.checkRuns.length > MAX_CHECK_RUNS) record.checkRuns = record.checkRuns.slice(-MAX_CHECK_RUNS)
+    if (checkBinding) {
+      appendEvidenceRunEvidence(state, mission, checkRun, checkBinding, { runKind: 'check', runId: `check:${name}`, name })
+    }
     state.revision += 1
     state.updatedAt = Date.now()
     validateState(state, tower.paths.state)

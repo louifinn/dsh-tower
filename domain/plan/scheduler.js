@@ -1,53 +1,15 @@
-// Pure autonomous mission-DAG scheduler engine (#263, ADR 0018).
-//
-// One durable state machine over `state.plan` + `state.scheduler`. The app
-// layer (`app/scheduler.js`) holds the state lock, calls
-// `reconcileSchedulerDraft` (domain/plan/reconcile.js) and `evaluateScheduler`,
-// persists the projection ahead of acting, then runs the returned actions
-// through internal Tower services. This module never imports I/O, never
-// spawns and never polls.
-//
-// Deterministic admission policy (documented in docs/reference/scheduler.md):
-//  - ready = planned, deps satisfied (merged/abandoned/completed survey), not
-//    deferred/paused/blocked, no scope conflict, plan auto-review passed when
-//    enabled, workflow active;
-//  - budget = spawn.maxLiveWorkers minus live scheduler agents (workers +
-//    reviewers, running or spawning) and live roster agents;
-//  - order = starvation-protected first (ready for >= STARVATION_TICKS ticks
-//    without admission), then priority desc (hot-edit additions default 1,
-//    plan nodes 0), then enqueuedAt asc, then topological rank, then id;
-//  - queue depth cap SCHEDULER_QUEUE_LIMIT; overflow is surfaced as blocked
-//    `queue-full`, never dropped silently;
-//  - completed missions get one reviewer spawn when a clean review is required
-//    and missing; only a clean merge-recommended review advances to the merge
-//    gate;
-//  - merge runs only through the existing gate and only when the explicit
-//    `scheduler.autoMerge` opt-in is true (default false: awaiting-human);
-//  - a dead/crashed worker yields a durable death attempt record and pauses
-//    the node (never a silent retry); resume is a human hot-edit decision.
-// @ts-check
-import { shapeFor } from '../shapes/index.js'
-import { hasDependencyPath } from '../planning.js'
+// Pure autonomous mission-DAG scheduler engine (#263, ADR 0018); policy: docs/reference/scheduler.md. @ts-check
+import { shapeFor } from '../shapes/index.js'; import { hasDependencyPath } from '../planning.js'
 import { isWorkerRole, isReviewerRole } from '../roles.js'
 import { scopesOverlap } from '../scope.js'
 import { isReviewExempt, reviewsForBranch, latestReview } from '../integration/review.js'
-import {
-  ensurePlanState,
-  ensureSchedulerState,
-  syncPlanState,
-  isPlainObject,
-  boundPlanText,
-  planDigest,
-  SCHEDULER_NEEDS_HUMAN_LIMIT,
-  SCHEDULER_QUEUE_LIMIT,
-  SCHEDULER_ACTIONS_PER_TICK,
-  SCHEDULER_STARVATION_TICKS,
-  SCHEDULER_HISTORY_LIMIT,
-} from './state.js'
+import { ensurePlanState, ensureSchedulerState, syncPlanState, isPlainObject, boundPlanText, planDigest, SCHEDULER_NEEDS_HUMAN_LIMIT, SCHEDULER_QUEUE_LIMIT, SCHEDULER_ACTIONS_PER_TICK, SCHEDULER_STARVATION_TICKS, SCHEDULER_HISTORY_LIMIT } from './state.js'
 import { planReviewGate } from './review.js'
+import { boundSchedulerActionBlocker, evaluateReviewEvidence } from './evidence.js'
+import { activePlanAttemptForNode, countUnrosteredManualLiveAttempts, planAttemptHasConfirmedStop, schedulerClaimOwnershipBlocker, unresolvedManualPlanHold } from './ownership.js'; import { schedulerPlanAttemptGate } from './choices.js'; import { planAttemptOwnershipChoice } from './attempt-choices.js'
 import { LIVE_ROSTER, latestRosterRow, raiseAttention, boundList, dependencySatisfied, activeSchedulerHold, livenessEntry, normalizeLivenessObservation, mergeJobBlockReason, nodeMeta } from './reconcile.js'
+import { PLAN_RECOVERY_SOURCE_CATALOG, normalizeRecoveryObservation, planRecoveryObservationTargets, recoveryObservationFromLiveness, planAttemptHasBoundRosterIdentity } from './recovery.js'
 export { dependencySatisfied } from './reconcile.js'
-/** Internal placeholder blocker code for an unexpected gate evaluation error. */
 const GATE_BLOCKED_FAILURE = 'gate-blocked'
 /** @param {string} id @returns {number} */
 function numericId(id) {
@@ -114,6 +76,8 @@ export function scheduledActionBlocker(state, action, config) {
   if (!mission) return 'mission-missing'
   const hold = activeSchedulerHold(scheduler, mission)
   if (hold) return `hold:${hold.kind}`
+  const ownershipBlocker = schedulerClaimOwnershipBlocker(state, plan, pending, mission, config)
+  if (ownershipBlocker) return ownershipBlocker
   const enabled = config?.scheduler?.enabled !== false
   if (!enabled) return 'scheduler-disabled'
   const wf = scheduler.workflow
@@ -154,7 +118,8 @@ export function scheduledActionBlocker(state, action, config) {
     if (shape.canMerge === false) return 'review-not-applicable'
     if (shape.fields.acceptance && !mission.acceptance) return 'awaiting-acceptance'
     if (isReviewExempt(mission, config)) return 'review-not-required'
-    if (latestReview(reviewsForBranch(state.reviews ?? [], mission.worktree?.branch ?? null) ?? [])) return 'review-already-recorded'
+    const evidenceBlocker = boundSchedulerActionBlocker(state, mission, 'spawn-reviewer', config)
+    if (evidenceBlocker) return evidenceBlocker
     if (otherRun('reviewer')) return 'reviewer-running'
     if (otherPending('spawn-reviewer')) return 'duplicate-pending'
     if (liveAgentFor('reviewer')) return 'live-reviewer-exists'
@@ -166,10 +131,8 @@ export function scheduledActionBlocker(state, action, config) {
     if (mergeJob) return mergeJob.status
     if (shape.canMerge === false) return 'merge-not-applicable'
     if (shape.fields.acceptance && !mission.acceptance) return 'awaiting-acceptance'
-    if (!isReviewExempt(mission, config)) {
-      const latest = latestReview(reviewsForBranch(state.reviews ?? [], mission.worktree?.branch ?? null) ?? [])
-      if (!latest || latest.status !== 'clean' || latest.mergeVerdict === 'hold') return 'review-not-clean'
-    }
+    const evidenceBlocker = boundSchedulerActionBlocker(state, mission, 'merge', config)
+    if (evidenceBlocker) return evidenceBlocker
     if (config?.scheduler?.autoMerge !== true) return 'auto-merge-off'
     if (otherPending('merge')) return 'duplicate-pending'
     return null
@@ -249,6 +212,7 @@ export function evaluateScheduler(draft, options) {
   const liveness = normalizeLivenessObservation(options?.liveness)
   for (const mission of missions) {
     if (mission.status !== 'active') continue
+    if (activePlanAttemptForNode(plan, mission.id)) continue
     if (scheduler.running.some((run) => run.missionId === mission.id && isWorkerRole(run.role))) continue
     const row = latestRosterRow(draft, mission.id, 'worker')
     if (row && LIVE_ROSTER(draft, row)) {
@@ -296,7 +260,7 @@ export function evaluateScheduler(draft, options) {
       return !m || !['merged', 'abandoned'].includes(m.status)
     })()).length
   const trackedLive = scheduler.running.filter((run) => run.phase !== 'settled').length + pendingSpawns.length
-  const liveAgents = Math.max(rosterLive, trackedLive)
+  const liveAgents = Math.max(rosterLive, trackedLive) + countUnrosteredManualLiveAttempts(draft)
   let freeSlots = Math.max(0, maxLiveWorkers - liveAgents)
   /** @type {Array<Record<string, any>>} */
   const blocked = []
@@ -333,12 +297,20 @@ export function evaluateScheduler(draft, options) {
     // Terminal success states need no scheduler step.
     if (mission.status === 'merged' || mission.status === 'abandoned') continue
     if (mission.status === 'completed' && shape.canMerge === false) continue
-    // A scheduler run is in flight or starting (including `unverified`: it
-    // still blocks duplicate spawn/reviewer/merge until liveness settles).
-    const run = runningByMission.get(mission.id)
-    if (run) {
+    // F368-2/#451: fenced or non-live active durable attempts surface before any surviving run skip; deferred launches keep their re-proposal path.
+    const currentAttempt = activePlanAttemptForNode(plan, mission.id); const run = runningByMission.get(mission.id)
+    const attemptGate = schedulerPlanAttemptGate(plan, mission.id, { now, planRevision, pending: scheduler.pending, boundRosterIdentity: Boolean(currentAttempt && planAttemptHasBoundRosterIdentity(draft, currentAttempt)) })
+    const activeNeedsSurface = Boolean(currentAttempt && currentAttempt.state === 'active' && attemptGate && (attemptGate.block || attemptGate.attention))
+    if (run && currentAttempt?.state !== 'fenced' && !activeNeedsSurface) {
       const deferred = (scheduler.pending ?? []).find((entry) => entry && entry.actionId === (run.actionId ?? run.attemptId))
       if (deferred && deferred.deferredAt !== undefined && deferred.claimedAt === undefined) actions.push({ actionId: deferred.actionId, kind: deferred.kind, missionId: deferred.missionId, role: deferred.role, planRevision: deferred.planRevision })
+      continue
+    }
+    if (attemptGate?.attention) raiseAttention(scheduler, attemptGate.attention, ctx, attention)
+    if (attemptGate?.block) { block(mission.id, attemptGate.block, attemptGate.detail); continue }
+    if (attemptGate?.skip) {
+      const deferred = (scheduler.pending ?? []).find((entry) => entry && entry.missionId === mission.id && entry.deferredAt !== undefined && entry.claimedAt === undefined)
+      if (deferred && !scheduler.running.some((entry) => entry && entry.actionId === deferred.actionId)) actions.push({ actionId: deferred.actionId, kind: deferred.kind, missionId: deferred.missionId, role: deferred.role, planRevision: deferred.planRevision })
       continue
     }
     if (mission.status === 'active') {
@@ -442,6 +414,24 @@ export function evaluateScheduler(draft, options) {
       }
       const mergeJobBlock = mergeJobBlockReason(draft, mission)
       if (mergeJobBlock) { block(mission.id, mergeJobBlock.status, mergeJobBlock.detail); continue }
+      // #445: a durable worker attempt whose frozen node content no longer
+      // matches the current plan input cannot advance by inheriting its old
+      // review/acceptance/merge evidence; the changed node needs its own new
+      // attempt/revision and evidence (never a silent worker or reviewer start).
+      const completedReview = evaluateReviewEvidence(draft, mission, mission.worktree?.branch ?? null)
+      if (completedReview.mode === 'bound' && !completedReview.coversCurrentInput) {
+        const frozen = completedReview.worker
+        block(mission.id, 'plan-input-changed', `plan input for ${mission.id} changed since worker attempt ${frozen?.attemptId ?? 'unknown'} (plan revision ${frozen?.planRevision ?? 'unknown'}, digest ${String(frozen?.inputDigest ?? '').slice(0, 12)}); old evidence covers only the frozen attempt and the changed node needs an explicit new attempt`)
+        raiseAttention(scheduler, {
+          key: `plan-input-changed:${mission.id}:${frozen?.attemptId ?? 'unknown'}:${planRevision}`,
+          kind: 'plan-input-changed',
+          missionId: mission.id,
+          reason: `mission ${mission.id} plan input changed after worker attempt ${frozen?.attemptId ?? 'unknown'}; no automatic step inherits the older attempt's evidence`,
+          planRevision,
+          at: now,
+        }, ctx, attention)
+        continue
+      }
       // Artifact acceptance is always a human gate.
       if (shape.fields.acceptance && !mission.acceptance) {
         block(mission.id, 'awaiting-acceptance', `artifact mission ${mission.id} awaits explicit human acceptance (mission.accept); the scheduler never records acceptance`)
@@ -457,8 +447,9 @@ export function evaluateScheduler(draft, options) {
       }
       const exempt = isReviewExempt(mission, config)
       if (!exempt) {
-        const branch = mission.worktree?.branch ?? null
-        const latest = latestReview(reviewsForBranch(draft.reviews ?? [], branch) ?? [])
+        const latest = completedReview.mode === 'legacy'
+          ? completedReview.review
+          : completedReview.applicable ? completedReview.review : null
         const reviewPending = scheduler.pending.some((entry) => entry.kind === 'spawn-reviewer' && entry.missionId === mission.id)
         if (!latest) {
           if (!planGate.ok) {
@@ -660,6 +651,7 @@ export function evaluateScheduler(draft, options) {
     role: run.role,
     actionId: run.actionId ?? run.attemptId ?? null,
     attemptId: run.attemptId ?? null,
+    ...(run.planAttemptId ? { planAttemptId: run.planAttemptId } : {}),
     ...(run.stateAttemptId ? { stateAttemptId: run.stateAttemptId } : {}),
     rosterName: run.rosterName ?? null,
     agentId: run.agentId ?? null,
@@ -767,15 +759,22 @@ function rowStillActive(row, blocked, planGate, scheduler, draft, pausedWorkflow
   // Any needs-human row backed by a durable scheduler hold stays active until
   // an explicit resume/edit removes that hold (or advances mission.updatedAt).
   if (mission && (scheduler.holds ?? []).some((hold) => hold && hold.missionId === mission.id && hold.kind === kind && activeSchedulerHold({ holds: [hold] }, mission))) return true
-  if (kind === 'worker-liveness-unknown') {
-    return (scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isWorkerRole(run.role) && run.phase === 'unverified')
-  }
-  if (kind === 'reviewer-liveness-unknown') {
-    return (scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isReviewerRole(run.role) && run.phase === 'unverified')
+  if (kind === 'worker-liveness-unknown' || kind === 'reviewer-liveness-unknown' || kind === 'manual-owner-preserved-liveness-unknown') {
+    const activeAttempt = activePlanAttemptForNode(draft.plan, row.missionId)
+    if (activeAttempt && activeAttempt.state === 'active') {
+      const live = Boolean(activeAttempt.recovery && activeAttempt.recovery.outcome === 'live')
+      return kind === 'manual-owner-preserved-liveness-unknown' ? activeAttempt.owner === 'manual' && !live : activeAttempt.owner === 'scheduler' && !live
+    }
+    if (kind === 'manual-owner-preserved-liveness-unknown') return false
+    return (scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && (kind === 'worker-liveness-unknown' ? isWorkerRole(run.role) : isReviewerRole(run.role)) && run.phase === 'unverified')
   }
   if (kind === 'agent-liveness-unknown') return Boolean(mission && mission.status === 'active' && !(scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isWorkerRole(run.role)) && latestRosterRow(draft, mission.id, 'worker'))
+  if (kind === 'plan-attempt-terminating') { const fenced = activePlanAttemptForNode(draft.plan, row.missionId); return Boolean(fenced && fenced.state === 'fenced' && !planAttemptHasConfirmedStop(fenced) && !planAttemptOwnershipChoice(fenced)) } if (kind === 'plan-attempt-stopped') { const fenced = activePlanAttemptForNode(draft.plan, row.missionId); return Boolean(fenced && fenced.state === 'fenced' && planAttemptHasConfirmedStop(fenced) && !planAttemptOwnershipChoice(fenced)) } if (kind === 'manual-claim-released') return blocked.some((entry) => entry.missionId === row.missionId && (entry.reason === 'released-without-retry' || entry.reason === 'ownership-released')); if (kind === 'manual-attempt-held') return Boolean(draft.plan && unresolvedManualPlanHold(draft.plan, row.missionId))
   if (kind === 'reviewer-died' || kind === 'reviewer-crash-no-record' || kind === 'reviewer-spawn-failed') {
-    return Boolean(mission && mission.status === 'completed' && !latestReview(reviewsForBranch(draft.reviews ?? [], mission.worktree?.branch ?? null) ?? []))
+    if (!mission || mission.status !== 'completed') return false
+    const evidence = evaluateReviewEvidence(draft, mission, mission.worktree?.branch ?? null)
+    const latest = evidence.mode === 'legacy' ? evidence.review : evidence.applicable ? evidence.review : null
+    return !latest
   }
   if (kind === 'awaiting-acceptance') {
     return Boolean(mission && mission.status === 'completed' && !mission.acceptance)
@@ -790,7 +789,8 @@ function rowStillActive(row, blocked, planGate, scheduler, draft, pausedWorkflow
   if (kind === 'mission-blocked') return blocked.some((entry) => entry.missionId === row.missionId && entry.reason === 'blockers')
   if (kind === 'review-findings') {
     if (!mission || mission.status !== 'completed') return false
-    const latest = latestReview(reviewsForBranch(draft.reviews ?? [], mission.worktree?.branch ?? null) ?? [])
+    const evidence = evaluateReviewEvidence(draft, mission, mission.worktree?.branch ?? null)
+    const latest = evidence.mode === 'legacy' ? evidence.review : evidence.applicable ? evidence.review : null
     return Boolean(latest && !(latest.status === 'clean' && latest.mergeVerdict !== 'hold'))
   }
   if (kind === 'merge-gate-blocked') return blocked.some((entry) => entry.missionId === row.missionId && String(entry.reason).startsWith('gate:'))

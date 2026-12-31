@@ -9,7 +9,7 @@ import { ROLES, SPAWN_ENVIRONMENTS, SPAWN_OPS } from '../../vocabulary.js'
 import { Type, enumOf } from './shared.js'
 
 export const SpawnInput = Type.Object({
-  op: Type.Optional(enumOf(SPAWN_OPS, { description: 'spawn starts a new child (default); takeover replaces a live worker entry that is no longer running and increments ownerGeneration.' })),
+  op: Type.Optional(enumOf(SPAWN_OPS, { description: 'spawn starts a new child (default). takeover explicitly takes ownership: on a plan node it transfers that node\'s live scheduler-owned attempt in place to manual ownership (same attempt id, worker keeps running, scheduler stops advancing only that node), or registers a fresh manual-owned attempt for an unstarted planned node and atomically supersedes its unclaimed scheduler intents; on non-plan legacy missions it replaces a live worker entry that is no longer running and increments ownerGeneration.' })),
   missionId: Type.Optional(Type.String({ description: 'Mission id, e.g. M1 (canonical; alias: id).' })),
   role: Type.Optional(enumOf(ROLES, { description: 'worker executes; reviewer audits the mission branch.' })),
   name: Type.Optional(Type.String({ description: 'Unique roster name; defaults to <role>-<missionId>.' })),
@@ -37,6 +37,14 @@ export const SpawnInput = Type.Object({
     minLength: 1,
     description: 'Per-spawn model selection for tower_script agent.spawn and agent.takeover: a profile-defined spawn.models alias, or "inherit" to follow the tower/parent current model. Omit to use the role default. Never accepted by mission.plan or any other method.',
   })),
+  reason: Type.Optional(Type.String({
+    maxLength: 400,
+    description: 'Optional bounded audit reason recorded in the plan ownership audit action this spawn, wake, warm resume or takeover registers or transfers; ignored on non-plan legacy missions.',
+  })),
+  callRef: Type.Optional(Type.String({
+    maxLength: 200,
+    description: 'Optional bounded call/session reference recorded in the plan ownership audit action this spawn registers or this takeover transfers. Omit on live takeover to record the calling operator session reference; ignored on non-plan legacy missions.',
+  })),
 }, { additionalProperties: false })
 
 export const RosterInput = Type.Object({}, { additionalProperties: false })
@@ -63,6 +71,10 @@ export const SendInput = Type.Object({
     }),
   ),
   consentRef: Type.Optional(Type.String({ description: 'Optional audit reference recording who consented to this instruction.' })),
+  reason: Type.Optional(Type.String({
+    maxLength: 400,
+    description: 'Optional bounded audit reason for the fresh manual-owned plan attempt a wake of a stopped/ended worker registers; plain steering leaves ownership unchanged and non-plan legacy missions are unchanged.',
+  })),
 }, { additionalProperties: false })
 
 export const InboxInput = Type.Object({

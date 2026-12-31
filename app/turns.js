@@ -17,6 +17,8 @@
 import { TowerToolError } from '../domain/errors.js'
 import { validateState } from '../domain/state.js'
 import { TURN_OUTCOMES, TURN_REASONS } from '../domain/state/schema.js'
+import { linkPlanAttemptRuntimeInState } from '../domain/plan/attempts.js'
+import { restoreClosedPlanAuthorityForNodes } from './plan-cycle.js'
 
 /**
  * Keep the ledger bounded without ever discarding a turn that is still open:
@@ -169,6 +171,29 @@ export function openTurnInState(state, input, at = Date.now()) {
   }
   turns.push(turn)
   pruneTurns(turns)
+  // #445: link a plan attempt's runtime refs to the turn projection when the
+  // turn belongs to that durable scheduler attempt (no second ledger effect).
+  const planAttempts = Array.isArray(state?.plan?.attemptLog) ? state.plan.attemptLog : []
+  for (let index = planAttempts.length - 1; index >= 0; index -= 1) {
+    const attempt = planAttempts[index]
+    if (!attempt || attempt.state !== 'active' || attempt.missionId !== missionId) continue
+    const refs = attempt.runtimeRefs ?? {}
+    const byAgent = typeof refs.agentId === 'string' && refs.agentId !== 'unknown' && refs.agentId === agentId
+    const byName = typeof rosterName === 'string' && rosterName.length > 0 && refs.rosterName === rosterName
+    if (!byAgent && !byName) continue
+    /** @type {any} */ (turn).planAttemptId = attempt.attemptId
+    // Opening a turn happens only after an accepted activation/wake/resume
+    // (post-delivery for wake and in-place resume), so this link records the
+    // honest accepted dispatch outcome and the agent/roster identity (#446/R481).
+    linkPlanAttemptRuntimeInState(state, {
+      planAttemptId: attempt.attemptId,
+      turnId: turn.id,
+      ...(typeof turn.agentId === 'string' && turn.agentId.length > 0 ? { agentId: turn.agentId } : {}),
+      ...(typeof turn.rosterName === 'string' && turn.rosterName.length > 0 ? { rosterName: turn.rosterName } : {}),
+      dispatchOutcome: 'accepted',
+    })
+    break
+  }
   return turn
 }
 
@@ -226,6 +251,10 @@ export async function openTurn(tower, input) {
   return tower.withStateLock(async (/** @type {any} */ _paths, /** @type {any} */ held) => {
     const state = await tower.load()
     const at = Number.isFinite(input.at) ? input.at : Date.now()
+    // #453: opening a turn may link an archived active plan attempt's runtime
+    // identity. Reload/reopen closed authority for plan-bearing missions first;
+    // non-plan turns leave a closed cycle compact.
+    await restoreClosedPlanAuthorityForNodes(tower, state, { now: at }, input.missionId)
     const turn = openTurnInState(state, input, at)
     state.revision = (state.revision ?? 0) + 1
     state.updatedAt = at

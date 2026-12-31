@@ -14,6 +14,11 @@
 // @ts-check
 import { boundPlanText, isPlainObject, planDigest, viewPlanState } from './state.js'
 import { shapeFor } from '../shapes/index.js'
+import {
+  currentPlanInputDigest,
+  hasAuthoritativePlanReviewLedger,
+  latestPlanReviewEvidence,
+} from './evidence.js'
 
 export const PLAN_REVIEW_PROMPT_MAX = 28000
 export const PLAN_REVIEW_OPINION_MAX = 2000
@@ -198,6 +203,17 @@ export function planReviewProjection(state, config) {
   const currentDigest = planDigest(state.missions ?? [])
   if (!review || review.revision !== view.revision) {
     return { enabled: true, status: 'unreviewed', revision: view.revision, round: review?.round ?? null, stale: true, waitingForHuman: false }
+  }
+  // #445: once the plan carries the authoritative evidence ledger, a passed
+  // marker is valid only when the ledger retains a pass bound to this exact
+  // revision and canonical plan snapshot digest. Old passes stay historical
+  // but can never authorize a new revision or changed plan input.
+  if (review.status === 'passed' && hasAuthoritativePlanReviewLedger(state.plan)) {
+    const canonicalDigest = currentPlanInputDigest(state)
+    const evidence = latestPlanReviewEvidence(state, { revision: view.revision, inputDigest: canonicalDigest })
+    if (!evidence || evidence.verdict !== 'pass') {
+      return { enabled: true, status: 'stale', revision: view.revision, round: Number.isInteger(review.round) ? review.round : null, stale: true, waitingForHuman: false }
+    }
   }
   const digestStale = review.status === 'passed' && typeof review.digest === 'string' && review.digest !== currentDigest
   return {

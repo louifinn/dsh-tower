@@ -346,7 +346,17 @@ test('#239: a fresh spawn reads no catalog when no row of its mission can be liv
 test('#239: a takeover reuses the spawn observation instead of reading twice', async () => {
   const { root, repo } = seedRepo('dsh-tower-spawn-takeover-observation-')
   try {
-    await initPlanAndSeedLiveRow(repo)
+    const { tower } = await initPlanAndSeedLiveRow(repo)
+    // #446: legacy unowned rows on plan nodes require explicit resolution; the
+    // historical takeover-observation regression uses a non-plan legacy row.
+    await tower.withStateLock(async (_paths, held) => {
+      const draft = await tower.load()
+      delete draft.plan
+      delete draft.scheduler
+      draft.revision += 1
+      draft.updatedAt = Date.now()
+      await tower.writeState(draft, held)
+    })
     writeRepoConfig(repo, { spawn: { preflightTimeoutMs: 5000 } })
     const subagents = countingSubagents({ descendants: [{ id: 'child-live', activity: 'stopped' }] })
     const successor = await spawn(makeHarness({ subagents }), {
@@ -813,7 +823,7 @@ function phaseLatch() {
   return { entered, seen, hold, open }
 }
 
-test('#237 R2 P1: a refusal during activation starts no child and leaves no reservation behind', async () => {
+test('#451 F370-8 R494: an activation refusal after Host intent keeps the created worktree and releases only the reservation', async () => {
   const { root, repo } = seedRepo('dsh-tower-spawn-activate-refusal-')
   try {
     await initPlan(repo)
@@ -843,7 +853,9 @@ test('#237 R2 P1: a refusal during activation starts no child and leaves no rese
     // ...and the rollback is a reported fact, not a promise in the prose (#237 R2 P1).
     assert.ok(error.details?.rollback, 'the refusal carries what the pre-flight released')
     assert.equal(error.details.rollback.reservation, 'released', 'the reservation this call wrote is gone')
-    assert.equal(error.details.rollback.worktree, 'removed', 'the worktree it created is gone')
+    assert.match(error.details.rollback.worktree, /^kept at .*Host activation was requested and the child may exist$/)
+    assert.match(String(error.nextAction), /preserved attempt .*tower_inspect.*view: "status"/, 'the refusal points at the preserved attempt')
+    assert.doesNotMatch(String(error.message), /tower_inspect \(view: roster\)/, 'advice must not name a roster row rollback removed')
 
     const tower = await Tower.open(repo)
     const after = await tower.load()
@@ -854,12 +866,22 @@ test('#237 R2 P1: a refusal during activation starts no child and leaves no rese
     )
     const mission = after.missions.find((entry) => entry.id === 'M1')
     assert.equal(mission.status, 'planned', 'the mission keeps its planned status')
-    assert.equal(mission.worktree ?? null, null, 'the mission no longer records a worktree')
-    // The checkout is gone from git too, not merely from state: a leftover
-    // registration would make the honest retry fail with "worktree path already
-    // exists" even though the tower forgot about it.
+    const created = mission.worktree?.path
+    assert.equal(typeof created, 'string', 'the mission keeps the created worktree record')
+    assert.equal(fs.existsSync(created), true, 'the workspace is kept while the child may exist')
+    // The checkout is still registered with git and the attempt is preserved
+    // open with its intent marker, never ended as cancelled or timed out.
     const listed = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: repo, encoding: 'utf8' })
-    assert.doesNotMatch(listed, /worktrees/, 'the created checkout is unregistered from git')
+    assert.match(listed, /worktrees/, 'the created checkout remains registered with git')
+    const open = after.attempts.find((row) => row.activationRequestedAt != null)
+    assert.ok(open, 'the activation intent marker is durable')
+    assert.equal(open.state, 'started')
+    assert.equal(open.endedAt ?? null, null)
+    assert.equal(open.agentId ?? null, null)
+    assert.match(String(open.message), /child may exist/i)
+    const planAttempt = after.plan.attemptLog.find((entry) => entry.attemptId === open.planAttemptId)
+    assert.ok(planAttempt, 'the marked attempt is linked to its plan attempt')
+    assert.equal(planAttempt.state, 'active', 'plan ownership stays active and unknown')
   } finally {
     removeTemp(root)
   }
@@ -903,7 +925,9 @@ test('#237 R2 P1: a refusal while the reservation is being written releases the 
       assert.equal(error.details?.phase, 'reserve', `the refusal names the reservation (saw ${error.details?.phase})`)
       assert.ok(error.details?.rollback, 'the refusal carries what the pre-flight released')
       assert.equal(error.details.rollback.reservation, 'released', 'the reservation the phase wrote is released')
+      assert.equal(error.details.rollback.worktree, 'removed', 'a refusal before Host activation intent still removes the newly created worktree')
 
+      const { Tower } = await import('../host/tower.js')
       const tower = await Tower.open(repo)
       const after = await tower.load()
       assert.deepEqual(
@@ -1062,12 +1086,11 @@ async function initSurveyPlan(repo, agentPresets) {
   assert.equal(planned.missions[0].kind, 'survey', 'the fixture plans a survey')
 }
 
-test('#237 R4 P2: a refused detached survey spawn removes the sandbox it provisioned', async () => {
-  // Round 3 released the writes a refused pre-flight made, but the sandbox arm
-  // shape-tested `sandbox?.path`/`sandbox?.id` against a fact that is a bare
-  // path STRING for a detached survey. Every real sandbox therefore reported
-  // `none` while it was still on disk and `mission.sandbox` still recorded it,
-  // and the honest retry then failed `sandbox path already exists`.
+test('#451 F370-8 R494: an activation timeout after Host intent keeps the detached sandbox it provisioned', async () => {
+  // A real detached sandbox is on disk and recorded when the activation
+  // request times out. The timeout is after durable intent, so a child may
+  // exist in that sandbox: only the reservation is released and the artifact
+  // stays recorded for a later teardown decision.
   const { root, repo } = seedRepo('dsh-tower-spawn-sandbox-refusal-')
   try {
     writeRepoConfig(repo, { survey: { sandbox: 'detached' }, spawn: { preflightTimeoutMs: 1500 } })
@@ -1094,30 +1117,72 @@ test('#237 R4 P2: a refused detached survey spawn removes the sandbox it provisi
     // the activation request, so the sandbox exists when the refusal lands.
     assert.equal(error.details?.phase, 'activate', `the refusal names the activation (saw ${error.details?.phase})`)
     assert.ok(error.details?.rollback, 'the refusal carries what the pre-flight released')
-    assert.equal(
-      error.details.rollback.sandbox,
-      'removed',
-      `the sandbox this call created is reported released (saw ${error.details.rollback.sandbox})`,
-    )
-    // The fact is not prose: the checkout is gone from disk and from git, not
-    // merely from state — a leftover registration is exactly what made the retry
-    // fail with "sandbox path already exists".
-    assert.deepEqual(sandboxCheckouts(repo), [], 'the created sandbox is gone from the checkout root')
+    assert.match(error.details.rollback.sandbox, /^kept at .*Host activation was requested and the child may exist$/)
+    assert.match(String(error.nextAction), /preserved attempt .*tower_inspect.*view: "status"/)
+    assert.doesNotMatch(String(error.message), /tower_inspect \(view: roster\)/)
+    const sandboxes = sandboxCheckouts(repo)
+    assert.equal(sandboxes.length, 1, 'the created sandbox is still in the checkout root')
+    assert.equal(sandboxes[0], error.details.rollback.sandbox.match(/^kept at (.*): Host activation/)[1])
     const after = await tower.load()
     const mission = after.missions.find((entry) => entry.id === 'M1')
-    assert.equal(mission.sandbox ?? null, null, 'the mission no longer records a sandbox')
+    assert.equal(mission.sandbox, sandboxes[0], 'the mission still records the sandbox the child may occupy')
     assert.equal(mission.status, 'planned', 'the mission keeps its planned status')
-    // The retry round 3 could not do: provisioning the survey again provisions a
-    // fresh sandbox instead of refusing the path that was left behind.
-    const reprovisioned = await tower.provision({ missionId: 'M1' })
-    assert.equal(reprovisioned.provisioning, 'detached', 'the survey still provisions a detached sandbox')
-    assert.equal(reprovisioned.created, true, 'the sandbox is created again rather than found stale')
+    const open = after.attempts.find((row) => row.activationRequestedAt != null)
+    assert.ok(open, 'the activation intent marker survives rollback')
+    assert.equal(open.state, 'started')
+    assert.equal(open.endedAt ?? null, null)
+    assert.equal(open.agentId ?? null, null)
   } finally {
     removeTemp(root)
   }
 })
 
-test('#237 R3 P1: a refused reviewer spawn keeps the reviewed mission worktree and record', async () => {
+test('#451 F370-8 R494: a refusal before Host activation intent still removes the newly provisioned detached sandbox', async () => {
+  const { root, repo } = seedRepo('dsh-tower-spawn-sandbox-before-intent-')
+  try {
+    writeRepoConfig(repo, { survey: { sandbox: 'detached' }, spawn: { preflightTimeoutMs: 30000 } })
+    const agentPresets = fakeAgentPresets(['tower-worker', 'tower-reviewer', 'tower-survey', 'tower-survey-sandbox'])
+    await initSurveyPlan(repo, agentPresets)
+    const { Tower: InjectedTower } = await import('../app/tower.js')
+    const original = InjectedTower.prototype.reserveRoster
+    const latch = phaseLatch()
+    InjectedTower.prototype.reserveRoster = async function gatedReservation(input) {
+      const reserved = await original.call(this, input)
+      latch.seen()
+      await latch.hold
+      return reserved
+    }
+    try {
+      const harness = makeHarness({ subagents: stuckSubagents(), agentPresets })
+      const controller = new AbortController()
+      const pending = spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker' }, { signal: controller.signal })
+      await within(() => latch.entered, 20000)
+      // The real detached sandbox exists now; no activation intent has been written.
+      assert.equal(sandboxCheckouts(repo).length, 1)
+      controller.abort(new Error('the caller gave up before activation intent'))
+      latch.open()
+      const error = await within(() => pending.catch((caught) => caught), 20000)
+      assert.equal(error.code, 'cancelled')
+      assert.equal(error.details?.phase, 'reserve')
+      assert.ok(error.details?.rollback, 'the refusal carries what the pre-flight released')
+      assert.equal(error.details.rollback.reservation, 'released')
+      assert.equal(error.details.rollback.sandbox, 'removed', 'before intent the newly created sandbox is cleaned up')
+      assert.deepEqual(sandboxCheckouts(repo), [], 'the unowned sandbox is gone from disk and git')
+      const { Tower } = await import('../host/tower.js')
+      const tower = await Tower.open(repo)
+      const state = await tower.load()
+      const mission = state.missions.find((entry) => entry.id === 'M1')
+      assert.equal(mission.sandbox ?? null, null, 'the mission no longer records the removed sandbox')
+      assert.equal((state.attempts ?? []).some((row) => row.activationRequestedAt != null), false, 'no Host activation intent was recorded')
+    } finally {
+      InjectedTower.prototype.reserveRoster = original
+    }
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#451 F370-8 R494: an activation refusal after Host intent keeps the reviewed worktree, record and detached review checkout', async () => {
   // The round-2 fix released the writes a refused pre-flight made, but it read
   // ONE `created` flag as a claim about TWO artifacts: for a reviewer that flag
   // describes the detached review checkout while `worktree` names the mission's
@@ -1166,18 +1231,74 @@ test('#237 R3 P1: a refused reviewer spawn keeps the reviewed mission worktree a
     )
     // (3) the branch survives, so the completed work is not orphaned.
     assert.doesNotThrow(() => git(repo, ['show-ref', '--verify', `refs/heads/${branch}`]), 'the mission branch still exists')
-    // (4) the disposable review checkout was cleaned up, both the directory and
-    // its git registration. The naming is `reviewCheckoutPath`'s: a sibling of
-    // the mission worktree called `<missionId>-review-<reviewerName>`.
+    // (4) the detached review checkout is also kept: the activation request may
+    // have reached a reviewer in it, so rollback releases only the reservation.
+    // The naming is `reviewCheckoutPath`'s: a sibling of the mission worktree
+    // called `<missionId>-review-<reviewerName>`.
     const reviewRoot = path.dirname(wt)
     const reviewLeftovers = fs.existsSync(reviewRoot)
       ? fs.readdirSync(reviewRoot).filter((entry) => entry.startsWith('M1-review-'))
       : []
-    assert.deepEqual(reviewLeftovers, [], `the review checkout is removed (saw ${reviewLeftovers.join(', ')})`)
+    assert.deepEqual(reviewLeftovers, ['M1-review-reviewer-m1'], 'the review checkout is preserved after activation intent')
     assert.ok(
-      !registered.some((entry) => path.basename(entry).startsWith('M1-review-')),
-      `git no longer registers the review checkout (saw ${registered.join(', ')})`,
+      registered.some((entry) => path.basename(entry).startsWith('M1-review-')),
+      `git still registers the preserved review checkout (saw ${registered.join(', ')})`,
     )
+    assert.match(String(error.details.rollback.worktree), /^kept at .*Host activation was requested and the child may exist$/)
+    assert.equal(
+      error.details.rollback.reviewCheckout,
+      `kept at ${path.join(reviewRoot, 'M1-review-reviewer-m1')}: Host activation was requested and the child may exist`,
+      'the rollback names the detached review checkout as preserved',
+    )
+    assert.doesNotMatch(String(error.message), /tower_inspect \(view: roster\)/)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#451 F370-8 R494: a refusal before Host activation intent still removes only the detached review checkout', async () => {
+  const { root, repo } = seedRepo('dsh-tower-spawn-review-before-intent-')
+  try {
+    const { tower, wt, branch } = await completedMission(repo)
+    writeRepoConfig(repo, { spawn: { preflightTimeoutMs: 30000 } })
+    const { Tower: InjectedTower } = await import('../app/tower.js')
+    const original = InjectedTower.prototype.reserveRoster
+    const latch = phaseLatch()
+    InjectedTower.prototype.reserveRoster = async function gatedReservation(input) {
+      const reserved = await original.call(this, input)
+      latch.seen()
+      await latch.hold
+      return reserved
+    }
+    try {
+      const harness = makeHarness({ subagents: stuckSubagents() })
+      const controller = new AbortController()
+      const pending = spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'reviewer' }, { signal: controller.signal })
+      await within(() => latch.entered, 20000)
+      controller.abort(new Error('the caller gave up before reviewer activation intent'))
+      latch.open()
+      const error = await within(() => pending.catch((caught) => caught), 20000)
+      assert.equal(error.code, 'cancelled')
+      assert.equal(error.details?.phase, 'reserve')
+      assert.ok(error.details?.rollback, 'the refusal carries what the pre-flight released')
+      assert.equal(error.details.rollback.reservation, 'released')
+      assert.match(String(error.details.rollback.worktree), /^kept/, 'the completed mission worktree is never the reviewer rollback artifact')
+      const reviewRoot = path.dirname(wt)
+      const leftovers = fs.existsSync(reviewRoot)
+        ? fs.readdirSync(reviewRoot).filter((entry) => entry.startsWith('M1-review-'))
+        : []
+      assert.deepEqual(leftovers, [], 'before activation intent the detached review checkout is removed')
+      const after = await tower.load({ persist: false })
+      const mission = after.missions.find((entry) => entry.id === 'M1')
+      assert.equal(mission.status, 'completed')
+      assert.equal(mission.worktree?.path, wt)
+      assert.ok(fs.existsSync(wt), 'the completed mission worktree still exists')
+      assert.ok(registeredWorktrees(repo).some((entry) => entry === path.resolve(wt)))
+      assert.doesNotThrow(() => git(repo, ['show-ref', '--verify', `refs/heads/${branch}`]))
+      assert.equal((after.attempts ?? []).some((row) => row.activationRequestedAt != null), false, 'no Host activation intent was recorded')
+    } finally {
+      InjectedTower.prototype.reserveRoster = original
+    }
   } finally {
     removeTemp(root)
   }
@@ -1597,4 +1718,3 @@ test('#316 the spawn precheck forwards the resolved pre-flight budget into its o
   assert.equal(await run({ spawn: { staleMs: 0 } }), true)
   assert.equal(calls[0].preflightMs, 180000, 'the schema default is resolved before forwarding')
 })
-

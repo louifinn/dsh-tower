@@ -432,7 +432,10 @@ budgets derive their bound the same way from their documented maxima (see
 [tools.md](tools.md#cancellation-and-declared-budgets-245-246)). A reviewer is the
 case that reads oddly but is correct: it borrows the reviewed mission's completed branch worktree for
 its briefing and creates only the detached review checkout, so `details.rollback.worktree` says
-`kept` and the checkout it did create is disposed of by path. A caller that
+`kept`. Before Host activation has been requested, the checkout it created is disposed of by path.
+After the durable Host activation request has been recorded without a child id, rollback keeps that
+checkout too and reports `details.rollback.reviewCheckout` as
+`kept at <path>: Host activation was requested and the child may exist`. A caller that
 cancels its own signal gets the same error with a `cancelled` message instead of waiting for the
 deadline. The same key bounds how long a spawn may wait behind another spawn for the same
 repository; that failure reports `phase: "queue"` with `{waitedMs, depth}`, and

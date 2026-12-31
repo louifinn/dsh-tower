@@ -23,6 +23,7 @@ import { surveyStaleWarnings } from './freshness.js'
 import { readFacts } from './sharedCheckout.js'
 import { resolveBaseTip } from './landing.js'
 import { registerCreatedPlan, emitPlanRevised } from './plan-control.js'
+import { restoreClosedPlanAuthority } from './plan-cycle.js'
 import { prPreflight } from './forge-support.js'
 
 /** @typedef {{ kind: string, index?: number, message: string, nextAction?: string, entry?: string, closestPrefix?: string, candidates?: string[], code?: string, class?: string, retryable?: boolean, details?: Record<string, any> }} PlanProblem */
@@ -365,7 +366,7 @@ function hasSurveyDependency(mission, known) {
 /**
  * @param {any} tower
  * @param {any} input already expanded by `inspectPlanInput` in app/tower.js
- * @param {{ dryRun?: boolean, scopeProblems?: Array<Record<string, any>> }} [options]
+ * @param {{ dryRun?: boolean, scopeProblems?: Array<Record<string, any>>, actor?: any }} [options]
  * @returns {Promise<any>}
  */
 export async function plan(tower, input = {}, options = {}) {
@@ -373,6 +374,9 @@ export async function plan(tower, input = {}, options = {}) {
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const now = Date.now()
+    // #453: extending a closed campaign cycle with newly created missions must
+    // reload its complete archived authority before appending revision N+1.
+    await restoreClosedPlanAuthority(tower, state, { now })
     if (!Array.isArray(input?.missions) || input.missions.length === 0) {
       throw new TowerToolError('invalid-argument', 'tower_plan needs at least one mission')
     }
@@ -536,7 +540,7 @@ export async function plan(tower, input = {}, options = {}) {
     // additive plan/scheduler slices, arm plan auto-review when enabled
     // (default off: inert marker only) and append the durable plan.revised
     // automatic event + notice in this same state transaction.
-    const planRevision = registerCreatedPlan(state, { now, config: tower.config })
+    const planRevision = registerCreatedPlan(state, { now, config: tower.config, actor: options.actor, created })
     state.revision += 1
     state.updatedAt = now
 

@@ -274,7 +274,7 @@ export function toLegacyArgs(method, input) {
       return rename(input, {}, { view: 'roster' })
     case 'agent.send': {
       const out = { to: input.to, subject: input.subject, body: input.body }
-      for (const key of ['scope', 'wake', 'consentRef']) if (input[key] !== undefined) out[key] = input[key]
+      for (const key of ['scope', 'wake', 'consentRef', 'reason']) if (input[key] !== undefined) out[key] = input[key]
       if (input.preempt !== undefined) out.interrupt = input.preempt
       return out
     }

@@ -19,6 +19,7 @@ import { DEATH_CAUSE, ROSTER_ACTIVITY, ROSTER_INACTIVE_STATES, ROSTER_STATE, att
 import { blocker } from '../domain/shapes/blockers.js'
 import { markBlocked } from '../domain/missions/lifecycle.js'
 import { endAttemptInState, reconcileMissionOnDeath, resolveObservedAttempts } from './attempts.js'
+import { restoreClosedPlanAuthority, restoreClosedPlanAuthorityForNodes } from './plan-cycle.js'
 
 /**
  * #211: stamp the roster rows a use case changed with the revision it just
@@ -203,7 +204,7 @@ export async function recordRosterObservations(tower, { present = [], absent = [
    *
    * @param {any} tower
    * @param {{ graceMs?: number, now?: number }} [options]
-   * @returns {Promise<{ reaped: any[], unreaped: any[] }>}
+   * @returns {Promise<{ reaped: any[], unreaped: any[], preservedCheckouts: string[] }>}
    */
   export async function reapStalledReservations(tower, options = {}) {
     const graceMs =
@@ -217,17 +218,35 @@ export async function recordRosterObservations(tower, { present = [], absent = [
     const candidates = (observed.roster ?? []).filter(
       (entry) => isStalledReservation(entry) && reservationAge(entry, now) >= graceMs,
     )
-    if (candidates.length === 0) return { reaped: [], unreaped: [] }
+    if (candidates.length === 0) return { reaped: [], unreaped: [], preservedCheckouts: [] }
     /** @type {Map<string, { checkout: string, error: string, attempts: number }>} */
     const failures = new Map()
+    /** @type {Map<string, string>} */
+    const keptCheckouts = new Map()
     for (const candidate of candidates) {
       const checkout = checkoutPathOf(candidate)
       if (!checkout) continue
       // Re-read just before touching a checkout: another process may have
       // recorded the child (the reservation is then live) or reaped and
       // re-reserved the name in the meantime.
-      const current = (await tower.load()).roster ?? []
+      const fresh = await tower.load()
+      const current = fresh.roster ?? []
       if (!sameReservation(current.find((entry) => entry.name === candidate.name), candidate)) continue
+      // #451 F370-9 R495: the reservation may already have requested Host
+      // activation. A child can then be running in this checkout, so do not
+      // remove its working directory; phase 2 preserves the marked attempt.
+      const possiblyLive = (fresh.attempts ?? []).some(
+        (attempt) =>
+          attempt?.state === 'started' &&
+          attempt.activationRequestedAt !== undefined &&
+          attempt.activationRequestedAt !== null &&
+          (attempt.missionId ?? '') === (candidate.missionId ?? '') &&
+          attempt.rosterName === candidate.name,
+      )
+      if (possiblyLive) {
+        keptCheckouts.set(candidate.name, checkout)
+        continue
+      }
       const removal = await removeReviewCheckout(tower, checkout)
       if (!removal.ok) {
         failures.set(candidate.name, {
@@ -246,6 +265,7 @@ export async function recordRosterObservations(tower, { present = [], absent = [
       const reaped = []
       const unreaped = []
       const removedCheckouts = []
+      const preservedCheckouts = []
       /** @type {Set<any>} */
       const doomed = new Set()
       for (const candidate of candidates) {
@@ -264,13 +284,17 @@ export async function recordRosterObservations(tower, { present = [], absent = [
           continue
         }
         const checkout = checkoutPathOf(current)
-        if (checkout) removedCheckouts.push(checkout)
+        const keptCheckout = keptCheckouts.get(current.name) ?? null
+        const checkoutKept = checkout && keptCheckout === checkout
+        if (checkoutKept) preservedCheckouts.push(checkout)
+        else if (checkout) removedCheckouts.push(checkout)
         doomed.add(current)
         reaped.push({
           name: current.name,
           missionId: current.missionId ?? null,
           role: current.role ?? null,
-          ...(checkout ? { checkout } : {}),
+          ...(checkout && !checkoutKept ? { checkout } : {}),
+          ...(checkoutKept ? { checkoutKept: checkout } : {}),
         })
       }
       if (reaped.length > 0) {
@@ -284,10 +308,29 @@ export async function recordRosterObservations(tower, { present = [], absent = [
         // the same write, exactly as in recordAttemptDeath: timeout is an
         // unexpected cause, so an active mission must not survive it silently.
         const endedAttempts = []
+        const preservedAttempts = []
         const reconciled = []
         for (const attempt of Array.isArray(state.attempts) ? state.attempts : []) {
           if (attempt.state !== 'started') continue
           if (!doomedNames.has(`${attempt.missionId ?? ''}\u0000${attempt.rosterName}`)) continue
+          // #451 F370-7 R494: after the durable Host activation-request intent,
+          // releasing a stale reservation proves nothing about the child. Keep
+          // the possibly-live attempt and its plan ownership open; record only
+          // that the outcome is unknown, never a fabricated timeout death.
+          if (attempt.activationRequestedAt !== undefined && attempt.activationRequestedAt !== null) {
+            attempt.lastEvent = 'activation request outcome unknown'
+            attempt.message = 'the reservation expired after Host activation was requested; the child may exist and the attempt remains open'
+            preservedAttempts.push(attempt.attemptId)
+            continue
+          }
+          // #453: ending a stale reservation may settle its linked durable plan
+          // attempt; reload/reopen a closed cycle's archived authority first, but
+          // only for a retained plan node or a real durable planAttemptId (R499:
+          // a generic operational requestId is not a plan link).
+          await restoreClosedPlanAuthorityForNodes(tower, state, { now: at }, attempt.missionId)
+          if (state.plan?.cycle?.status === 'closed' && typeof attempt.planAttemptId === 'string' && attempt.planAttemptId.length > 0) {
+            await restoreClosedPlanAuthority(tower, state, { now: at })
+          }
           endAttemptInState(
             state,
             attempt,
@@ -314,15 +357,19 @@ export async function recordRosterObservations(tower, { present = [], absent = [
           text: `reaped stalled reservations: ${reaped
             .map((entry) => `${entry.name} (${entry.missionId ?? '-'})`)
             .join(', ')}${removedCheckouts.length > 0 ? `; removed review checkouts: ${removedCheckouts.join(', ')}` : ''}${
+            preservedCheckouts.length > 0 ? `; review checkouts kept (activation request outcome unknown): ${preservedCheckouts.join(', ')}` : ''
+          }${
             endedAttempts.length > 0 ? `; attempts ended: ${endedAttempts.join(', ')}` : ''
+          }${
+            preservedAttempts.length > 0 ? `; attempts preserved open (activation request outcome unknown): ${preservedAttempts.join(', ')}` : ''
           }`,
         })
         for (const note of reconciled) {
           await tower.appendActivity({ at, type: 'roster', missionId: note.mission.id, text: note.text })
         }
-        return { reaped, unreaped, attempts: endedAttempts }
+        return { reaped, unreaped, attempts: endedAttempts, preservedAttempts, preservedCheckouts }
       }
-      return { reaped, unreaped, attempts: [] }
+      return { reaped, unreaped, attempts: [], preservedAttempts: [], preservedCheckouts: [] }
     })
   }
 
@@ -439,6 +486,16 @@ export async function recordRosterObservations(tower, { present = [], absent = [
         { activity, staleMs, authoritative: input.authoritative, residue },
         sweptAt,
       )
+      // #453: resolving an open operational attempt may settle its linked
+      // durable plan attempt. If a closed cycle has an open plan-bound row,
+      // reload/reopen its complete archived authority before reconciliation.
+      // R499: only a real planAttemptId or retained plan-node membership links;
+      // a generic operational requestId on a non-plan row stays compact.
+      const openBound = (Array.isArray(state.attempts) ? state.attempts : []).some((row) => row && row.state === 'started' && (
+        (typeof row.planAttemptId === 'string' && row.planAttemptId.length > 0) ||
+        (Array.isArray(state.plan?.graph?.nodes) && state.plan.graph.nodes.some((node) => node && node.id === row.missionId))
+      ))
+      if (openBound) await restoreClosedPlanAuthority(tower, state, { now: sweptAt })
       // #265: an open attempt is resolved only after the roster states above are
       // settled, so the cause comes from what the authoritative observation
       // proved (inactive/terminal/stale), never from a bare catalog miss.

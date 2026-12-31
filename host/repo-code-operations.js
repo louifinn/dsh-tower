@@ -276,7 +276,7 @@ export async function runVerifyChecks(tower, actor, args, plan, signal, runVerif
  * state), so bad authorization, reports, citations, inbox or worktree facts
  * keep their existing errors and never trigger discovery or a job row.
  * @param {any} tower
- * @param {{ missionId?: any, report: any, checks?: any, files?: any, resolves?: any }} args
+ * @param {{ missionId?: any, report: any, result?: any, checks?: any, files?: any, resolves?: any }} args
  * @param {string} agentId
  */
 export async function prepareCompletion(tower, args, agentId) {
@@ -293,11 +293,16 @@ export async function prepareCompletion(tower, args, agentId) {
   // repository-controlled test code or writing a test receipt. Passing checks
   // here keeps an invalid citation from triggering completion-time discovery
   // before tower.complete validates it (F285-1).
-  await tower.checkCompletion(
-    { missionId, agentId, report: args.report, checks: args.checks, files: args.files, resolves: args.resolves },
+  // F367-1: `result` is part of the completion request digest. Admission must
+  // hash the same substantive payload the commit path hashes, or an identical
+  // repeat of an accepted survey completion with `result` reads as a conflict.
+  const prepared = await tower.checkCompletion(
+    { missionId, agentId, report: args.report, result: args.result, checks: args.checks, files: args.files, resolves: args.resolves },
     options,
   )
-  return options
+  // #448: an identical repeat of an accepted plan-attempt completion returns
+  // the recorded receipt immediately, without discovery, a job row or evidence.
+  return prepared?.duplicate === true ? { ...options, planCompletionDuplicate: prepared } : options
 }
 
 /**

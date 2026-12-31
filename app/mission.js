@@ -1,6 +1,7 @@
 // Mission lifecycle update use case.
 import { TowerToolError } from '../domain/errors.js'
 import { applyMissionUpdate, assertMissionLandingActor, normalizeActor } from '../domain/missions/lifecycle.js'
+import { restoreClosedPlanAuthority, restoreClosedPlanAuthorityForNodes } from './plan-cycle.js'
 import { foldReviewNotes } from '../domain/missions/review.js'
 import {
   appendCheckpointToState,
@@ -10,6 +11,7 @@ import {
 } from './checkpoints.js'
 import { baseMismatchMessage, isTowerRole } from '../domain/vocabulary.js'
 import { validateState } from '../domain/state.js'
+import { findPlanAttemptForActor } from '../domain/plan/attempts.js'
 import { fullMission } from '../domain/summary.js'
 import { sweepArchive } from './archive.js'
 import { cleanupSandbox } from './sandbox.js'
@@ -454,8 +456,20 @@ export async function updateMission(tower, input = {}) {
   const autoCheckpoint = input.task_done !== undefined ? await prepareAutoCheckpoint(tower, missionId) : null
   const result = await tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
+    // #453: generic mission updates read authoritative plan attempts (fenced/
+    // terminal caller checks) and acceptance appends plan evidence. A closed
+    // cycle reloads/reopens its archived authority under this lock before the
+    // reads or any evidence append; non-plan missions leave it closed.
+    await restoreClosedPlanAuthorityForNodes(tower, state, { now: Date.now() }, missionId)
     const mission = state.missions.find((entry) => entry.id === missionId)
     if (!mission) fail(`unknown mission "${missionId}"`, 'mission-not-found')
+    // #448: a fenced (or already terminal) plan attempt is late/non-owning
+    // output and can never mutate node/task state, even through generic task
+    // patches. Operators are not bound attempts and keep ordinary controls.
+    const actingAttempt = findPlanAttemptForActor(state.plan, missionId, actor ?? input.actor)
+    if (actingAttempt && actingAttempt.state !== 'active') {
+      throw new TowerToolError('invalid-transition', `plan attempt ${actingAttempt.attemptId} on ${missionId} is ${actingAttempt.state === 'fenced' ? 'fenced' : `terminal (${String(actingAttempt.terminalOutcome)})`}; late or non-owning output from it cannot mutate node or task state. No task, node or evidence state changed`, { details: { reason: actingAttempt.state === 'fenced' ? 'plan-attempt-fenced' : 'plan-attempt-terminal', missionId, attemptId: actingAttempt.attemptId } })
+    }
     const now = Date.now()
     const fold = foldRequested ? planNoteFold({ mission, state, actor, now }) : null
     const update = /** @type {any} */ ({ ...input })
@@ -657,8 +671,13 @@ export async function updateMissionBatch(tower, batch) {
 async function atomicMissionBatch(tower, batch) {
   const applied = await tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
-    const draft = structuredClone(state)
     const now = Date.now()
+    // #453: an atomic batch touching any plan-bearing node may append bound
+    // acceptance evidence or read attempt authority; reload/reopen a closed
+    // cycle's archived authority before cloning the draft.
+    const batchPlanBearing = batch.items.some((item) => item && typeof item.id === 'string' && (state.plan?.graph?.nodes ?? []).some((node) => node && node.id === item.id))
+    if (batchPlanBearing) await restoreClosedPlanAuthority(tower, state, { now })
+    const draft = structuredClone(state)
     /** @type {Array<{ mission: any, changes: string[], events: any[], auto: any }>} */
     const entries = []
     for (const item of batch.items) {

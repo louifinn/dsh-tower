@@ -4,7 +4,14 @@ import { completionBlockers, mergeGateBlockers, unverifiedCheckWarnings } from '
 import { fullMission } from '../domain/summary.js'
 import { latestReview, reviewsForBranch } from '../domain/integration/review.js'
 import { reviewNoteWarnings } from '../domain/missions/review.js'
-import { assertActionSupported } from '../domain/shapes/index.js'
+import { assertActionSupported, shapeFor } from '../domain/shapes/index.js'
+import { passingDiscovery } from '../domain/evidence.js'
+import {
+  evaluateAcceptanceEvidence,
+  evaluateReviewEvidence,
+  evidenceReceiptApplies,
+  evidenceReceiptBindingProblem,
+} from '../domain/plan/evidence.js'
 import {
   baseDirtyBlocker,
   baseWrongBranchBlocker,
@@ -17,8 +24,10 @@ import {
   overwrittenPaths,
   staleBaseBlocker,
 } from '../domain/integration/gate.js'
+import { latestWorkerPlanAttempt } from '../domain/plan/attempts.js'
 import { surveyStaleWarnings } from './freshness.js'
 import { resolveBaseTip } from './landing.js'
+import { hydrateClosedPlanForRead } from './plan-cycle.js'
 
 /**
  * @typedef {{ status: string, path: string, origPath: string | null }} GitPathChange
@@ -78,7 +87,11 @@ export async function dirtyPaths(tower) {
 }
 
 export async function evaluateGate(tower, input) {
-    const state = await tower.load()
+    // #453: gate evaluation is authoritative over the archived plan history of
+    // a closed cycle (fenced attempts, bound review/acceptance/evidence and
+    // plan-review passes). Rehydrate it in memory for this read so a closed
+    // cycle never downgrades to legacy gate rules.
+    const state = await hydrateClosedPlanForRead(tower, await tower.load())
     let mission = state.missions.find((entry) => entry.id === input.missionId)
     let archivedEntry = null
     if (!mission) {
@@ -112,6 +125,13 @@ export async function evaluateGate(tower, input) {
     }
 
     for (const blocker of completionBlockers(mission, tower.config)) push(blocker.code, blocker.detail)
+    // #448: a fenced worker attempt revokes mutation rights and can never
+    // authorize merge, landing (PR) or preflight acceptance; late output is
+    // quarantined and does not repair the gate.
+    const fencedWorker = latestWorkerPlanAttempt(state.plan, mission.id)
+    if (fencedWorker && fencedWorker.state === 'fenced') {
+      push('plan-attempt-fenced', `worker attempt ${fencedWorker.attemptId} on ${mission.id} is fenced since ${fencedWorker.fence?.at ?? 'unknown'}; late output cannot authorize review, acceptance or merge`, { reason: 'plan-attempt-fenced', attemptId: fencedWorker.attemptId })
+    }
     if (state.mergeIntent && state.mergeIntent.missionId === mission.id) {
       const blocker = mergeIntentPendingBlocker(state.mergeIntent)
       push(blocker.code, blocker.detail)
@@ -230,7 +250,32 @@ export async function evaluateGate(tower, input) {
     }
 
     const branch = worktree ? worktree.branch : null
-    const latest = latestReview(reviewsForBranch(reviews, branch))
+    // #445: once a node has a durable scheduler worker attempt, review
+    // evidence applies only when bound to that exact attempt/revision/digest
+    // and the node input is unchanged since it. Legacy/manual nodes without a
+    // scheduler attempt keep the historical latest-review semantics.
+    const reviewEvidence = evaluateReviewEvidence(state, mission, branch)
+    const latest = reviewEvidence.mode === 'legacy'
+      ? reviewEvidence.review
+      : reviewEvidence.applicable && reviewEvidence.coversCurrentInput ? reviewEvidence.review : null
+    let reviewEvidenceProblem = null
+    if (reviewEvidence.mode === 'bound' && reviewEvidence.rawLatest) {
+      if (!reviewEvidence.applicable) reviewEvidenceProblem = reviewEvidence.problem
+      else if (!reviewEvidence.coversCurrentInput) {
+        const frozen = reviewEvidence.worker
+        reviewEvidenceProblem = `plan input for ${mission.id} changed since worker attempt ${frozen?.attemptId ?? 'unknown'} (plan revision ${frozen?.planRevision ?? 'unknown'}, digest ${String(frozen?.inputDigest ?? '').slice(0, 12)}); the earlier review ${reviewEvidence.review?.id ?? ''} covers only the frozen attempt and the changed node must earn its own evidence`.replace('  ', ' ')
+      }
+    }
+    const acceptanceEvidence = evaluateAcceptanceEvidence(state, mission)
+    const acceptanceBindingProblem = shapeFor(mission.kind).fields.acceptance && mission.acceptance && acceptanceEvidence.mode === 'bound' && !acceptanceEvidence.applicable
+      ? acceptanceEvidence.problem
+      : null
+    const shape = shapeFor(mission.kind)
+    let evidenceBindingProblem = null
+    const rawPassing = passingDiscovery(shape.evidence, mission, branchTip)
+    if (rawPassing && reviewEvidence.mode === 'bound') {
+      evidenceBindingProblem = evidenceReceiptBindingProblem(state, mission, rawPassing.entry)
+    }
     // #140: `mergeGateBlockers` is pure and may not read the component registry, so
     // the composition root publishes `deps.components` and this layer snapshots the
     // one fact the gate needs. Absent (unit tests, custom port bags) means unknown,
@@ -256,6 +301,12 @@ export async function evaluateGate(tower, input) {
       inactiveStates: ROSTER_INACTIVE_STATES,
       rebaseWaived: latest ? tower.rebaseWaived(mission, latest) : false,
       testsComponent,
+      reviewEvidenceProblem,
+      acceptanceBindingProblem,
+      evidenceBindingProblem,
+      ...(reviewEvidence.mode === 'bound'
+        ? { evidenceAccepts: (entry) => evidenceReceiptApplies(state, mission, entry) }
+        : {}),
     })) push(blocker.code, blocker.detail)
 
     // #349: the shipped vcs adapter reads HEAD fresh from the git dir without a

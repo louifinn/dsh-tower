@@ -34,6 +34,7 @@ import { isPlainObject, boundPlanText } from '../domain/plan/state.js'
 import { validateState } from '../domain/state.js'
 import { isReviewerRole } from '../domain/roles.js'
 import { flushPendingAutomaticWakes } from './auto-event-wake.js'
+import { observePlanRecoveryViaHost } from './plan-recovery.js'
 import { recordQuestionAnswer } from './human-answer-events.js'
 import { RESOLVED_REPO_ROOT } from './tool-repo.js'
 
@@ -129,6 +130,18 @@ export function createSchedulerRuntime(ctx, options) {
     return { status: 'available', checkedAt: now(), agents: entries }
   }
 
+  /**
+   * #451: fresh bounded catalog observation for durable active plan attempts.
+   * Binds only to the durable attempt runtime identity collected by the app
+   * layer; never reads or returns prompts/output/transcripts.
+   * @param {any} tower
+   * @param {any[]} targets
+   * @param {{ now?: number, signal?: AbortSignal | undefined }} [options]
+   */
+  async function observePlanRecovery(tower, targets, options = {}) {
+    return observePlanRecoveryViaHost(ctx, tower, Array.isArray(targets) ? targets : [], { now: Number.isFinite(options?.now) ? Number(options.now) : now(), ...(options?.signal ? { signal: options.signal } : {}) })
+  }
+
   /** @param {any} tower @param {any} action */
   async function spawnScheduledAgent(tower, action) {
     if (state.disposed) return { ok: false, error: { code: HOST_FAILURES.disposed, message: 'scheduler runtime disposed' } }
@@ -149,7 +162,9 @@ export function createSchedulerRuntime(ctx, options) {
     // Internal handler calls use the same runtime-resolved cwd repository slot
     // the facade dispatcher binds; the scheduler never passes a selector.
     args[RESOLVED_REPO_ROOT] = tower.root
-    const exec = { agent, signal: undefined, turnSignal: undefined }
+    // #447: private Host-side marker identifying this as the dispatch for the
+    // scheduler's already-claimed durable attempt (never a public input).
+    const exec = { agent, signal: undefined, turnSignal: undefined, schedulerActionId: action.actionId }
     try {
       const result = await definition.execute(args, exec)
       return { ok: true, result }
@@ -669,6 +684,7 @@ export function createSchedulerRuntime(ctx, options) {
     runPlanReviewer,
     onStateCommitted,
     observeAgentLiveness,
+    observePlanRecovery,
   }
 
   return {
@@ -683,6 +699,7 @@ export function createSchedulerRuntime(ctx, options) {
     },
     onStateCommitted,
     observeAgentLiveness,
+    observePlanRecovery,
     maybeOpenPlanReviewDialog,
     /** Explicitly run one coalesced tick now (internal/tests). */
     async tick(tower, tickOptions = {}) {

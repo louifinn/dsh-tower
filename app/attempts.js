@@ -30,7 +30,8 @@ import { blocker } from '../domain/shapes/blockers.js'
 import { validateState } from '../domain/state.js'
 import { closeTurnInState } from './turns.js'
 import { duplicateAttemptTokenError, findAttemptByRequestId, normalizeRequestId, rememberAttemptToken, updateAttemptToken } from './attempt-tokens.js'
-
+import { isPlanBoundInterruptTarget, linkOperationalAttemptToPlan, linkPlanAttemptChild, restoreClosedPlanAuthorityForOpenAttempts, restoreClosedPlanAuthorityForTargets, settleOperationalPlanAttempt } from './plan-attempt-links.js'
+import { attachManualPlanOwnershipToOperational } from './plan-ownership.js'
 /** Keep the ledger bounded without ever discarding an attempt still in flight. */
 export const ATTEMPT_HISTORY_LIMIT = 500
 /**
@@ -42,15 +43,12 @@ export const ATTEMPT_HISTORY_LIMIT = 500
 export const ATTEMPT_ORPHAN_GRACE_MS = 60_000
 /** `kind` carried by the one tower message an abnormal ending writes. */
 export const ATTEMPT_KIND = 'agent-died'
-
 const FIELD_MAX = 200
 const OUTCOME_MAX = 1000
-
 /** @param {string} message @returns {never} */
 function fail(message) {
   throw new TowerToolError('invalid-argument', message)
 }
-
 /** @param {unknown} value @returns {string | null} */
 function text(value, max = OUTCOME_MAX) {
   if (value === null || value === undefined) return null
@@ -58,13 +56,7 @@ function text(value, max = OUTCOME_MAX) {
   if (rendered.length === 0) return null
   return rendered.slice(0, max)
 }
-
-/**
- * An AbortSignal is the usual `signal` on an activation; store its reason's
- * name/code when it has one, never a function or the object itself.
- * @param {unknown} value
- * @returns {string | null}
- */
+/** An AbortSignal is the usual `signal` on an activation; store name/code only, never the object. @param {unknown} value @returns {string | null} */
 function signalName(value) {
   if (value === null || value === undefined) return null
   if (typeof value === 'string') return text(value, FIELD_MAX)
@@ -154,14 +146,15 @@ export async function recordInterruptRequest(tower, input = {}) {
   const agentId = text(input.agentId, FIELD_MAX)
   const name = text(input.name, FIELD_MAX) ?? text(input.to, FIELD_MAX)
   const target = name ?? agentId ?? 'unknown agent'
-  const reason = text(input.reason, OUTCOME_MAX)
+  const planBound = await isPlanBoundInterruptTarget(tower, input)
+  const reason = planBound ? 'plan attempt stop recorded in the durable ownership audit' : text(input.reason, OUTCOME_MAX)
   /** @type {any} */
   const row = {
     at: Number.isFinite(input.at) ? Number(input.at) : Date.now(),
     type: 'interrupt.requested',
     agentId,
     name,
-    actor: text(input.actor, FIELD_MAX),
+    actor: planBound ? null : text(input.actor, FIELD_MAX),
     reason,
     text: `interrupt requested for ${target}${reason ? `: ${text(reason, FIELD_MAX)}` : ''}`,
   }
@@ -247,6 +240,9 @@ export function beginAttemptInState(state, input, now = Date.now()) {
   if (typeof input.priorResumable === 'boolean') record.priorResumable = input.priorResumable
   if (input.startTip !== undefined && input.startTip !== null) record.startTip = text(input.startTip, FIELD_MAX)
   if (input.lastTip !== undefined && input.lastTip !== null) record.lastTip = text(input.lastTip, FIELD_MAX)
+  // #445: link a scheduler launch's operational attempt to its durable plan attempt.
+  const linkedPlanAttempt = requestId !== null ? linkOperationalAttemptToPlan(state, record) : null
+  if (linkedPlanAttempt) record.planAttemptId = linkedPlanAttempt.attemptId
   attempts.push(record)
   if (requestId !== null) rememberAttemptToken(state, record)
   pruneAttempts(attempts, state)
@@ -258,7 +254,7 @@ export function beginAttemptInState(state, input, now = Date.now()) {
  * reservation and before `startActivation`, so even a process that dies during
  * either window leaves a record the next reader can classify.
  * @param {any} tower
- * @param {{ missionId: string, rosterName: string, agentId?: string | null, lastEvent?: string, checkpointId?: string | null, requestId?: string | null, environment?: string | null, context?: string | null, summarySource?: string | null, summaryChars?: number | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null, startTip?: string | null, lastTip?: string | null }} input
+ * @param {{ missionId: string, rosterName: string, agentId?: string | null, lastEvent?: string, checkpointId?: string | null, requestId?: string | null, environment?: string | null, context?: string | null, summarySource?: string | null, summaryChars?: number | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null, startTip?: string | null, lastTip?: string | null, planRole?: string, planActor?: any, planRef?: string, planReason?: string, planSource?: string }} input
  * @returns {Promise<any>}
  */
 export async function beginAttempt(tower, input) {
@@ -267,7 +263,9 @@ export async function beginAttempt(tower, input) {
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const now = Date.now()
+    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: input.missionId }) // #453/R499: node membership only; no planActor/requestId link
     const record = beginAttemptInState(state, input, now)
+    attachManualPlanOwnershipToOperational(state, record, input, tower.config, now)
     state.revision += 1
     state.updatedAt = now
     validateState(state, tower.paths.state)
@@ -286,7 +284,6 @@ export async function beginAttempt(tower, input) {
     return record
   })
 }
-
 /**
  * Attach the child id to the open attempt from inside a caller's existing lock
  * (recordSpawn already holds one; a second lock would deadlock).
@@ -302,6 +299,7 @@ export function attachAttemptChild(state, input) {
   })
   if (!attempt || !isOpenAttempt(attempt)) return null
   attempt.agentId = input.agentId
+  linkPlanAttemptChild(state, attempt, input)
   if (input.checkpointId !== undefined) attempt.checkpointId = text(input.checkpointId, FIELD_MAX)
   if (typeof input.startTip === 'string' && input.startTip.length > 0) {
     attempt.startTip = text(input.startTip, FIELD_MAX)
@@ -403,6 +401,7 @@ export function endAttemptInState(state, attempt, input, now = Date.now()) {
     closeTurnInState(state, { agentId: attempt.agentId, missionId: attempt.missionId, outcome, at: now })
   }
   updateAttemptToken(state, attempt)
+  settleOperationalPlanAttempt(state, attempt, input, now)
   return { attempt, message, roster: row }
 }
 
@@ -577,6 +576,7 @@ export async function recordAttemptDeath(tower, input = {}) {
       if (agentId) attempt.agentId = agentId
     }
     const now = Date.now()
+    await restoreClosedPlanAuthorityForTargets(tower, state, { now }, { missionId: attempt.missionId, planAttemptId: attempt.planAttemptId }) // #453/R499: node or durable planAttemptId only; no requestId link
     if (!isOpenAttempt(attempt)) {
       // Idempotency by attemptId: the record is already closed, so no second
       // message and no second activity row may be written.
@@ -661,6 +661,8 @@ export function resolveObservedAttempts(state, input = {}) {
   const resolved = []
   for (const attempt of Array.isArray(state.attempts) ? state.attempts : []) {
     if (!isOpenAttempt(attempt)) continue
+    // #451 R495: a marked identity-less row may have launched; never reap it as an orphan.
+    if (!attempt.agentId && attempt.activationRequestedAt != null) continue
     const row =
       roster.find((entry) => attempt.agentId !== null && entry.agentId === attempt.agentId) ??
       roster.find((entry) => entry.missionId === attempt.missionId && entry.name === attempt.rosterName) ??
@@ -734,7 +736,7 @@ function disappearanceCause(row) {
 export async function reconcileAttempts(tower, input = {}) {
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
-    const now = Date.now()
+    const now = Date.now(); await restoreClosedPlanAuthorityForOpenAttempts(tower, state, { now }) // #453
     const resolved = resolveObservedAttempts(state, { ...input, now })
     if (resolved.length === 0) return { resolved: [], messages: [] }
     state.revision += 1

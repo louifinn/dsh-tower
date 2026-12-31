@@ -244,7 +244,7 @@ export async function runAdoptView(ctx, args, exec, deps) {
   const subagents = ctx.get('subagents')
   if (!subagents) throw new TowerToolError('spawn-unavailable', 'subagents service is unavailable; cannot adopt')
 
-  const { reaped, unreaped } = await reapStalledReservations(tower)
+  const { reaped, unreaped, preservedCheckouts = [] } = await reapStalledReservations(tower)
   const view = await tower.rosterView()
 
   // #286: one bounded read for every row the judge loop below considers. The
@@ -436,6 +436,7 @@ export async function runAdoptView(ctx, args, exec, deps) {
     counters,
     missions,
     reaped: reaped.map((entry) => entry.name),
+    preservedCheckouts,
     unreaped: unreaped.map((entry) => ({
       name: entry.name,
       missionId: entry.missionId,
