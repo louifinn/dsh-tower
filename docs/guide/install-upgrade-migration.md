@@ -23,6 +23,213 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 
 ## Upgrade
 
+### Upgrading from 3.0.0-rc.5 to 3.0.0-rc.6 (pre-release): authoritative plan revisions, attempt ownership and recovery (#443)
+
+`3.0.0-rc.6` is the next pre-release candidate after `3.0.0-rc.5`. It delivers #443, the hot-edit
+time domain, durable execution ownership and recovery feature through tickets #444–#455 (missions
+M363–M374), plus test-only CI stability hardening; it does not re-list 3.0 behavior. It is a
+pre-release for npm `next` only, **never** `latest`; `latest` stays on 2.16.0 until stable 3.0.0
+ships, and rc.6 is not stable 3.0.0. Per [ADR 0024](../adr/0024-release-channels-and-issue-delivery.md),
+cutting rc.6 resets the 72-hour soak, which restarts from rc.6 publication. This page describes the
+candidate; it does not claim that rc.6 is published, tagged, CI-green or has a GitHub Release, and
+it does not claim that 3.0.0 is stable. All rc.1 breaking changes and migration steps, the rc.2
+platform-shell behavior, the rc.3 guards, rc.4 default-on automatic cleanup and rc.5 stability and
+host adaptation still apply.
+
+**No data migration; additive schema v5 and no new runtime configuration.** State stays schema
+**v5** on your existing state. The new authority ledgers (`plan.revisionLog[]`, `plan.attemptLog[]`,
+`plan.evidenceLog[]`, `plan.legacyResolutions[]`, `plan.cycle` and related additive fields) are
+optional and validated fail-closed when present; rc.6 adds no runtime configuration key, default,
+migration command, model-facing tool, approval gate or UI layout. Config stays at **83** keys in
+**24** sections, registered tools stay **3** with **2** mounted by default, visible components stay
+**12**, process-local events stay **28**, durable automatic events stay **16 typed names from 9
+sources**, and stable tool error codes stay **60**. The blocker/failure registry grows to **49**
+codes (33 gate, 15 merge, 3 rebase), and `tower_script` grows to **71** methods in **15**
+namespaces (tower 71, worker 28, reviewer 26, survey 25, survey-sandbox 25) by adding six
+tower-only methods listed below. You do not need to hand-edit `state.json` or add runtime
+configuration. Reinstall or update the package normally (or with the upgrade script below),
+restart DSH, refresh an open Web Client page, and confirm `tower_mode` reports
+`pluginVersion: "3.0.0-rc.6"`. The 3.0.0 Host floor is unchanged at DSH **`0.3.0-rc.2`+ with
+`ctx.ptcRuntime`**, the installed and verified pin remains DSH **`0.4.0-rc.1`**, and Node.js
+**24.9+** is unchanged.
+
+> **Rollback safety.** The new append-only revision, attempt, evidence and cycle ledgers become
+> authoritative as rc.6 writes them. Once durable state contains them, rolling back by installing
+> an older Tower binary is not a supported data path. Keep a pre-upgrade `state.json` backup and, if
+> a rollback is required, restore that backup rather than deleting or hand-editing rc.6 fields.
+
+> **Upgrade warning — automatic cleanup remains on by default with no grace period.**
+> rc.6 continues to include the automatic cleanup introduced in rc.4 (#405–#413), with the same
+> five `worktrees.autoCleanup` keys and defaults. An already-attached rc.4 or rc.5 deployment keeps
+> its effective settings. If you are upgrading from rc.3 or earlier, or have not yet attached a
+> build that contains this feature, the full pre-attach warning in the rc.4 section below still
+> applies: once the upgraded build is started and the Host plugin is attached, the first real
+> cleanup trigger can immediately reclaim **pre-existing** eligible records with no migration
+> marker, grace period or existing-stamp requirement. To keep old checkouts, set effective
+> `worktrees.autoCleanup.enabled: false` in profile and/or repository config
+> (`<git-common-dir>/dsh-tower/config.json`) **before starting and attaching that build**. Clean
+> checkouts already deleted by cleanup cannot be recovered by Tower. See the
+> [Automatic cleanup guide](automatic-cleanup.md) for the evidence rules and limits.
+
+**What changes for plans, operators and reviewers.** These are behavior and compatibility
+consequences of the delivered feature, not data transformations; rc.6 runs no migration command
+and invents no historical facts.
+
+- **Authoritative plan revisions (#444).** `mission.hotEdit({ expectedRevision, operations })`
+  remains compare-and-set. Each accepted edit advances `plan.revision` once and appends one
+  immutable complete revision record with replayable snapshot/digest; refused, stale or invalid
+  edits consume no revision number and leave no record. `mission.planDag` can replay a retained
+  revision or attempt; missing or legacy revisions report `available:false`. Edits affect only
+  not-yet-started dependency-reachable nodes, supersede the old revision's pending automatic
+  intents, and never rewrite existing snapshots, evidence or history.
+- **Frozen attempts and bound evidence (#445).** A scheduler claim first commits a durable
+  scheduler-owned attempt with a non-reused `attemptId`, frozen `planRevision`, node input digest
+  and complete input snapshot, then calls the Host. Re-execution is always a new attempt with a
+  new snapshot. Review, evidence and landed-merge acceptance are bound to the executed
+  `(planRevision, inputDigest, attemptId, reviewedCommit)` tuple: old verdicts remain historical,
+  but a new revision or attempt earns its own applicable evidence and cannot inherit a prior pass.
+- **Manual ownership is registered and enforced (#446).** On a plan-bearing node, `agent.spawn`,
+  warm resume and an eligible `agent.send({ wake: true })` register a distinct manual-owned
+  attempt with a frozen current-revision snapshot and audited acquire before any Host launch;
+  plain steering of a running owner changes nothing. Unstarted scheduler intents for that node are
+  atomically superseded, and manual/taken-over attempts share `spawn.maxLiveWorkers` capacity
+  without freeing a slot on transfer. Direct `mission.update`/`mission.updateMany` lifecycle or
+  plan-bearing scope patches on plan nodes are refused with guidance to `mission.hotEdit`,
+  scheduler gates or ownership-aware operations; non-plan missions keep their legacy manual
+  behavior. Integrations that previously patched plan-node lifecycle or scope directly must move
+  to those routes.
+- **Live transfer and explicit takeover (#447).** On a plan node, `agent.takeover` transfers a
+  running scheduler-owned attempt in place (same attempt ID, worker keeps running, no stop, fence
+  or restart) with a full audit action and stops scheduler advancement for that node only. On an
+  unstarted planned node it atomically supersedes unclaimed pending intents and acquires a fresh
+  manual-owned attempt at the current revision. Terminal or ineligible targets and worker/reviewer
+  callers are refused with zero writes. A fenced attempt can be replaced only after fresh
+  confirmed-stop evidence. Non-plan legacy stale-roster replacement is unchanged.
+- **Fence before cancel, first terminal wins, automatic return (#448).** On a plan-attempt-bound
+  row, `agent.interrupt` commits `fenced` plus the fence/action audit and cancellation intent
+  under the state lock before requesting Host cancellation. A fenced attempt never regains
+  mutation rights; timeout, callback return, error or restart does not confirm stop, and late
+  completion/failure/verdict/evidence/merge is quarantine-only with no node, evidence, merge,
+  ownership or scheduler effect. Only the current owning unfenced attempt may write a terminal
+  outcome: the first write wins with an immutable receipt, an identical retry is idempotent and
+  writes nothing, and a conflicting outcome is rejected and quarantined. Accepted manual
+  completion atomically returns ownership to the scheduler (durable while paused, but no
+  automatic next step until resume); failure stays held pending an explicit operator choice.
+- **Confirmed stop before replacement (#449).** The new tower-only `agent.confirmStop({ attemptId })`
+  appends immutable confirmed-stop evidence only from a fresh authoritative Host subagent-catalog
+  observation bound to that attempt and explicitly reporting it inactive. Timeout, callback
+  return/error, missing roster/catalog, unreadable catalog, restart or the fence alone is refused
+  and writes no confirmation. Confirmation does not unfence or terminalize the old attempt;
+  replacement or a fresh `agent.spawn` stays refused until then, and after confirmation the new
+  attempt gets a new ID, a current-revision snapshot and new runtime identity while the old
+  records stay unchanged. Fenced plan identities are not woken automatically.
+- **Explicit failure choices (#450).** New tower-only `agent.returnForRetry({ attemptId, reason })`,
+  `agent.releaseWithoutRetry({ attemptId, reason })` and `agent.releaseOwnership({ attemptId, reason })`
+  (optional `callRef`) apply only to held manual attempts. `returnForRetry` appends an audited,
+  first-wins return and releases manual ownership so normal scheduler policy decides future
+  admission; it never launches, spawns or clears a pause or gate and never reuses the old attempt.
+  `releaseWithoutRetry` releases ownership and parks an active/planned node as paused with a
+  durable barrier against automatic retry across ticks, resume and reopen.
+  `releaseOwnership` releases only the ownership claim without changing lifecycle, tasks, plan,
+  gates, evidence or worktree and also records a durable no-auto-retry barrier. A plain release
+  never retries, and none of these choices is automatic.
+- **Restart recovery and unknown liveness (#451).** Recovery derives only from durable authority
+  plus fresh observation. Unreadable, absent, timed-out or partial Host facts are explicit
+  `unknown`; the durable owner, frozen snapshot and capacity are preserved with attention, never
+  auto-transferred, auto-retried or declared dead. Scheduler-owned unknown/gone attempts stay
+  active and blocked with attention; operators resolve unknown manual ownership explicitly. The
+  new tower-only `agent.cancelUnlaunchedAttempt({ attemptId, reason })` is solely for an active
+  current scheduler-owned attempt proven never to have requested a Host launch: it writes a
+  first-wins terminal `cancelled` receipt and audited action, clears the stale claimed pending
+  marker and atomically settles the linked unlaunched runtime row. Once activation intent has
+  been durably recorded (before every Host start) the attempt is not proven unlaunched and is
+  refused as blocked/attention. `mission.planDag` and `mission.schedulerStatus` now expose
+  `stopGates`, recovery observations/derivations and legal operator next actions.
+- **Legacy provenance is labelled, never fabricated (#452).** Pre-rc.6 plan records without the
+  new authority metadata remain readable and byte-unchanged, projected read-time as
+  `legacy / unknown-provenance`. Reading or resolving them creates no synthetic attempt, owner,
+  revision, snapshot, confirmed stop, timestamp or evidence. An unresolved legacy
+  active-unowned node refuses content edits and implicit spawn or automatic takeover; the
+  tower-only `agent.resolveLegacy({ missionId, outcome, reason })` records an explicit operator
+  attestation: `stopped` applies the existing `active → paused` lifecycle (`pauseCause: "user"`),
+  and `abandoned` applies the existing abandon lifecycle without bypassing its guards or
+  review/merge gates. The durable `plan.legacyResolutions[]` entry is first-wins, audited and
+  idempotent for the same outcome (conflicting outcomes refuse), and by itself grants no retry or
+  new execution. Non-plan legacy records are unaffected.
+- **Complete retention and archive continuity (#453).** Every revision, attempt, evidence, fence,
+  confirmed stop, quarantine record and terminal receipt of a cycle is retained without rolling
+  trim; pagination and activity rotation never remove authority. Campaign close copies the
+  complete hot authority into an immutable `archive/plan-cycles/plan-cycle-N.json` and compacts
+  the hot plan to an archive pointer; reads hydrate the archive, and a legal hot edit or further
+  execution reloads it first, opens the next cycle and continues monotonic revision/attempt
+  sequences without losing or renumbering old records. Stale replay is CAS-refused and closed
+  cycles are inert to scheduler ticks.
+- **Role-separated audit and read-only doctor discrepancies (#454).** `mission.planDag` keeps
+  bounded default output; tower/operators may opt in with `auditOffset`/`auditLimit` to a complete
+  paged `ownershipAudit` (owners, ordered actions with actor/role/time/ref/bounded reason, fences,
+  confirmed-stop freshness, quarantine, terminal receipts and required operator action) and
+  replay any retained attempt/revision. Workers and reviewers see only their own attempt
+  identity, frozen input snapshot/digest and necessary state, never operator audit, other actors'
+  reasons/refs or withdrawn revision snapshots; `mission.schedulerStatus` and recovery projections
+  are equivalently role-redacted. Ledgers and projections carry only bounded metadata, not
+  credentials, Bearer tokens, raw prompts, raw tool output, transcripts, reasoning or reports
+  (the established access-controlled raw mission completion store is unchanged).
+  `tower.repo.doctor({})` gains a read-only `plan-ownership` discrepancy row that flags authority
+  vs derived-view mismatches and required operator actions; it never auto-repairs or writes
+  authority from derived data.
+
+**Steps.**
+
+1. **Coming from rc.3 or earlier, act before first attach.** If any pre-existing eligible clean
+   merged main worktree, finished survey sandbox, review checkout or leftover shell must be kept,
+   set effective `worktrees.autoCleanup.enabled: false` in profile and/or repository config
+   **before** starting and attaching rc.6 as described in the rc.4 section below and the
+   [Automatic cleanup guide](automatic-cleanup.md). If you already attached rc.4 or rc.5, its
+   effective cleanup settings continue to apply unchanged; review them with the read-only
+   `await tower.repo.cleanup({})` inside `tower_script` at any time.
+2. **Update the installed package from the existing rc.5 profile.** Run the rc.6 upgrade script,
+   for example from the 3.0.0-rc.6 release checkout; the dry run writes nothing:
+
+   ```bash
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.6
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.6 --apply
+   ```
+
+   `--apply` backs up `package.json`/`pnpm-workspace.yaml` as `.bak-3.0.0-rc.6`, pins the
+   `dsh-tower` dependency to `3.0.0-rc.6`, appends `|| 3.0.0-rc.6` to the `dsh-tower@…` entry under
+   `minimumReleaseAgeExclude`, runs `pnpm install --prefer-offline` in the profile and polls for the
+   installed version; it never reloads or starts the Host and restores the profile byte-for-byte on
+   failure. A profile's older rc.4 script predates the #416 recovery and may still stop on a
+   non-TTY purge refusal or a stale lockfile; prefer the rc.6 script above, or once rc.6 is
+   installed rerun the newly installed rc.6 script with `--version 3.0.0-rc.6 --apply`. Then verify
+   from the profile directory:
+
+   ```bash
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # must print 3.0.0-rc.6
+   ```
+
+3. **Restart DSH and confirm.** Restart DSH after replacing the package (or reload the Host/profile
+   if your setup supports it) and refresh an open Web Client page. `tower_mode` should report
+   `pluginVersion: "3.0.0-rc.6"` and the expected `allowAgentControl`;
+   `inspect(await tower.repo.doctor({}))` inside `tower_script` shows the current
+   `ptc-runtime`/`workspace-identity` and conditional rows. No state edit and no migration command
+   are required. Existing plan records are labelled `legacy / unknown-provenance` read-only; if
+   you need to settle an unresolved legacy active-unowned node, use
+   `await tower.mission.planDag({})`/`tower.repo.doctor({})` to inspect it and the tower-only
+   `tower.agent.resolveLegacy({ missionId, outcome: "stopped"|"abandoned", reason })` to record
+   your explicit choice. Reviewers and workers need no prompt or configuration migration; they
+   will see only their own attempt's frozen input and digest.
+4. **Coming from 2.16.0 or earlier, from rc.1 without later candidates, or if you skipped part of
+   the 3.0 migration**, follow the rc.5, rc.4, rc.3, rc.2 and rc.1 sections below unchanged, using
+   `3.0.0-rc.6` as the target version in their commands. All earlier breaking notes, shell and
+   guard behavior, and the rc.4 automatic-cleanup preservation warning still apply.
+
+**Verification caveat.** The real rc.6 mount smoke is measured on a Windows host against DSH
+`0.4.0-rc.1`; the POSIX `bash` path remains covered by offline platform tests and the Linux CI
+matrix and is not claimed as locally live-verified here. Measured release evidence is recorded in
+the newest [COMPATIBILITY.md](../../COMPATIBILITY.md) row. No rc.6 npm publication, tag, CI result or
+GitHub Release is claimed by this guide.
+
 ### Upgrading from 3.0.0-rc.4 to 3.0.0-rc.5 (pre-release): stability and DSH 0.4.0-rc.1 adaptation
 
 `3.0.0-rc.5` is the next pre-release candidate after `3.0.0-rc.4`. It is a stability and
@@ -406,9 +613,9 @@ implementation issues (#263, #266, #267, #274, #275, #276, #277, #357, #358, #35
 **pre-release published to npm `next`**, never to `latest`. `latest` stays on 2.16.0 until the stable
 3.0.0 release. Do not treat this candidate as stable 3.0.0; see
 [ADR 0024](../adr/0024-release-channels-and-issue-delivery.md) for the soak and release policy.
-This guide is the 2.16.0 → 3.0.0-rc.1 migration path. For the current `3.0.0-rc.5` candidate, start
-with the rc.4 → rc.5, rc.3 → rc.4, rc.2 → rc.3 and rc.1 → rc.2 sections above; this rc.1 migration remains valid history and
-is still the base path from 2.16.0 (use `3.0.0-rc.5` as the target version in its commands).
+This guide is the 2.16.0 → 3.0.0-rc.1 migration path. For the current `3.0.0-rc.6` candidate, start
+with the rc.5 → rc.6, rc.4 → rc.5, rc.3 → rc.4, rc.2 → rc.3 and rc.1 → rc.2 sections above; this rc.1 migration remains valid history and
+is still the base path from 2.16.0 (use `3.0.0-rc.6` as the target version in its commands).
 
 **Requirements and host floor.**
 
@@ -891,6 +1098,41 @@ uninstall.
   Tower process against the same state while upgrading.
 
 ## Migration notes
+
+- **3.0.0-rc.5 → 3.0.0-rc.6 — pre-release delivering #443 authoritative plan revisions, durable attempt ownership/recovery and additive schema v5, with no data migration**:
+  follow the
+  [3.0.0-rc.5 → 3.0.0-rc.6 upgrade guide](#upgrading-from-300-rc5-to-300-rc6-pre-release-authoritative-plan-revisions-attempt-ownership-and-recovery-443)
+  above. rc.6 delivers #444–#455: append-only authoritative plan revisions with replay (#444),
+  scheduler/attempt frozen input snapshots and evidence bound to the executed tuple (#445), unified
+  manual ownership registration and capacity accounting (#446), in-place live transfer and explicit
+  takeover (#447), fence-before-cancel with first-wins terminal arbitration, quarantine and
+  automatic return on accepted completion (#448), fresh confirmed stop before replacement (#449),
+  explicit failure choices `returnForRetry`/`releaseWithoutRetry`/`releaseOwnership` (#450),
+  restart recovery and unknown-liveness handling plus `cancelUnlaunchedAttempt` for a proven
+  never-launched scheduler claim (#451), read-time `legacy / unknown-provenance` labelling and
+  explicit `resolveLegacy` attestation without fabricated facts (#452), complete cycle retention
+  and archive continuity (#453), role-separated audit and read-only doctor discrepancies (#454),
+  and the adversarial integration matrix, bounded durability properties and mutation evidence
+  (#455), plus test-only CI hardening. State stays schema **v5** and the new ledgers are optional
+  additive fields: no migration command, hand edit, new runtime config key, model tool, approval
+  gate or UI layout. Config stays **83** keys in **24** sections, tools **3** (**2** mounted by
+  default), visible components **12**, process-local events **28**, automatic events **16 typed
+  names from 9 sources**, stable tool error codes **60**; blockers become **49** codes (33 gate,
+  15 merge, 3 rebase) and `tower_script` becomes **71** methods in **15** namespaces (tower 71,
+  worker 28, reviewer 26, survey 25, survey-sandbox 25), adding the tower-only `agent.confirmStop`,
+  `agent.returnForRetry`, `agent.releaseWithoutRetry`, `agent.releaseOwnership`,
+  `agent.cancelUnlaunchedAttempt` and `agent.resolveLegacy`. Existing rc.4/rc.5 plan records stay
+  readable and byte-unchanged as legacy/unknown-provenance; unresolved legacy active-unowned nodes
+  refuse content edits and implicit spawns until an explicit operator attestation, and non-plan
+  legacy missions are unchanged. Once rc.6 writes the new append-only ledgers, rollback requires
+  restoring a pre-change state backup, not simply installing an older binary. Node `>=24.9`, DSH
+  hard floor `0.3.0-rc.2+` with `ctx.ptcRuntime` and verified installed pin `0.4.0-rc.1` are
+  unchanged. Update the package to `3.0.0-rc.6` (profile upgrades can use
+  `scripts/upgrade-profile.mjs --version 3.0.0-rc.6` as above), restart DSH and confirm
+  `tower_mode` reports `3.0.0-rc.6`. Automatic cleanup remains on by default with the same five
+  `worktrees.autoCleanup` keys and defaults: if you are coming from rc.3 or earlier, the rc.4
+  pre-attach preservation warning still applies. All rc.5, rc.4, rc.3, rc.2 and rc.1 notes remain
+  applicable. This guide makes no rc.6 publication, tag, CI or GitHub Release claim.
 
 - **3.0.0-rc.4 → 3.0.0-rc.5 — pre-release stability and host-compatibility wave, no data migration**:
   follow the
@@ -2471,7 +2713,7 @@ uninstall.
 - **PR mode is stricter, not looser.** Build missions in PR mode require a clean Tower review with `merge` recommendation bound to the PR head even when `review.mode` is `optional`; artifacts keep their head-bound human acceptance. The provider merge is sent with the accepted `headSha`; squash/rebase land a provider commit that Tower records as `mergedCommit` with `landingOrigin:"pr-tower"`. External or human merges reconcile to `merged` with `landingOrigin:"pr-external"` and are never double-merged. Closed-unmerged PRs record `closed` + `pr-closed` without marking the mission merged.
 - **New state fields (additive optional):** `mission.landing`, `mission.pr`, `mission.landingOrigin`, root `forgeIntent`/`forgeSeq`. New explicit automatic events: `tower.mission.pr-opened`, `tower.mission.pr-merged`, `tower.mission.pr-stale`, `tower.mission.pr-closed` (one durable notice each, one best-effort wake through existing routing). New stable error `forge-unavailable` and merge blocker codes `forge-unavailable`, `unauthenticated`, `unreachable`, `stale-head`, `protected`, `method-not-allowed`, `pr-closed`, `forge-intent-pending` (final counts: 60 tool error codes, 48 blocker codes; 9 automatic event sources and 16 typed event names).
 - **Raw experimental forge plugin:** Tower now owns a gated path, but the foreign plugin remains `warn+allow` and is reported by doctor without being auto-disabled. Keep it unmounted during Tower PR runs (or land through one path at a time) so raw forge tools cannot become an unguarded second bypass.
-- **Optional live smoke:** `tests/forge-github-adapter.test.mjs` skips the live GitHub check cleanly unless `TOWER_FORGE_LIVE` is exactly `1` and `GITHUB_TOKEN` is set; when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted. Default tests use fake fetch, a fake gh binary and a fake provider over a local bare remote, never the network. The candidate package version is **3.0.0-rc.5** (pre-release on `next`, not stable 3.0.0). See [forge.md](../reference/forge.md).
+- **Optional live smoke:** `tests/forge-github-adapter.test.mjs` skips the live GitHub check cleanly unless `TOWER_FORGE_LIVE` is exactly `1` and `GITHUB_TOKEN` is set; when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted. Default tests use fake fetch, a fake gh binary and a fake provider over a local bare remote, never the network. The candidate package version is **3.0.0-rc.6** (pre-release on `next`, not stable 3.0.0). See [forge.md](../reference/forge.md).
 
 ## Uninstall
 
