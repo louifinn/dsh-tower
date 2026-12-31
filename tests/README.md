@@ -561,10 +561,12 @@ after this hardening is the run of record for the final structured facts. That p
 assertion or gate was waived, and the fix weakens neither assertions nor gates.
 
 **Post-measurement test-only CI diagnostic (M378, #470 fallout).** After the rc.6 final-tip
-measurements above, the Linux `test (25)` log of PR #468 (job `52973428729`) recorded its single failing
-case at `tests/perf-latency.test.mjs:356`: `#240 one diff call reads the state once and keeps the
-patch reads bounded` saw `stateLoads` 2 instead of 1 (`AssertionError: diff loads the state
-document once`). The cause was test-only: the `makeCtx` harness in `tests/perf-latency.test.mjs`
+measurements above, the Linux `test (25)` log of PR #468 (workflow run `52973428729`, job
+`164014744624`) recorded its single failing case at `tests/perf-latency.test.mjs:343`:
+`#240 one diff call reads the state once and keeps the patch reads bounded`, with the failing
+assertion at `tests/perf-latency.test.mjs:356`: `AssertionError: diff loads the state document
+once`, `stateLoads` 2 instead of 1 (the cited line numbers are those of the pre-harness-fix file at
+the measured tip). The cause was test-only: the `makeCtx` harness in `tests/perf-latency.test.mjs`
 called `registerTowerTools(ctx, { deps, cleanup: false })` and omitted the explicit `scheduler: false`
 and `watchdog: false` ordinary-host seams added with #470, so a default-on scheduler tick armed by
 fixture state writes could load state during the counted read. The harness now passes both seams
@@ -574,8 +576,10 @@ runtime or timers. A local deterministic
 diagnostic that deferred the scheduler's zero-delay tick and released it after `reset(counts)`
 during the counted diff call reproduced the same `stateLoads` 2 instead of 1 on the old harness, and
 the same diagnostic passes once the explicit seams are present (the temporary preloader stayed
-outside the tracked tree). Production core registration keeps the scheduler, watchdog and cleanup
-default-on; no shipped source, production default, assertion threshold or measured count changed,
+outside the tracked tree). That diagnostic shows the scheduler's zero-delay tick is sufficient to
+reproduce the pollution on the old harness; it does not establish whether the CI failure itself came
+from the scheduler tick or from a watchdog interval. Production core registration keeps the
+scheduler, watchdog and cleanup default-on; no shipped source, production default, assertion threshold or measured count changed,
 and the measured totals in the newest COMPATIBILITY row remain those taken before this harness-only
 change. The CI red is recorded as diagnostic history; no rerun count or CI-green result is claimed.
 
