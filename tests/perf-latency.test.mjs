@@ -130,13 +130,19 @@ function makeCtx(deps) {
       callback(ctx)
     },
   }
-  // #408/#418 made automatic cleanup default-on: durable writes during fixture
-  // seeding arm its 250 ms repo timer, and the real background round then loads
-  // state while this file is counting one tool call. The ordinary-host
-  // `cleanup: false` seam removes the background writer without a partial
-  // runtime mock; scheduling and round behavior stay covered by
-  // tests/cleanup-runtime.test.mjs and tests/cleanup-race.test.mjs.
-  registerTowerTools(ctx, { deps, cleanup: false })
+  // #408/#418 made automatic cleanup default-on in production, and #470 keeps
+  // the scheduler and roster watchdog timers default-on in core registration.
+  // Durable writes during fixture seeding arm the scheduler's detached
+  // setTimeout(0) tick (plus its fallback timer), and a watchdog interval can
+  // run a progress pass; either background writer can load state after reset()
+  // while this file is counting one tool call. `cleanup:false` only removes the
+  // cleanup writer, so this harness explicitly passes all three ordinary-host
+  // opt-out seams (`cleanup:false`, `scheduler:false`, `watchdog:false`):
+  // registerTowerTools installs no timer or background runtime here, without a
+  // partial runtime mock. Production core registration keeps every default on;
+  // scheduling, watchdog and cleanup are covered by cleanup-runtime.test.mjs,
+  // cleanup-race.test.mjs and spawn-scheduler-race.test.mjs.
+  registerTowerTools(ctx, { deps, cleanup: false, scheduler: false, watchdog: false })
   withRepoRootCwd(tools)
   return { ctx, tools }
 }

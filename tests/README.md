@@ -51,7 +51,7 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `faults.test.mjs` — corrupt/unsupported state JSON (`state-corrupt`), a held writer lock (`state-locked`), and a vanished worktree reported as `branch-missing` instead of throwing.
 - `status.test.mjs` — the `tower_inspect` `status` view: pagination, one-mission detail, `includeGate` digests, `format:"markdown"` and the `MISSIONS.md` board written by mutations.
 - `turns.test.mjs` — #295 turn ledger: a spawn opens one turn; two accepted wakes open two turns whose `promptedBy` names the persisted message; a recorded death closes the open turn exactly once; `tower_send(interrupt:true)` closes it as `interrupted`; completion closes it in the same state write that records the completion, carrying the branch tip; the 500-record cap evicts only the oldest closed turn and never an open one; a document without `turns` loads unchanged; and the status mission detail projects the last three turns read-only.
-- `perf-latency.test.mjs` — #240 read-path de-duplication, asserted by **counts, never wall clock**: one `tower_inspect` status call (dashboard and single mission) resolves the repository once, parses the state document once, and spawns two git processes (the HEAD read plus one `for-each-ref` for the page's reviewed tips); preflight and diff are pinned the same way (diff: base tip, branch tip, `merge-base`, and the three range reads). A unit case proves the per-call repository memo and the `writeState`/`persist:true` invalidation of the state memo, and a mutation case disables the memo's stat signature to show the pre-#240 six parses returning, so the counters bite instead of just describing a faster run.
+- `perf-latency.test.mjs` — #240 read-path de-duplication, asserted by **counts, never wall clock**: one `tower_inspect` status call (dashboard and single mission) resolves the repository once, parses the state document once, and spawns two git processes (the HEAD read plus one `for-each-ref` for the page's reviewed tips); preflight and diff are pinned the same way (diff: base tip, branch tip, `merge-base`, and the three range reads). A unit case proves the per-call repository memo and the `writeState`/`persist:true` invalidation of the state memo, and a mutation case disables the memo's stat signature to show the pre-#240 six parses returning, so the counters bite instead of just describing a faster run. Its `makeCtx` harness passes the explicit ordinary-host seams `cleanup:false`, `scheduler:false` and `watchdog:false` to `registerTowerTools`, so default-on background timer writers cannot load state while these counts are taken (production core registration keeps those defaults on).
 - `tasks-view.test.mjs` / `tasks-command.test.mjs` — #160 read-only `/tasks` roster panel: the pure projection (silence sort, second/hour/day labels, terminal-state hiding, the 20-row cap, the `(no tool yet)` fallback) and the command end-to-end (host `tasks`-name collision fallback, the `/tower tasks` alias, zero writes to `state.json`/the activity log/the mode store both with Tower mode off and on, the `tower_init` remedy for an uninitialized repo, and stale parity with the `tower_inspect` `roster` view).
 - `report-cap.test.mjs` — `tower_complete.report` is capped in UTF-8 bytes (`gates.maxReportBytes`, 32 KiB default): a 40 KB report is rejected with the worktree `nextAction` and no state write, 30 KB of CJK is accepted, `reportBytes` is persisted, the paged summary omits the body, doctor names the largest report, and pre-cap completions load unchanged.
 - `briefing.test.mjs` — worker/reviewer briefing history injection (previous review rounds, findings, completion report and checks) and truncation bounds, including a real `missionContext` fixture; the #264 Phase 2 `towerSummary` worker section renders once as a bounded Tower-authored summary (not an old transcript) and never repeats as Extra tower instructions, while plain fresh instructions keep their Extra block.
@@ -559,6 +559,29 @@ afterwards. That raw red summary is history only. The pre-fix failures and diagn
 remain history only; a separate plain-green bounded full invocation on the final measured tip
 after this hardening is the run of record for the final structured facts. That plain-green run had no failed or stalled batch, no
 assertion or gate was waived, and the fix weakens neither assertions nor gates.
+
+**Post-measurement test-only CI diagnostic (M378, #470 fallout).** After the rc.6 final-tip
+measurements above, the Linux `test (25)` log of PR #468 (workflow run `52973428729`, job
+`164014744624`) recorded its single failing case at `tests/perf-latency.test.mjs:343`:
+`#240 one diff call reads the state once and keeps the patch reads bounded`, with the failing
+assertion at `tests/perf-latency.test.mjs:356`: `AssertionError: diff loads the state document
+once`, `stateLoads` 2 instead of 1 (the cited line numbers are those of the pre-harness-fix file at
+the measured tip). The cause was test-only: the `makeCtx` harness in `tests/perf-latency.test.mjs`
+called `registerTowerTools(ctx, { deps, cleanup: false })` and omitted the explicit `scheduler: false`
+and `watchdog: false` ordinary-host seams added with #470, so a default-on scheduler tick armed by
+fixture state writes could load state during the counted read. The harness now passes both seams
+beside the preserved `cleanup: false`; the other tool-driving cases in that file all go through the
+same `makeCtx` helper, and the remaining direct `Tower.open`/port-dependency cases mount no Host
+runtime or timers. A local deterministic
+diagnostic that deferred the scheduler's zero-delay tick and released it after `reset(counts)`
+during the counted diff call reproduced the same `stateLoads` 2 instead of 1 on the old harness, and
+the same diagnostic passes once the explicit seams are present (the temporary preloader stayed
+outside the tracked tree). That diagnostic shows the scheduler's zero-delay tick is sufficient to
+reproduce the pollution on the old harness; it does not establish whether the CI failure itself came
+from the scheduler tick or from a watchdog interval. Production core registration keeps the
+scheduler, watchdog and cleanup default-on; no shipped source, production default, assertion threshold or measured count changed,
+and the measured totals in the newest COMPATIBILITY row remain those taken before this harness-only
+change. The CI red is recorded as diagnostic history; no rerun count or CI-green result is claimed.
 
 Other release-preparation checks passed on the final measured tree: `npm run release:prepublish` on the clean
 committed tip (release-check prepublish, support:check, docs:check including placeholder and
