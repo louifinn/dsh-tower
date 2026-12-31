@@ -536,9 +536,18 @@ timeout with the merge unpublished, the competing-background gate case saw the s
 writer enter concurrently, and the cleanup case saw `cleanup-start` beside the still-active
 background writer. That red pass is preserved outside the tracked tree and is history only; the
 round-two repair (`41d36ecb`) makes all five pass promptly in the focused run, and all three
-original manual-tool cases still pass. The pre-fix failures and diagnostic red runs remain history
-only; a separate plain-green bounded full invocation on the final measured M377 tip is the run of
-record for the final structured facts. That plain-green run had no failed or stalled batch, no
+original manual-tool cases still pass. An earlier raw bounded full run on the round-two evidence
+commit `3a8ca3fa` also finished red only in the batch holding `tests/merge-dirty.test.mjs`: its
+`one merge finalizer: app/tower.js carries no duplicate reconciler` static guard still pinned the
+pre-#470 single-argument `withCleanupForeground(() => merge(...))` delegation while
+`app/tower.js` now passes the active scheduler background section's ownership token as its
+optional second argument for reentrant automatic autoMerge. That guard was updated to pin the new
+signature (the same single `app/merge.js` finalizer and foreground guard remain enforced; the
+change weakened no production behavior, assertion threshold or gate), the affected file re-ran
+green alone, and the plain-green rerun at the new tip is the run of record for the final
+structured facts; the raw red summary is history only. The pre-fix failures and diagnostic red
+runs remain history only; a separate plain-green bounded full invocation on the final measured
+M377 tip is the run of record for the final structured facts. That plain-green run had no failed or stalled batch, no
 assertion or gate was waived, and the fix weakens neither assertions nor gates.
 
 Other release-preparation checks passed on the final measured tree: `npm run release:prepublish` on the clean
