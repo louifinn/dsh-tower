@@ -496,7 +496,12 @@ separate plain-green full invocation on the release-preparation tree after only 
 wording was amended was the run of record for the earlier preparation. That red was not treated
 as a harmless flake: M377/#470 later reproduced it deterministically on base `b791aefe` and fixed
 the production race with the foreground/background gate and explicit test seams described above.
-The pre-fix failures remain history only; a separate plain-green bounded full invocation on the
+A first raw bounded full invocation on the first M377 commit `06ec2da3` also finished red, only in
+batch 10: `tests/types-surface.test.mjs` `types coverage: every root entry point and host module is
+in the shipped runtime set` expected the previous 75-module Host directory count while #470's new
+shipped `host/foreground-work.js` made the real inventory 76. That assertion was updated to record
+76 modules; the production behavior and gate were not weakened. The pre-fix failures and that
+diagnostic count red remain history only; a separate plain-green bounded full invocation on the
 final M377 tip is the run of record for the final structured facts. No batch stalled, no assertion
 or gate was waived, and the fix weakens neither assertions nor gates.
 
