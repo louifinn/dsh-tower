@@ -88,7 +88,10 @@ function makeCtx(services = {}) {
       callback(ctx)
     },
   }
-  registerTowerTools(ctx)
+  // #470: this suite drives manual spawning from plan nodes it creates itself,
+  // so it opts out of the ambient scheduler/watchdog timers explicitly instead
+  // of depending on timing. Production core registration keeps both default-on.
+  registerTowerTools(ctx, { watchdog: false, scheduler: false })
   withRepoRootCwd(tools)
   return { ctx, tools }
 }

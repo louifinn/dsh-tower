@@ -61,6 +61,7 @@
 import path from 'node:path'
 import { runCleanupRound } from '../app/autoCleanup.js'
 import { observeActivity } from './tool-observers.js'
+import { runInBackground, whenForegroundIdle } from '../app/foreground-gate.js'
 
 /** Fixed debounce window in milliseconds. Not configurable by design. */
 export const CLEANUP_DEBOUNCE_MS = 250
@@ -341,19 +342,36 @@ export function createCleanupRuntime(ctx, options = {}) {
             break
           }
           repo.again = false
-          repo.rounds += 1
           const tower = repo.tower
           try {
-            last = await runRound(tower, {
-              now: () => now(),
-              signal: controller.signal,
-              disposed: () => disposed,
-              log,
-              repoKey: repo.key,
-              debounceMs: CLEANUP_DEBOUNCE_MS,
-              ...(removal ? { removal } : {}),
-              ...(observeLiveness ? { observeLiveness } : {}),
+            // #470: a cleanup round is Tower-owned automatic background work:
+            // serialize it with scheduler drains/watchdog passes and defer it
+            // while a foreground call is active (delayed, not lost).
+            const run = await runInBackground(tower, async () => {
+              repo.rounds += 1
+              return await runRound(tower, {
+                now: () => now(),
+                signal: controller.signal,
+                disposed: () => disposed,
+                log,
+                repoKey: repo.key,
+                debounceMs: CLEANUP_DEBOUNCE_MS,
+                ...(removal ? { removal } : {}),
+                ...(observeLiveness ? { observeLiveness } : {}),
+              })
             })
+            if (!run.ran) {
+              if (!repo.deferred) {
+                repo.deferred = true
+                whenForegroundIdle(tower, () => {
+                  if (disposed || !repo.deferred) return
+                  repo.deferred = false
+                  arm(repo, repo.tower ?? tower)
+                })
+              }
+              break
+            }
+            last = run.value
             repo.last = last
           } catch (error) {
             warn(log, 'cleanup runtime round threw', error)

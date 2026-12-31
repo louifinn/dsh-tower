@@ -25,6 +25,53 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 升级
 
+### 从 3.0.0-rc.5 升级到 3.0.0-rc.6（预发布）：权威计划修订、尝试归属与恢复（#443）
+
+`3.0.0-rc.6` 是继 `3.0.0-rc.5` 之后的下一个预发布候选。它交付 #443——hot-edit 时间域、持久执行归属与恢复功能，含子票 #444–#455（M363–M374）以及仅测试的 CI 稳定性加固；不重新罗列 3.0 行为。它只发布到 npm `next`，**绝不**发布到 `latest`；在稳定版 3.0.0 发布前 `latest` 保持 2.16.0，rc.6 不是稳定版 3.0.0。按 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)，切出 rc.6 会重置 72 小时 soak，计时从 rc.6 发布起重新计算。本页描述该候选；不声称 rc.6 已发布、已打 tag、CI 全绿或有 GitHub Release，也不声称 3.0.0 已稳定。rc.1 的全部破坏性变更与迁移步骤，以及 rc.2 的平台 shell 行为、rc.3 的守卫、rc.4 默认开启的自动清理与 rc.5 的稳定性/宿主适配仍然适用。
+
+**无需数据迁移；schema v5 可加增量，不新增运行时配置。** 既有状态仍为 schema **v5**。新增的权威账本（`plan.revisionLog[]`、`plan.attemptLog[]`、`plan.evidenceLog[]`、`plan.legacyResolutions[]`、`plan.cycle` 及相关可加字段）均为可选，存在时失败关闭地严格校验；rc.6 不新增运行时配置键、默认值、迁移命令、模型可见工具、审批门或 UI 布局。配置仍为 **83** 个键 / **24** 个 section，注册工具仍为 **3** 个、默认挂载 **2** 个，可见组件 **12** 个，进程内事件 **28** 个，持久自动事件 **16** 个具名类型、来自 **9** 个来源，稳定工具错误码 **60** 个均不变。blocker/failure 注册表增至 **49** 个 code（33 gate、15 merge、3 rebase），`tower_script` 增至 **71** 个方法 / **15** 个命名空间（tower 71、worker 28、reviewer 26、survey 25、survey-sandbox 25），新增下述六个仅 tower 可调用的方法。无需手改 `state.json`，也无需添加运行时配置。照常重新安装或更新包（或使用下方升级脚本），重启 DSH，刷新打开的 Web Client 页面，并确认 `tower_mode` 的 `pluginVersion` 报告 `"3.0.0-rc.6"`。3.0.0 的宿主硬性下限仍为 DSH **`0.3.0-rc.2`+ 且提供 `ctx.ptcRuntime`**，已安装并实测的验证 pin 仍为 DSH **`0.4.0-rc.1`**；Node.js **24.9+** 不变。
+
+> **回滚安全。** 新增的只追加修订、尝试、证据与周期账本一旦由 rc.6 写入即成为权威。持久状态含有这些记录后，靠安装旧版 Tower 二进制回滚不是受支持的数据路径。请保留升级前的 `state.json` 备份；若必须回滚，恢复该备份，而不是删除或手改 rc.6 字段。
+
+> **升级警告——自动清理仍默认开启，且不设宽限期。**
+> rc.6 继续包含 rc.4 引入的自动清理（#405–#413），五个 `worktrees.autoCleanup` 键与默认值不变。已 attach 的 rc.4 或 rc.5 部署沿用其生效设置。若从 rc.3 或更早版本升级，或尚未 attach 过包含该功能的构建，下方 rc.4 段的完整首次 attach 前警告仍然适用：升级后的构建一旦启动且 Host 插件 attach 到仓库，首次真实清理触发就可能立即回收**升级前已存在**的合格记录，没有迁移标记、宽限期或既有标记要求。若要保留旧 checkout，必须在**启动并 attach 该构建之前**在 profile 配置和/或仓库配置（`<git-common-dir>/dsh-tower/config.json`）把生效的 `worktrees.autoCleanup.enabled` 设为 `false`。已被清理删除的干净检出无法由 Tower 恢复。证据规则与边界见[自动清理指南](automatic-cleanup.md)。
+
+**这对计划、操作者与审查者意味着什么。** 以下均为已交付特性带来的行为与兼容后果，不是数据变换；rc.6 不运行迁移命令，也不编造历史事实。
+
+- **权威计划修订（#444）。** `mission.hotEdit({ expectedRevision, operations })` 继续使用 compare-and-set。每个被接受的编辑推进 `plan.revision` 一次，并追加一条不可变完整修订记录（含可重放快照/摘要）；拒绝、陈旧或无效编辑不占用修订号也不留记录。`mission.planDag` 可重放保留的修订或尝试；缺失或 legacy 修订报告 `available:false`。编辑只影响尚未开始且经声明依赖边可达的节点，作废旧修订的待领取自动意图，永不改写既有快照、证据或历史。
+- **冻结尝试与绑定证据（#445）。** 调度器 claim 先持久提交一个 scheduler-owned 尝试（不复用的 `attemptId`、冻结的 `planRevision`、节点输入摘要与完整输入快照），再调用 Host。重执行始终是新尝试与新快照。review、证据与已落地合并的接受绑定到实际执行的 `(planRevision, inputDigest, attemptId, reviewedCommit)` 元组：旧 verdict 保留为历史，但新修订或新尝试须自行取得适用证据，不能继承旧的通过。
+- **手工归属必须登记并受约束（#446）。** 在 plan-bearing 节点上，`agent.spawn`、暖恢复与符合条件的 `agent.send({ wake: true })` 在任何 Host 启动前先登记独立 manual-owned 尝试、当前修订的冻结快照与经审计的 acquire；向运行中的属主发送普通消息或 steer 不改变任何归属。该节点未开始的调度 pending intent 被原子取代，手工/接管尝试与调度器共用 `spawn.maxLiveWorkers` 容量，在线转移不释放槽位。对 plan 节点直接 `mission.update`/`mission.updateMany` 生命周期或 plan-bearing scope 补丁会被拒绝并指引改用 `mission.hotEdit`、调度器门禁或归属感知操作；非 plan mission 保留旧手工语义。此前直接补丁 plan 节点生命周期或 scope 的集成必须迁移到这些路径。
+- **在线转移与显式 takeover（#447）。** 在 plan 节点上，`agent.takeover` 对运行中的 scheduler-owned 尝试做原地转移（同一 attempt ID、worker 继续运行，不 stop、不 fence、不重启），记录完整审计动作并只停止该节点的调度推进。对未开始的 planned 节点，它原子作废未领取的 pending intent，并以当前修订新建 manual-owned 尝试。终态或不合格目标及 worker/reviewer 调用者被拒绝且零写入。已 fenced 尝试只有在新确认停止证据齐备后才可替换。非 plan 旧 mission 的陈旧 roster 替换语义不变。
+- **先落栅栏再取消、首终态胜出、完成自动归还（#448）。** 在绑定计划尝试的行上，`agent.interrupt` 在状态锁内先提交 `fenced`、fence/动作审计与取消意图，然后才请求 Host 取消。fenced 尝试永不恢复写权；超时、回调返回、错误或重启不确认停止，迟到 completion/failure/verdict/evidence/merge 只追加隔离记录，对节点、证据、合并、归属或调度零影响。只有当前拥有且未 fenced 的尝试可写终态：首个写入胜出并留下不可变回执，相同重试幂等且零写入，冲突结果拒绝并隔离。被接受的 manual 完成在同一事务自动归还归属给调度器（暂停时持久保留，resume 前不自动推进下一步）；失败保持 held，等待显式操作者选择。
+- **新鲜确认停止才可替换（#449）。** 新增仅 tower 可调用的 `agent.confirmStop({ attemptId })`，只有新鲜、权威且绑定到该尝试的 Host 子代理目录观察明确报告其已 inactive 时，才追加不可变 confirmed-stop 证据。超时、回调返回/错误、roster/catalog 缺失、目录不可读、重启或仅凭 fence 本身均被拒绝且不写确认。确认不会解封或终结旧尝试；确认前替换或新 `agent.spawn` 仍被拒，确认后的新尝试获得新 attempt ID、当前修订快照与新运行身份，旧记录保持不变。被 fenced 的计划身份不会被自动唤醒。
+- **显式失败选择（#450）。** 新增仅 tower 可调用的 `agent.returnForRetry({ attemptId, reason })`、`agent.releaseWithoutRetry({ attemptId, reason })` 与 `agent.releaseOwnership({ attemptId, reason })`（可选 `callRef`），仅适用于 held manual 尝试。`returnForRetry` 追加经审计、首胜的归还并释放手工归属，由正常调度策略决定未来准入；它绝不启动、spawn、清除暂停或门禁，也不复用旧尝试。`releaseWithoutRetry` 释放归属并把 active/planned 节点停为 paused，同时写入跨 tick、resume 与 reopen 阻止自动重试的持久屏障。`releaseOwnership` 只释放归属声明标签，不改生命周期、任务、计划、门禁、证据或 worktree，同样写入持久不自动重试屏障。普通 release 从不重试，这些选择也都不是自动的。
+- **重启恢复与未知存活（#451）。** 恢复只从持久权威加新鲜观察派生。Host 不可读、缺席、超时或部分事实均为显式 `unknown`；持久 owner、冻结快照与容量在 attention 下保留，绝不自动转移、重试或宣告死亡。scheduler-owned 的 unknown/gone 尝试保持 active 且 blocked/attention；未知的手工归属由操作者显式解决。新增仅 tower 可调用的 `agent.cancelUnlaunchedAttempt({ attemptId, reason })` 只用于已证明从未请求 Host 启动的当前 active scheduler-owned 尝试：它写入首胜终态 `cancelled` 回执、经审计动作，清除陈旧 claimed pending 标记并原子结算关联未启动运行行。一旦持久记录了激活意图（在每次 Host 启动前记录），尝试即不再被证明未启动，会以 blocked/attention 拒绝。`mission.planDag` 与 `mission.schedulerStatus` 现暴露 `stopGates`、恢复观察/派生与合法的操作者下一步动作。
+- **旧版来源明确标注，绝不编造（#452）。** 没有新权威元数据的 rc.6 之前计划记录仍可读取且字节不变，读取时投影为 `legacy / unknown-provenance`。读取或解决它们不会合成 attempt、owner、修订、快照、confirmed stop、时间戳或证据。未解决的 legacy active-unowned 节点拒绝内容编辑、隐式 spawn 或自动接管；仅 tower 可调用的 `agent.resolveLegacy({ missionId, outcome, reason })` 记录显式操作者证明：`stopped` 应用既有 `active → paused` 生命周期（`pauseCause: "user"`），`abandoned` 应用既有 abandon 生命周期且不绕过其守卫或 review/merge 门禁。`plan.legacyResolutions[]` 持久条目首胜、经审计，同结果幂等（冲突结果拒绝），本身不授予重试或新执行。非 plan 旧记录不受影响。
+- **完整保留与归档连续性（#453）。** 一个周期的每条修订、尝试、证据、fence、confirmed stop、隔离记录与终态回执全部保留，不再滚动裁剪；分页与活动轮转从不删除权威。campaign 关闭将完整热权威原样复制到不可变 `archive/plan-cycles/plan-cycle-N.json`，热计划压缩为归档指针；读取会水化归档，合法热编辑或后续执行先重载归档、开启下一周期并继续单调修订/尝试序列，不丢失、不重编号旧记录。陈旧重放被 CAS 拒绝，已关闭周期对调度 tick 不动作。
+- **按角色分离的审计与只读 doctor 差异（#454）。** `mission.planDag` 保持有界默认输出；tower/操作者可用 `auditOffset`/`auditLimit` 选择获取完整分页的 `ownershipAudit`（owner、含 actor/role/time/ref/有界 reason 的有序动作、fence、confirmed-stop 新鲜度、隔离、终态回执与所需操作者动作），并重放任意保留尝试/修订。worker 与 reviewer 只能看到自己的尝试身份、冻结输入快照/摘要与必要状态，永远看不到操作者审计、他人 reason/ref 或已撤回修订快照；`mission.schedulerStatus` 与恢复投影同样按角色脱敏。账本与投影只含受限元数据，不含凭据、Bearer、原始 prompt、原始 tool 输出、转录、推理或报告（既有受访问控制的原始 mission completion 存储不变）。`tower.repo.doctor({})` 新增只读 `plan-ownership` 差异行，标记权威与派生视图不一致及所需操作者动作，绝不自动修复或从派生数据写回权威。
+- **手工 provisioning 与 Tower 自身的自动后台写入串行化（#470）。** 变更型前台调用现在从状态准备、两阶段 Git 工作开始一直持有同一仓库前台区段直到调用结算。在唯一模型入口上，这落实于 `host/facade-runtime.js` 的真实 `tower_script` facade 边界（`tower.agent.spawn`、`tower.agent.takeover` 及所有其他真正变更型 facade 方法），而不再仅依赖传统 `define()` 工具包装；持久前台 job（`host/job-runtime.js`）以及直接 merge/teardown（`app/tower.js`）也持有同一共享前台区段与 cleanup 前台区段。Tower 默认开启的自动写入——调度器 drain（含自动 worker/reviewer spawn）、roster watchdog 进度轮与自动 cleanup 轮——每仓库一次只通过共享门闸运行一个。已在执行的轮先结算，调用才读取状态；期间到达的写入延后且绝不半写：调度 tick 在最后一个前台区段结束后重新武装，watchdog 在下一次心跳重试，被延后的 cleanup 轮在固定去抖窗口后重排；其他自动写入排在活跃后台区段之后，不与它并发。调度器 drain 把自身的后台区段所有权令牌交给内部自动 merge，因此受支持的 `scheduler.autoMerge: true` 在其自身后台区段内不会等待自身，同时仍与独立前台调用和其他自动写入互斥。因此手工 spawn 不会仅因 Tower 自身推进状态 revision 而以可重试 `stale-base` 回滚或竞态成重复启动。外部写入者不受影响，仍以 `stale-base` 失败关闭；手工/调度归属、fencing 与历史不变，正常生产中的调度器、watchdog 与 cleanup 仍默认开启。自行驱动手工 spawn 的测试通过 ordinary-host 的显式 `scheduler: false` / `watchdog: false` 接缝（与既有 `cleanup: false` 并列）退出；不新增运行时配置键。
+
+**步骤。**
+
+1. **从 rc.3 或更早版本升级时，在首次 attach 前行动。** 若升级前已有的合格干净已合并主工作树、已结束 survey 的 sandbox、review checkout 或遗留壳需要保留，请按下方 rc.4 段与[自动清理指南](automatic-cleanup.md)所述，在启动并 attach rc.6 **之前**在 profile 和/或仓库配置中把生效的 `worktrees.autoCleanup.enabled` 设为 `false`。若已 attach 过 rc.4 或 rc.5，其生效清理设置原样继续适用；随时可在 `tower_script` 内用只读的 `await tower.repo.cleanup({})` 查看。
+2. **用 rc.6 升级脚本从现有 rc.5 profile 更新已安装的包。** 例如从 3.0.0-rc.6 发布 checkout 运行；试运行不写入任何内容：
+
+   ```bash
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.6
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.6 --apply
+   ```
+
+   `--apply` 把 `package.json`/`pnpm-workspace.yaml` 备份为 `.bak-3.0.0-rc.6`，把 `dsh-tower` 依赖钉为 `3.0.0-rc.6`，在 `minimumReleaseAgeExclude` 的 `dsh-tower@…` 条目后追加 `|| 3.0.0-rc.6`，在 profile 内运行 `pnpm install --prefer-offline` 并在有限窗口内等待安装后的版本；它绝不重载或启动 Host，失败时按字节恢复 profile。profile 内自带的旧 rc.4 脚本早于 #416 恢复逻辑，遇到非 TTY 清理拒绝或仍钉住旧版的过期锁文件时仍可能停止；请优先使用上面的 rc.6 脚本，或在 rc.6 已就位后运行新安装的 rc.6 脚本并传入 `--version 3.0.0-rc.6 --apply`。随后在 profile 目录验证：
+
+   ```bash
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # 必须输出 3.0.0-rc.6
+   ```
+
+3. **重启 DSH 并确认。** 替换包后重启 DSH（若环境支持也可重载 Host/profile），并刷新打开的 Web Client 页面。`tower_mode` 应报告 `pluginVersion: "3.0.0-rc.6"` 及符合预期的 `allowAgentControl`；在 `tower_script` 内运行 `inspect(await tower.repo.doctor({}))` 可看到当前 `ptc-runtime`/`workspace-identity` 及条件行。无需状态编辑或迁移命令。既有计划记录以 `legacy / unknown-provenance` 只读标注；若需处理未解决的 legacy active-unowned 节点，先用 `await tower.mission.planDag({})`/`tower.repo.doctor({})` 只读查看，再用仅 tower 可调用的 `tower.agent.resolveLegacy({ missionId, outcome: "stopped"|"abandoned", reason })` 记录显式选择。审查者与 worker 无需修改提示词或配置；他们只能看到自己尝试的冻结输入与摘要。
+4. **从 2.16.0 或更早版本升级、从 rc.1 跳过后继候选，或跳过了部分 3.0 迁移步骤**，请继续按下方 rc.5、rc.4、rc.3、rc.2 与 rc.1 章节操作，把其中命令的目标版本写为 `3.0.0-rc.6`。此前全部破坏性说明、shell 与守卫行为以及 rc.4 的自动清理首次 attach 前保留警告仍然适用。
+
+**验证边界。** rc.6 的真实挂载冒烟在 Windows 主机、DSH `0.4.0-rc.1` 上实测；POSIX `bash` 路径仍由离线平台测试与 Linux CI 矩阵覆盖，此处不声称已本地实测 POSIX 宿主。实测发布证据记录在最新 [COMPATIBILITY.md](../../../COMPATIBILITY.md) 行中。本指南不声称 rc.6 已发布到 npm、已打 tag、已有 CI 结果或已创建 GitHub Release。
+
 ### 从 3.0.0-rc.4 升级到 3.0.0-rc.5（预发布）：稳定性与 DSH 0.4.0-rc.1 适配
 
 `3.0.0-rc.5` 是继 `3.0.0-rc.4` 之后的下一个预发布候选。它只包含稳定性与宿主兼容波次（#416–#422、#442，M356–M361），不新增功能，也不重新罗列 3.0 行为。它只发布到 npm `next`，**绝不**发布到 `latest`；在稳定版 3.0.0 发布前 `latest` 保持 2.16.0，rc.5 不是稳定版 3.0.0。按 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)，切出 rc.5 会重置 72 小时 soak，计时从 rc.5 发布起重新计算。本页描述该候选；不声称 rc.5 已发布、已打 tag、CI 全绿或有 GitHub Release，也不声称 3.0.0 已稳定。rc.1 的全部破坏性变更与迁移步骤，以及 rc.2 的平台 shell 行为、rc.3 的守卫行为与 rc.4 的默认开启自动清理行为仍然适用。
@@ -198,7 +245,7 @@ worktrees:
 
 ### 从 2.16.0 升级到 3.0.0-rc.1（预发布）
 
-`3.0.0-rc.1` 是 3.0.0 功能完备的第一个外部预发布候选：包含全部十项实现（#263、#266、#267、#274、#275、#276、#277、#357、#358、#359），并且是**只发布到 npm `next` 的预发布版**，绝不发布到 `latest`。在 3.0.0 稳定版发布之前，`latest` 保持 2.16.0。请勿把本候选当作稳定版 3.0.0；soak 与发布策略见 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)。本指南即 2.16.0 → 3.0.0-rc.1 的迁移路径。当前 `3.0.0-rc.5` 候选请先看上方 rc.4 → rc.5、rc.3 → rc.4、rc.2 → rc.3 与 rc.1 → rc.2 小节；本 rc.1 迁移仍是有效历史记录，也仍是 2.16.0 出发的基础迁移路径（其中命令的目标版本写为 `3.0.0-rc.5`）。
+`3.0.0-rc.1` 是 3.0.0 功能完备的第一个外部预发布候选：包含全部十项实现（#263、#266、#267、#274、#275、#276、#277、#357、#358、#359），并且是**只发布到 npm `next` 的预发布版**，绝不发布到 `latest`。在 3.0.0 稳定版发布之前，`latest` 保持 2.16.0。请勿把本候选当作稳定版 3.0.0；soak 与发布策略见 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)。本指南即 2.16.0 → 3.0.0-rc.1 的迁移路径。当前 `3.0.0-rc.6` 候选请先看上方 rc.5 → rc.6、rc.4 → rc.5、rc.3 → rc.4、rc.2 → rc.3 与 rc.1 → rc.2 小节；本 rc.1 迁移仍是有效历史记录，也仍是 2.16.0 出发的基础迁移路径（其中命令的目标版本写为 `3.0.0-rc.6`）。
 
 **环境要求与宿主下限。**
 
@@ -390,6 +437,8 @@ landing:
 - **重启与缓存。** 更换安装包后重启 DSH；打开的 Web Client 页面请刷新。profile 配置在启动时读取，除非明确为 volatile（`ui.enabled`、`spawn.rule.text`）。`state.json` 只由 Host 在其锁下写入；升级时不要让第二个 Tower 进程访问同一状态。
 
 ## 迁移说明
+
+- **3.0.0-rc.5 → 3.0.0-rc.6 —— 预发布交付 #443 权威计划修订、持久尝试归属/恢复与可加 schema v5，无需数据迁移**：请按上文“升级”中的“从 3.0.0-rc.5 升级到 3.0.0-rc.6（预发布）”操作。rc.6 交付 #444–#455：只追加权威计划修订与重放（#444）、调度器/尝试冻结输入快照与绑定到实际执行元组的证据（#445）、统一手工归属登记与容量记账（#446）、原地在线转移与显式 takeover（#447）、先落 fence 再取消且首终态胜出/隔离/完成自动归还（#448）、替换前新鲜确认停止（#449）、显式失败选择 `returnForRetry`/`releaseWithoutRetry`/`releaseOwnership`（#450）、重启恢复与未知存活处理以及针对已证明从未启动的调度 claim 的 `cancelUnlaunchedAttempt`（#451）、读取时 `legacy / unknown-provenance` 标注与不编造事实的显式 `resolveLegacy` 证明（#452）、完整周期保留与归档连续性（#453）、按角色分离的审计与只读 doctor 差异（#454），以及对抗性集成矩阵、有界持久性属性与变异证据（#455），另含仅测试的 CI 稳定性加固。状态仍为 schema **v5**，新账本为可选增量字段：没有迁移命令、手动编辑、新运行时配置键、模型工具、审批门或 UI 布局。配置仍为 **83** 个键 / **24** 个 section，工具 **3** 个（默认挂载 **2** 个），可见组件 **12** 个，进程内事件 **28** 个，自动事件 **16** 个具名类型、来自 **9** 个来源，稳定工具错误码 **60** 个；blocker 变为 **49** 个 code（33 gate、15 merge、3 rebase），`tower_script` 变为 **71** 个方法 / **15** 个命名空间（tower 71、worker 28、reviewer 26、survey 25、survey-sandbox 25），新增仅 tower 可调用的 `agent.confirmStop`、`agent.returnForRetry`、`agent.releaseWithoutRetry`、`agent.releaseOwnership`、`agent.cancelUnlaunchedAttempt` 与 `agent.resolveLegacy`。既有 rc.4/rc.5 计划记录仍以 legacy/unknown-provenance 只读且字节不变；未解决的 legacy active-unowned 节点拒绝内容编辑与隐式 spawn，直到操作者显式证明；非 plan 旧 mission 不受影响。rc.6 一旦写入新的只追加账本，回滚需要恢复变更前的状态备份，而不是仅安装旧版二进制。Node `>=24.9`、DSH 硬性下限 `0.3.0-rc.2+` 且提供 `ctx.ptcRuntime`，以及已验证安装 pin `0.4.0-rc.1` 均不变。把包更新到 `3.0.0-rc.6`（profile 升级可使用上文 `scripts/upgrade-profile.mjs --version 3.0.0-rc.6`），重启 DSH，并确认 `tower_mode` 报告 `3.0.0-rc.6`。自动清理仍默认开启，五个 `worktrees.autoCleanup` 键与默认值不变：若从 rc.3 或更早版本升级，下方 rc.4 段的首次 attach 前保留警告仍然适用。rc.5、rc.4、rc.3、rc.2 与 rc.1 的全部说明仍适用。本指南不声称 rc.6 已发布、已打 tag、已有 CI 结果或已创建 GitHub Release。
 
 - **3.0.0-rc.4 → 3.0.0-rc.5 —— 预发布稳定性与宿主兼容波次，无需数据迁移**：请按上文“升级”中的“从 3.0.0-rc.4 升级到 3.0.0-rc.5（预发布）”操作。rc.5 适配 DSH `0.4.0-rc.1`（已安装并实测的验证 pin；硬性下限仍为 `0.3.0-rc.2+` 且提供 `ctx.ptcRuntime`），只包含稳定性修复：非 TTY/过期锁文件的 profile 升级自动恢复（#416）、按 runner 类别比对的便携性能门禁与确定性报告复判（#417）、前台协调的延后清理与已落地合并对账（#418、#419）、inspect 视图生产可达性（#420）、跨平台路径泄漏诊断与可调用的 3.0 doctor/deny 指引（#421、#422），以及 DSH 0.4.0-rc.1 上失败关闭的原始文本 JSON 计划自动审查裁决（#442）。状态仍为 schema **v5**，Node `>=24.9`、**83** 个配置键 / **24** 个 section、**3** 个工具（默认挂载 **2** 个）、**65** 个 `tower_script` 方法 / **15** 个命名空间、**12** 个可见组件、**28** 个进程内事件、**60** 个工具错误码与 **48** 个 blocker 码均不变；不需要新的运行时配置键或数据迁移。把包更新到 `3.0.0-rc.5`（profile 升级可使用上文 `scripts/upgrade-profile.mjs --version 3.0.0-rc.5`），重启 DSH，并确认 `tower_mode` 报告 `3.0.0-rc.5`。自动清理仍默认开启：若从 rc.3 或更早版本升级，下方 rc.4 段的首次 attach 前保留警告仍然适用。rc.4、rc.3、rc.2 与 rc.1 的全部说明仍适用。
 
@@ -1530,7 +1579,7 @@ landing:
 - **PR 模式更严格而非更宽松。** 构建 mission 的 PR 模式即使 `review.mode:optional` 也要求绑定 PR head 的 `clean` + `merge` Tower review；artifact 保持绑定 head 的人类 acceptance。provider 合并携带接受的 `headSha`；squash/rebase 由 provider 产生落地 commit，Tower 记录为 `mergedCommit` 与 `landingOrigin:"pr-tower"`。外部或人工合并对账为 `merged` 与 `landingOrigin:"pr-external"`，绝不双重合并。未合并即关闭的 PR 记录 `closed` 与 `pr-closed`，不标记 mission merged。
 - **新增增量可选状态字段：** `mission.landing`、`mission.pr`、`mission.landingOrigin`、根 `forgeIntent`/`forgeSeq`。新增显式自动事件：`tower.mission.pr-opened`、`tower.mission.pr-merged`、`tower.mission.pr-stale`、`tower.mission.pr-closed`（各一条持久通知，经既有路由至多一次尽力唤醒）。新增稳定错误 `forge-unavailable` 与 merge blocker：`forge-unavailable`、`unauthenticated`、`unreachable`、`stale-head`、`protected`、`method-not-allowed`、`pr-closed`、`forge-intent-pending`（最终计数：60 个工具错误码、48 个 blocker code、自动事件 9 个来源 / 16 个具名类型）。
 - **原始实验性 forge 插件：** Tower 现在拥有带门禁的路径，但 foreign 插件仍为 `warn+allow`，doctor 仅报告、绝不自动禁用。Tower PR 运行期间请保持它未挂载（或一次只走一条路径），避免原始 forge 工具成为无保护的第二旁路。
-- **可选 live smoke：** `tests/forge-github-adapter.test.mjs` 仅当 `TOWER_FORGE_LIVE` 恰为 `1` 且已设置 `GITHUB_TOKEN` 时才启用真实 GitHub 检查，否则干净跳过；启用后必须提供并通过断言 `TOWER_FORGE_LIVE_REPO=owner/repo`。默认测试使用 fake fetch、fake gh 二进制以及基于本地 bare remote 的 fake provider，不访问网络。候选包版本为 **3.0.0-rc.5**（预发布，仅发布到 `next`，不是稳定版 3.0.0）。详见 [forge.md](../../zh/reference/forge.md)。
+- **可选 live smoke：** `tests/forge-github-adapter.test.mjs` 仅当 `TOWER_FORGE_LIVE` 恰为 `1` 且已设置 `GITHUB_TOKEN` 时才启用真实 GitHub 检查，否则干净跳过；启用后必须提供并通过断言 `TOWER_FORGE_LIVE_REPO=owner/repo`。默认测试使用 fake fetch、fake gh 二进制以及基于本地 bare remote 的 fake provider，不访问网络。候选包版本为 **3.0.0-rc.6**（预发布，仅发布到 `next`，不是稳定版 3.0.0）。详见 [forge.md](../../zh/reference/forge.md)。
 
 ## 卸载
 

@@ -51,7 +51,7 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `faults.test.mjs` — corrupt/unsupported state JSON (`state-corrupt`), a held writer lock (`state-locked`), and a vanished worktree reported as `branch-missing` instead of throwing.
 - `status.test.mjs` — the `tower_inspect` `status` view: pagination, one-mission detail, `includeGate` digests, `format:"markdown"` and the `MISSIONS.md` board written by mutations.
 - `turns.test.mjs` — #295 turn ledger: a spawn opens one turn; two accepted wakes open two turns whose `promptedBy` names the persisted message; a recorded death closes the open turn exactly once; `tower_send(interrupt:true)` closes it as `interrupted`; completion closes it in the same state write that records the completion, carrying the branch tip; the 500-record cap evicts only the oldest closed turn and never an open one; a document without `turns` loads unchanged; and the status mission detail projects the last three turns read-only.
-- `perf-latency.test.mjs` — #240 read-path de-duplication, asserted by **counts, never wall clock**: one `tower_inspect` status call (dashboard and single mission) resolves the repository once, parses the state document once, and spawns two git processes (the HEAD read plus one `for-each-ref` for the page's reviewed tips); preflight and diff are pinned the same way (diff: base tip, branch tip, `merge-base`, and the three range reads). A unit case proves the per-call repository memo and the `writeState`/`persist:true` invalidation of the state memo, and a mutation case disables the memo's stat signature to show the pre-#240 six parses returning, so the counters bite instead of just describing a faster run.
+- `perf-latency.test.mjs` — #240 read-path de-duplication, asserted by **counts, never wall clock**: one `tower_inspect` status call (dashboard and single mission) resolves the repository once, parses the state document once, and spawns two git processes (the HEAD read plus one `for-each-ref` for the page's reviewed tips); preflight and diff are pinned the same way (diff: base tip, branch tip, `merge-base`, and the three range reads). A unit case proves the per-call repository memo and the `writeState`/`persist:true` invalidation of the state memo, and a mutation case disables the memo's stat signature to show the pre-#240 six parses returning, so the counters bite instead of just describing a faster run. Its `makeCtx` harness passes the explicit ordinary-host seams `cleanup:false`, `scheduler:false` and `watchdog:false` to `registerTowerTools`, so default-on background timer writers cannot load state while these counts are taken (production core registration keeps those defaults on).
 - `tasks-view.test.mjs` / `tasks-command.test.mjs` — #160 read-only `/tasks` roster panel: the pure projection (silence sort, second/hour/day labels, terminal-state hiding, the 20-row cap, the `(no tool yet)` fallback) and the command end-to-end (host `tasks`-name collision fallback, the `/tower tasks` alias, zero writes to `state.json`/the activity log/the mode store both with Tower mode off and on, the `tower_init` remedy for an uninitialized repo, and stale parity with the `tower_inspect` `roster` view).
 - `report-cap.test.mjs` — `tower_complete.report` is capped in UTF-8 bytes (`gates.maxReportBytes`, 32 KiB default): a 40 KB report is rejected with the worktree `nextAction` and no state write, 30 KB of CJK is accepted, `reportBytes` is persisted, the paged summary omits the body, doctor names the largest report, and pre-cap completions load unchanged.
 - `briefing.test.mjs` — worker/reviewer briefing history injection (previous review rounds, findings, completion report and checks) and truncation bounds, including a real `missionContext` fixture; the #264 Phase 2 `towerSummary` worker section renders once as a bounded Tower-authored summary (not an old transcript) and never repeats as Extra tower instructions, while plain fresh instructions keep their Extra block.
@@ -234,6 +234,384 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 3.0.0-rc.6 release evidence (2026-12-31)
+
+3.0.0-rc.6 is a **pre-release candidate** of 3.0.0 (release channel `next` only, never `latest`;
+not stable 3.0.0), prepared on the `release/3.0.0-rc.6` line after rc.5. It delivers #443, the
+hot-edit time-domain, durable attempt ownership and recovery feature through tickets #444–#455
+(missions M363–M374), plus test-only CI stability hardening after CI exposed load-sensitive
+ownership-test races; it does not re-list 3.0 behavior. Every rc.1 breaking change, migration step
+and default still applies, as do the rc.2 platform-shell behavior, the rc.3 completion/briefing/
+stress fixes, rc.4 default-on automatic cleanup and rc.5 stability and host adaptation. Per
+ADR 0024, cutting rc.6 resets the 72-hour soak, which restarts from rc.6 publication. Publication
+to npm `next` is performed by the human repository owner after this preparation commit; only after
+that publish succeeds do the annotated tag, tag CI and the GitHub Release follow. This block makes
+no CI and no rc.6 publication claim. State stays schema **v5**: the new authority ledgers are
+optional additive fields (`plan.revisionLog[]`, `plan.attemptLog[]`, `plan.evidenceLog[]`,
+`plan.legacyResolutions[]`, `plan.cycle` and related records); there is no data migration and no
+runtime configuration key, default, model-facing tool, approval gate or UI layout is added.
+The Host hard floor is unchanged (`0.3.0-rc.2+` with `ctx.ptcRuntime`), the Node floor stays
+`>=24.9`, and the installed verified pin is DSH `0.4.0-rc.1`; `scripts/support.json`,
+`scripts/mount-smoke/host.json`, the live CI matrix and the newest `COMPATIBILITY.md` row agree on
+that pin and Node floor. Automatic cleanup remains on by default with the same five
+`worktrees.autoCleanup` keys and defaults; the rc.4 pre-attach preservation warning still applies
+to upgrades from rc.3 or earlier, or to a build not yet attached with the feature, and is recorded
+in the rc.4 notes and both upgrade guides. Once rc.6 writes the append-only ledgers, rollback
+requires restoring a pre-change state backup rather than installing an older binary.
+
+**rc.6 contract surface.** Registered tools stay **3** in the build surface and **2** mounted by
+default: `tower_script` for all five roles, direct tower-only `tower_mode`, and optional direct
+tower-only `tower_reload` only while `tower-hmr` is on. `tower_script` now provides **71** strict
+camelCase methods in **15** namespaces (tower 71, worker 28, reviewer 26, survey 25, survey-sandbox
+25) and adds six tower-only methods: `agent.confirmStop`, `agent.returnForRetry`,
+`agent.releaseWithoutRetry`, `agent.releaseOwnership`, `agent.cancelUnlaunchedAttempt` and
+`agent.resolveLegacy`. Existing `mission.hotEdit`, `mission.planDag`, `mission.schedulerStatus`,
+`mission.update`/`mission.updateMany`, `mission.complete`, `agent.spawn`, `agent.takeover`,
+`agent.interrupt`, `agent.send` and `review.submit` carry the new ownership/snapshot/audit/receipt
+semantics and additive fields. Config stays at **83 keys in 24 sections** (including the five
+nested `worktrees.autoCleanup` booleans and the legacy top-level aliases); visible components stay
+**12**; process-local events stay **28**; durable automatic events stay **16 typed names from 9
+sources**; stable tool error codes stay **60**; blocker/failure codes are now **49** (33 gate,
+15 merge, 3 rebase). `ui.enabled`, scheduler/plan auto-review, forge/PR landing, model routing,
+cwd-only identity and human-authorized `autoGitInit` keep their existing behavior and
+requirements.
+
+**M363 (#444): authoritative plan revisions and replay.** Every accepted `mission.hotEdit` under
+`expectedRevision` compare-and-set advances `plan.revision` once and appends one immutable complete
+revision snapshot with canonical digest and replay metadata to `plan.revisionLog[]`; refused,
+stale or invalid edits consume nothing and append nothing. `mission.planDag` can replay a retained
+revision and reports `available:false` for missing or legacy revisions without fabricating
+history. Edits are future supply for not-yet-started dependency-reachable nodes, supersede old
+pending automatic intents and never rewrite previous snapshots, evidence or history. Evidence:
+`tests/plan-revisions.test.mjs`, `tests/property/plan-revisions.prop.mjs`,
+`tests/property/plan-scheduler.prop.mjs` and the adversarial matrix.
+
+**M364 (#445): frozen scheduler attempts and bound evidence.** A scheduler claim persists a
+scheduler-owned attempt with a non-reused attempt ID, frozen revision, input digest and complete
+input snapshot in the state-locked claim transaction before any Host call; stale or superseded
+intents create no attempt and launch nothing. Re-execution always gets a new attempt and snapshot.
+Review, evidence and landed-merge acceptance bind to the executed
+`(planRevision, inputDigest, attemptId, reviewedCommit)` tuple, so old verdicts stay history but a
+new revision or attempt earns its own evidence and never inherits a clean pass. Evidence:
+`tests/plan-attempt-snapshots.test.mjs`, `tests/property/plan-attempts.prop.mjs`, matrix rows and
+durability properties.
+
+**M365 (#446): manual ownership registration and lifecycle enforcement.** On plan-bearing nodes,
+`agent.spawn`, warm resume and an eligible `agent.send({ wake: true })` register a distinct
+manual-owned attempt with frozen current-revision snapshot and audited acquire before Host launch,
+atomically superseding that node's unclaimed pending scheduler intents; plain steering changes no
+owner. Direct lifecycle or plan-bearing scope patches through `mission.update`/`updateMany` are
+refused with guidance to `mission.hotEdit`, scheduler gates or ownership-aware operations, while
+non-plan legacy manual semantics stay. Manual/taken-over attempts share `spawn.maxLiveWorkers`
+capacity and a transfer frees no slot; gates are never weakened. Evidence:
+`tests/manual-ownership-registration.test.mjs`, `tests/manual-ownership-rework.test.mjs`,
+`tests/manual-ownership-scheduler.test.mjs`, `tests/plan-wake-authority.test.mjs`.
+
+**M366 (#447): live transfer and explicit takeover.** `agent.takeover` transfers a running
+scheduler-owned attempt to manual ownership in place (same attempt ID, worker keeps running, no
+stop/fence/restart) with an audited actor/role/time/call ref/bounded reason and previous→new
+owner record, stopping scheduler advancement for that node only. On an unstarted planned node it
+atomically supersedes unclaimed pending intents and acquires a fresh manual-owned attempt at the
+current revision. Terminal/ineligible targets and worker/reviewer callers are refused without
+writes; a fenced attempt is replaceable only after fresh confirmed stop; non-plan stale-roster
+replacement is unchanged. Evidence: `tests/ownership-transfer.test.mjs`,
+`tests/ownership-lock-scope.test.mjs`, the isolation and capacity matrix rows and properties.
+
+**M367 (#448): fenced stop, first-wins terminal arbitration and automatic return.** On a
+plan-attempt-bound row, `agent.interrupt` persists `fenced` plus fence/action audit and
+cancellation intent under the state lock before requesting Host cancellation; timeout, callback
+return/error or restart never restores mutation rights or confirms stop. Fenced attempts stay
+fenced forever and late worker/reviewer completion, evidence, verdict or merge results are
+quarantine-only with zero effect on node, evidence, merge, ownership or scheduler state. Only the
+current owning unfenced attempt may commit a terminal outcome: first write wins with an immutable
+receipt, identical retries are idempotent no-ops, conflicting outcomes are refused and quarantined.
+Accepted manual completion atomically returns ownership to the scheduler (durable while paused,
+no automatic next step until resume); failure stays held. Evidence:
+`tests/ownership-fence-terminal.test.mjs`, `tests/property/ownership-durability.prop.mjs`, matrix
+rows for worker/reviewer late output and simultaneous terminals.
+
+**M368 (#449): confirmed stop and safe attempt replacement.** The new tower-only
+`agent.confirmStop({ attemptId })` appends immutable confirmed-stop evidence only from a fresh
+authoritative Host subagent-catalog observation bound to that attempt's identity and explicitly
+reporting it inactive; timeout, callback return/error, missing roster/catalog, unreadable catalog,
+restart or the fence alone is refused and writes no confirmation. Confirmation never unfences or
+terminalizes the old attempt; replacement/fresh spawn remains refused until confirmation, then
+receives a new attempt ID, current-revision snapshot and new runtime identity while old records
+stay immutable across edit, replacement and reopen. Fenced identities are not woken automatically.
+Evidence: `tests/ownership-confirmed-stop.test.mjs`, matrix rows for confirmed-stop replacement,
+unreadable catalog/unknown liveness and crash/reopen.
+
+**M369 (#450): explicit failure choices and release controls.** The new tower-only
+`agent.returnForRetry({ attemptId, reason })`, `agent.releaseWithoutRetry({ attemptId, reason })`
+and `agent.releaseOwnership({ attemptId, reason })` (optional `callRef`) apply only to held manual
+attempts after failed/interrupted/cancelled started execution or a fenced attempt with confirmed
+stop. `returnForRetry` appends an audited first-wins action and releases manual ownership so normal
+scheduler dependency/gate/pause/capacity/retry policy decides future admission; it never launches,
+spawns, takes over, clears a pause or gate, or reuses the old attempt ID or evidence.
+`releaseWithoutRetry` releases ownership and parks an active/planned node as paused with a durable
+scheduler barrier against automatic retry across ticks, resume and reopen. `releaseOwnership`
+releases only the ownership claim label without touching lifecycle, tasks, plan, gates, evidence
+or worktree and also records a durable no-auto-retry barrier. A plain release never retries, and
+idempotent duplicates/conflicting or ineligible targets are handled without mutation. Evidence:
+`tests/ownership-manual-choices.test.mjs`, `tests/manual-ownership-rework.test.mjs`,
+`tests/plan-restart-recovery.test.mjs`, the manual-choice matrix rows and properties.
+
+**M370 (#451): restart recovery and unknown liveness.** Recovery derives only from durable
+attempt authority plus fresh observation; unreadable, absent, timed-out or partial Host facts are
+explicit `unknown`, preserving owner, frozen snapshot and capacity with attention and never
+auto-transferring, auto-retrying or declaring death. Scheduler-owned unknown/gone attempts remain
+active scheduler-owned, blocked with attention; unknown manual ownership is retained for explicit
+operator resolution. The new tower-only `agent.cancelUnlaunchedAttempt({ attemptId, reason })`
+resolves only an active current scheduler-owned attempt proven never to have requested a Host
+launch: it records a first-wins terminal `cancelled` receipt and audited action, clears the stale
+claimed pending marker and atomically settles the linked unlaunched runtime row without calling
+the Host or fabricating a death event or runtime identity. Activation intent is persisted before
+every `startActivation`, survives roster rollback, and makes the attempt no longer proven
+unlaunched (blocked/attention). `mission.planDag` and `mission.schedulerStatus` expose
+`stopGates`, recovery observations/derivations and required operator next actions. Evidence:
+`tests/plan-restart-recovery.test.mjs`, `tests/plan-recovery-domain.test.mjs`, matrix rows for
+crash/reopen and unknown/unreadable liveness, durability property `derived or unreadable recovery`.
+
+**M371 (#452): legacy provenance and explicit resolution.** Existing rc.4/rc.5 plan records
+without the new authority metadata remain readable and byte-unchanged, projected read-time as
+`legacy / unknown-provenance`; reading or resolving them creates no synthetic attempt, owner,
+revision, snapshot, confirmed stop, timestamp or evidence. Unresolved legacy active-unowned nodes
+refuse content edits and implicit spawn/automatic takeover. The new tower-only
+`agent.resolveLegacy({ missionId, outcome, reason })` records an explicit operator attestation:
+`stopped` applies the existing active→paused lifecycle (`pauseCause: "user"`), `abandoned`
+applies the existing abandon lifecycle without bypassing its guards or review/merge gates. The
+append-only `plan.legacyResolutions[]` entry is first-wins and audited, same-outcome repeats are
+idempotent with no second audit row or state churn, conflicting outcomes refuse, and the verb by
+itself grants no retry or start. Non-plan legacy records are unchanged. Evidence:
+`tests/plan-legacy-domain.test.mjs`, `tests/plan-legacy-resolution.test.mjs`, the mixed
+legacy/new-cycle adversarial row.
+
+**M372 (#453): complete cycle retention and archive continuity.** Every revision, attempt,
+evidence, ownership/fence/confirmed-stop, quarantine record and terminal receipt of a cycle is
+retained beyond former caps with no rolling trim; pagination and activity rotation never remove
+authority. Campaign close copies the complete hot authority unchanged into an immutable
+`archive/plan-cycles/plan-cycle-N.json` with digest verification and compacts the hot plan to the
+archive pointer; reads hydrate the archive, and a legal hot edit or further execution reloads it
+first, opens the next cycle sequence and continues monotonic revision/attempt sequences without
+losing, renumbering, duplicating or reusing earlier records while archive bytes stay immutable.
+Stale replay is CAS-refused and closed cycles are inert to ticks. Evidence:
+`tests/ownership-archive.test.mjs`, matrix rows for archive close/extension and crash/reopen, and
+durability property `close/archive/reopen/legal extension`.
+
+**M373 (#454): role-separated audit visibility and read-only doctor discrepancies.**
+`mission.planDag` keeps bounded default output; tower/operators may opt in with `auditOffset`/
+`auditLimit` to a complete paged `ownershipAudit` (frozen revisions/digests, owner history,
+ordered acquire/transfer/fence/confirmed-stop/release/return/terminal actions with actor/role/time/
+ref/bounded reason, fence/confirmed-stop source and freshness, quarantine, first terminal receipts
+and required operator action) and replay any retained attempt or revision. Workers/reviewers see
+only their own attempt identity, frozen input snapshot/digest and necessary state, never operator
+audit, other actors' reasons/refs or withdrawn revision snapshots; `mission.schedulerStatus` and
+recovery projections are equivalently role-redacted. Ledgers and projections store bounded
+metadata only: credential/Bearer/raw-prompt/raw-tool-output/transcript/reasoning/report sentinels
+stay out of plan ledgers, role views, activity and doctor, while the established access-controlled
+raw mission completion store is unchanged. `tower.repo.doctor({})` gains the read-only
+`plan-ownership` discrepancy row flagging authority-vs-derived mismatches and required operator
+actions; it never auto-repairs or writes authority from derived data. Evidence:
+`tests/ownership-audit-visibility.test.mjs`, `tests/plan-ownership-doctor.test.mjs`,
+`tests/doctor-ownership.test.mjs`, the role-redaction sentinel matrix row and durability
+properties.
+
+**M374 (#455): adversarial closure, durable properties and test-only CI hardening.** The merged
+closure adds `tests/ownership-adversarial.test.mjs` (13 public-boundary/Host-boundary adversarial
+scenarios over real temporary Git repositories with injectable Host/catalog/clock and fresh
+durable reopen), `tests/property/ownership-durability.prop.mjs` (seven bounded time-domain
+durability properties through the shared `runProperty` harness for PR and long tiers) and
+`docs/architecture/hot-edit-ownership-closure.md` (ADR 0031–0033 and ticket-to-enforcement map,
+matrix, property invariants, nine temporarily applied red-first mutation proofs and restored
+source record, surface/schema/privacy/generated-artifact decisions and final gates). No mutation
+is committed. The measured property inventory in this file was reconciled to sixteen files and
+150 cases by the merged work. Final PR head commits `f7a0c8de` and `8d5442a3` are test-only CI
+hardening: ownership harnesses detach the plugin-created scheduler runtime before `repo.init`
+can arm its fallback timer; the shared facade helper serializes its receipt once instead of
+printing and returning the same large object; the detached-wake helper waits for the
+spawn-outcome wake marker before taking no-write snapshots. Production code is unchanged.
+Evidence: the named matrix/property/closure files, focused suites
+`tests/plan-revisions.test.mjs`, `tests/plan-attempt-snapshots.test.mjs`,
+`tests/manual-ownership-registration.test.mjs`, `tests/manual-ownership-rework.test.mjs`,
+`tests/manual-ownership-scheduler.test.mjs`, `tests/ownership-transfer.test.mjs`,
+`tests/ownership-lock-scope.test.mjs`, `tests/ownership-fence-terminal.test.mjs`,
+`tests/ownership-confirmed-stop.test.mjs`, `tests/ownership-manual-choices.test.mjs`,
+`tests/plan-restart-recovery.test.mjs`, `tests/plan-recovery-domain.test.mjs`,
+`tests/plan-legacy-domain.test.mjs`, `tests/plan-legacy-resolution.test.mjs`,
+`tests/ownership-archive.test.mjs`, `tests/ownership-audit-visibility.test.mjs`,
+`tests/doctor-ownership.test.mjs`, `tests/plan-ownership-doctor.test.mjs`,
+`tests/plan-wake-authority.test.mjs`, `tests/plan-scheduler.test.mjs`,
+`tests/plan-review.test.mjs`, `tests/plan-r424-runtime.test.mjs`, and the full offline/property
+tiers.
+
+**M377 (#470): manual provisioning, the shipped `tower_script` facade, automatic auto-merge and
+every Tower-owned background writer share one per-repository serialization gate.** The rc.6
+pre-release red in `tests/protocol.e2e.test.mjs` (`#290` tower_teardown) and
+`tests/tool-schemas.test.mjs` was reproduced on base `b791aefe` and root-caused to a real
+production race, not a scheduler-only harness artifact: the default-on roster watchdog interval
+recorded observations/progress for a live worker while a manual `tower_spawn` was inside its
+two-phase Git provisioning, advancing the state revision that provisioning later revalidates. With
+a live owner, the default-on scheduler's detached `setTimeout(0)` tick can advance the same window
+and reject the manual spawn with the raw `[tower:stale-base] ... (1 -> 3)` rollback. The first
+M377 repair added the process-local gate (`app/foreground-gate.js`) and the shared Host wrapper
+`host/foreground-work.js`, but review found two shipped-surface defects: the production
+`tower_script` facade boundary still called only `withForegroundCleanup` (so mutating facade calls
+did not acquire the shared foreground section), and `scheduler.autoMerge:true` deadlocked because
+the automatic drain called `tower.merge` from inside its own active background section and
+`beginForeground` waited on that very drain. Round two fixes both at the real boundaries:
+`host/facade-runtime.js` now executes every genuinely mutating facade call through
+`withForegroundWork` (the same shared foreground + cleanup sections as the wrapped tools), and
+`host/job-runtime.js` foreground jobs and direct `app/tower.js` merge/teardown acquire the same
+shared section. The same audit gates the autoGitInit `tower_init` path in `tools/init.js`: because
+authorization opens no Tower before approval, the handler now holds the shared foreground section
+on the newly opened Tower across its bootstrap commit, pending-wake flush and revision read,
+closing known open F205's load-sensitive first-revision race. The gate now runs at most one background section per repository: scheduler drains
+(including automatic worker spawn, reviewer spawn and automatic merge), roster-watchdog passes and
+`host/cleanup-runtime.js` cleanup rounds queue behind the active background writer, while a
+foreground section synchronously skips queued/new writers and waits only for the already-active
+section. A scheduler drain passes its opaque background ownership token to its internal
+`tower.merge`; work already inside that own section does not wait on itself yet remains excluded
+from independent foreground calls and other automatic writers. Deferred scheduler work is
+re-armed after the last foreground section ends, the watchdog retries on its next heartbeat, and
+a deferred cleanup round is re-armed after the fixed debounce window, so nothing is lost. External
+writers still fail closed `stale-base`; ownership/fencing/history invariants are unchanged, and the
+scheduler, watchdog and cleanup remain default-on in production with no new runtime config key.
+The ordinary-host test aggregate keeps explicit `scheduler: false` and `watchdog: false` seams
+beside `cleanup: false`, used by the manually driven `tests/protocol.e2e.test.mjs` and
+`tests/tool-schemas.test.mjs` walks. `tests/spawn-scheduler-race.test.mjs` keeps its three
+load-bearing manual-tool cases (real auto-attached scheduler + fake timers + real Git barrier,
+real watchdog heartbeat during provisioning, and explicit seams vs default-on registration). New
+`tests/foreground-facade-automerge.test.mjs` adds five real shipped-path cases using production
+`registerCoreTowerTools()` and the real `tower_script` VM/facade — never the test-only
+`legacy-registry.mjs` `define()` bridge: (1) a default-on scheduler tick during manual
+`tower.agent.spawn` through `tower_script` parked in real Git provisioning (deferred, then resumes
+to auto-spawn M2 with one manual attempt, no duplicate and no stale-base), (2) a default-on
+roster-watchdog progress pass during real-timer facade provisioning (no revision advance or catalog
+read while foreground is active), (3) a real automatic drain with `scheduler.autoMerge:true` that
+merges a gate-clear mission through the real `Tower.merge` path within a bounded timeout and
+leaves the gate usable afterwards, (4) competing background sections serializing per repository
+with foreground priority skipping queued writers, and (5) an automatic cleanup round queuing behind
+another background writer and running only after it settles.
+
+**Release-preparation checks and measured evidence.** The newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md) records the measured totals on the final rc.6 tip after the
+round-two M377/#470 repair. The final-tip offline totals were produced by a real
+`node scripts/test-shards.mjs --summary <outside-tree file> -- --test-concurrency=1` invocation
+over every `tests/*.test.mjs` file in bounded sequential batches, and the final-tip property totals
+by `node --test tests/property/*.prop.mjs` (same as `npm run test:property`) over every
+`tests/property/*.prop.mjs` file. The raw stdout/stderr logs and structured shard summary stayed
+outside the tracked tree and were used for the dev-only facts JSON. The measured totals, batch
+plan, property totals and pack count live only in the newest COMPATIBILITY row and are deliberately
+not restated here as run-local figures. The real pinned-host `node scripts/mount-smoke.mjs --host-dir <preinstalled throwaway @deepseek-ai/dsh@0.4.0-rc.1> --keep`
+run was rerun on the final repaired rc.6 tree after the changelog, both upgrade guides and this
+evidence block were updated (while this measured row was being filled) and passed on the first
+attempt; its measured output and wrapper wall time are recorded verbatim in the newest row. The
+dev-only `node scripts/release-evidence.mjs --check --facts <outside-tree file>` verifies the
+newest row and this block against structured facts derived from those measured outputs and the
+tree; the facts JSON is not committed.
+
+**Honest diagnostic history.** An earlier raw full bounded offline pass on the first committed
+release-preparation tree (`77bbcfed557b71572c0f39f421c22035e7504fcd`) finished red in batch 7: the
+failing case was `tests/protocol.e2e.test.mjs` `#290 tower_teardown returns counts and one-line
+decisions by default`, which raised retryable `[tower:stale-base] tower state changed while the
+worktree was being created (11 -> 12)` during provisioning. That affected file re-ran green alone
+in the normal environment, and the other batches passed. The red counts from that raw invocation
+are not the final measured counts and are recorded as history in the newest COMPATIBILITY row; a
+separate plain-green full invocation on the release-preparation tree after only measured-history
+wording was amended was the run of record for the earlier preparation. That red was not treated
+as a harmless flake: M377/#470 later reproduced it deterministically on base `b791aefe` and fixed
+the production race with the foreground/background gate and explicit test seams described above.
+A first raw bounded full invocation on the first M377 commit `06ec2da3` also finished red, only in
+batch 10: `tests/types-surface.test.mjs` `types coverage: every root entry point and host module is
+in the shipped runtime set` expected the previous 75-module Host directory count while #470's new
+shipped `host/foreground-work.js` made the real inventory 76. That assertion was updated to record
+76 modules; the production behavior and gate were not weakened. Review of that first repair then
+held M377 on two P1 shipped-surface findings: the production `tower_script` facade bypassed the
+foreground gate (the earlier regression only exercised the test-only legacy `define()` wrapper),
+and enabled `scheduler.autoMerge` self-deadlocked inside its own automatic drain. Before the
+round-two repair, the new `tests/foreground-facade-automerge.test.mjs` was run against the previous
+tip `37688d5c` with the production changes temporarily stashed and finished 5/5 red in one
+deterministic focused invocation: the facade scheduler case failed on the manual facade spawn's
+`stale-base` refusal, the facade watchdog case observed revision `8 !== 6` while the spawn was
+parked (and catalog reads advanced), the real automatic autoMerge drain hit its bounded 5000 ms
+timeout with the merge unpublished, the competing-background gate case saw the second automatic
+writer enter concurrently, and the cleanup case saw `cleanup-start` beside the still-active
+background writer. That red pass is preserved outside the tracked tree and is history only; the
+round-two repair (`41d36ecb`) makes all five pass promptly in the focused run, and all three
+original manual-tool cases still pass. An earlier raw bounded full run on the round-two evidence
+commit `3a8ca3fa` also finished red only in the batch holding `tests/merge-dirty.test.mjs`: its
+`one merge finalizer: app/tower.js carries no duplicate reconciler` static guard still pinned the
+pre-#470 single-argument `withCleanupForeground(() => merge(...))` delegation while
+`app/tower.js` now passes the active scheduler background section's ownership token as its
+optional second argument for reentrant automatic autoMerge. That guard was updated to pin the new
+signature (the same single `app/merge.js` finalizer and foreground guard remain enforced; the
+change weakened no production behavior, assertion threshold or gate), the affected file re-ran
+green alone; the raw red summary is history only. A later raw bounded full run on commit
+`38824bb4` (after that guard fix) finished red only in the batch holding
+`tests/init-authorization.test.mjs`: its approved autoGitInit case observed `result.revision` 0
+instead of the post-wake revision because the pre-existing open F205 race could let the scheduler
+drain consume the pending automatic event while `tower_init`'s `define()` wrapper had authorized
+without a Tower (the newly opened autoGitInit Tower was therefore ungated). `tools/init.js` now
+holds the shared foreground section across that opened Tower's bootstrap commit, pending-wake
+flush and revision read; the known-race file passed alone repeatedly and in focused suites
+afterwards. That raw red summary is history only. The pre-fix failures and diagnostic red runs
+remain history only; a separate plain-green bounded full invocation on the final measured tip
+after this hardening is the run of record for the final structured facts. That plain-green run had no failed or stalled batch, no
+assertion or gate was waived, and the fix weakens neither assertions nor gates.
+
+**Post-measurement test-only CI diagnostic (M378, #470 fallout).** After the rc.6 final-tip
+measurements above, the Linux `test (25)` log of PR #468 (workflow run `52973428729`, job
+`164014744624`) recorded its single failing case at `tests/perf-latency.test.mjs:343`:
+`#240 one diff call reads the state once and keeps the patch reads bounded`, with the failing
+assertion at `tests/perf-latency.test.mjs:356`: `AssertionError: diff loads the state document
+once`, `stateLoads` 2 instead of 1 (the cited line numbers are those of the pre-harness-fix file at
+the measured tip). The cause was test-only: the `makeCtx` harness in `tests/perf-latency.test.mjs`
+called `registerTowerTools(ctx, { deps, cleanup: false })` and omitted the explicit `scheduler: false`
+and `watchdog: false` ordinary-host seams added with #470, so a default-on scheduler tick armed by
+fixture state writes could load state during the counted read. The harness now passes both seams
+beside the preserved `cleanup: false`; the other tool-driving cases in that file all go through the
+same `makeCtx` helper, and the remaining direct `Tower.open`/port-dependency cases mount no Host
+runtime or timers. A local deterministic
+diagnostic that deferred the scheduler's zero-delay tick and released it after `reset(counts)`
+during the counted diff call reproduced the same `stateLoads` 2 instead of 1 on the old harness, and
+the same diagnostic passes once the explicit seams are present (the temporary preloader stayed
+outside the tracked tree). That diagnostic shows the scheduler's zero-delay tick is sufficient to
+reproduce the pollution on the old harness; it does not establish whether the CI failure itself came
+from the scheduler tick or from a watchdog interval. Production core registration keeps the
+scheduler, watchdog and cleanup default-on; no shipped source, production default, assertion threshold or measured count changed,
+and the measured totals in the newest COMPATIBILITY row remain those taken before this harness-only
+change. The CI red is recorded as diagnostic history; no rerun count or CI-green result is claimed.
+
+Other release-preparation checks passed on the final measured tree: `npm run release:prepublish` on the clean
+committed tip (release-check prepublish, support:check, docs:check including placeholder and
+release-evidence guards, every generated-reference check and pack:check), `npm run support:check`
+(package engines/lock, DSH 0.4.0-rc.1 host pin, live CI matrix and newest row agree),
+`npm run docs:check` (`scripts/check-docs.mjs`), every `npm run docs:check:generated*` check
+(errors, tools, facade, config, events, blockers, types, components, locale and shapes
+references), `npm run pack:check`, `npm run architecture:check`, `npm run docs:check:philosophy`,
+`npm run docs:check:components`, `npm run surface:check`, `npm run deny:check`,
+`npm run workflow:check`, `npm run blockers:check`, `npm run shape:audit`, `npm run domain:check`,
+`npm run types:coverage`, `npm run types:strict:check`, and `npm run types:check` (including
+`tsc --noEmit`, strict tsc and declarations). The pack manifest grew by the two new shipped
+modules (`app/foreground-gate.js`, `host/foreground-work.js`) in the first M377 fix and was
+regenerated then with `node scripts/check-pack.mjs --write`; round two added only the new
+regression test file outside the packed manifest and no shipped module, so every count in the
+newest row still matches the final tree. No gate, assertion threshold or test was weakened and no
+generated reference was hand-edited. Known
+environment-only skips are the POSIX-only `TMPDIR`
+guard in `tests/live-harness.test.mjs` on Windows, the optional live GitHub smoke in
+`tests/forge-github-adapter.test.mjs` skipped cleanly whenever `TOWER_FORGE_LIVE` is not exactly
+`1` or `GITHUB_TOKEN` is missing (when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is
+required and asserted; default offline coverage uses fake fetch, fake `gh` and a local bare
+remote), and the optional real-package probe in `tests/preset-allow-rc2.test.mjs` skipped cleanly
+when the 0.3.0-rc.2 `dsh-tools`/`dsh-scope` packages named by `DSH_TOWER_RC2_PACKAGES` are not
+installed (its default offline coverage uses in-process host stubs). The real mount smoke is a
+packed-bundle host boot with no model call or browser; a live-model reviewer round, a plan
+auto-review live-model run, a connected-UI session-panel render or dialog smoke, live GitHub
+branch-protection/checks/push-auth combinations and a locally live POSIX `bash` host smoke were
+not exercised here and remain release-environment verification, not claimed. No CI result is
+claimed.
 
 ### 3.0.0-rc.5 release evidence (2026-12-29)
 

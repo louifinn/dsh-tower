@@ -37,6 +37,7 @@ import { flushPendingAutomaticWakes } from './auto-event-wake.js'
 import { observePlanRecoveryViaHost } from './plan-recovery.js'
 import { recordQuestionAnswer } from './human-answer-events.js'
 import { RESOLVED_REPO_ROOT } from './tool-repo.js'
+import { isForegroundActive, runInBackground, whenForegroundIdle } from '../app/foreground-gate.js'
 
 /** Internal Host scheduler adapter failure data (deferred/refused/attention), never thrown tool codes. */
 const HOST_FAILURES = Object.freeze({ disposed: 'scheduler-disposed', ownerNotLive: 'owner-not-live', mergeUnavailable: 'merge-unavailable', mergeGate: 'merge-gate' })
@@ -56,8 +57,11 @@ export function createSchedulerRuntime(ctx, options) {
     immediate: null,
     fallback: null,
     running: false,
+    pending: false,
     again: false,
     tower: null,
+    foregroundWaiting: false,
+    activeOwner: null,
   }
   /** @type {Map<string, { controller: AbortController, promise: Promise<any> }>} */
   const dialogs = new Map()
@@ -178,7 +182,9 @@ export function createSchedulerRuntime(ctx, options) {
     if (state.disposed) return { ok: false, error: { code: HOST_FAILURES.disposed, message: 'scheduler runtime disposed' } }
     try {
       if (typeof tower.merge !== 'function') return { ok: false, error: { code: HOST_FAILURES.mergeUnavailable, message: 'internal merge use case is unavailable' } }
-      const result = await tower.merge({ missionId: action.missionId })
+      // #470: inside the drain's own background section, pass its ownership
+      // token so the merge never waits on the section that invoked it.
+      const result = await tower.merge({ missionId: action.missionId }, state.activeOwner ? { background: state.activeOwner } : undefined)
       if (result && result.ok === false) {
         const blockers = Array.isArray(result.blockers) ? result.blockers.map((entry) => `${entry.code}: ${entry.detail ?? ''}`).join('; ') : ''
         return { ok: false, error: { code: HOST_FAILURES.mergeGate, message: blocksMessage(blockers, result) } }
@@ -639,8 +645,32 @@ export function createSchedulerRuntime(ctx, options) {
 
   /** @param {any} tower */
   async function drain(tower) {
-    if (state.disposed || state.running || !tower) return
+    if (state.disposed || state.running || state.pending || !tower) return
+    state.pending = true
+    // #470: an automatic drain never commits beside a mutating foreground call
+    // or another automatic background writer. If a foreground call is active,
+    // re-arm once it settles; the durable state write that triggered the tick
+    // is already committed, so nothing is lost.
+    let run
+    try {
+      run = await runInBackground(tower, (owner) => drainPass(tower, owner))
+    } finally {
+      state.pending = false
+    }
+    if (run.ran || run.reason !== 'foreground' || state.disposed || state.foregroundWaiting) return
+    state.foregroundWaiting = true
+    const resume = () => {
+      state.foregroundWaiting = false
+      if (!state.disposed) arm(state.tower ?? tower, 0)
+    }
+    if (isForegroundActive(tower)) whenForegroundIdle(tower, resume)
+    else queueMicrotask(resume)
+  }
+
+  /** @param {any} tower @param {object} [owner] background-section ownership token */
+  async function drainPass(tower, owner) {
     state.running = true
+    state.activeOwner = owner ?? null
     try {
       do {
         state.again = false
@@ -666,6 +696,7 @@ export function createSchedulerRuntime(ctx, options) {
       } while (state.again && !state.disposed)
     } finally {
       state.running = false
+      state.activeOwner = null
     }
   }
 
@@ -711,6 +742,9 @@ export function createSchedulerRuntime(ctx, options) {
     },
     dispose() {
       state.disposed = true
+      state.pending = false
+      state.foregroundWaiting = false
+      state.activeOwner = null
       clearTimers()
       for (const dialog of dialogs.values()) {
         try { dialog.controller.abort(new Error('scheduler runtime disposed')) } catch { /* ignore */ }

@@ -24,6 +24,7 @@ import { runDoctor } from './doctor.js'
 import { createHmrBridge } from './hmr.js'
 import { createJobRuntime } from './job-runtime.js'
 import { createSchedulerRuntime } from './scheduler-runtime.js'
+import { runInBackground } from '../app/foreground-gate.js'
 import { createCleanupRuntime } from './cleanup-runtime.js'
 import { flushAutomaticEventWakes } from './auto-event-wake.js'
 import { requestHumanAcceptance } from './acceptance.js'
@@ -322,10 +323,19 @@ export async function watchdogPass(ctx, options = {}) {
       try {
         const tower = await openTower(repoRoot)
         repoKey = tower.root ?? repoRoot
-        const result = await watchdogTick(ctx, tower, Number(tower.config.spawn?.staleMs) || 0, {
+        // #470: keep a mutating foreground call's provisioning revision stable.
+        // An in-flight pass settles before the foreground call begins; a pass
+        // that starts beside one is skipped for this beat, never half-written.
+        const run = await runInBackground(tower, () => watchdogTick(ctx, tower, Number(tower.config.spawn?.staleMs) || 0, {
           deadlineMs: options.deadlineMs,
           observeDeadlineMs: options.observeDeadlineMs,
-        })
+        }))
+        if (!run.ran) {
+          skipped.push(run.reason)
+          recordObservationTick({ at: repoStartedAt, durationMs: Date.now() - repoStartedAt, repos: 1, skipped: run.reason, failed: 0 }, repoKey)
+          continue
+        }
+        const result = run.value
         facts.parents += Number(result?.parents) || 0
         facts.timedOut += Number(result?.timedOut) || 0
         facts.unfinished += Number(result?.unfinished) || 0
@@ -442,7 +452,10 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // M326 (#263/#267): one Host scheduler runtime per plugin instance, disposed
   // with the plugin. It owns only timers and internal-service adapters; the
   // durable state machine lives in domain/plan + app/scheduler.js.
-  const schedulerRuntime = createSchedulerRuntime(ctx, { getHandlers: () => runtimeState.facadeHandlers })
+  // #470: `scheduler: false` is the explicit ordinary-host test/embedder seam
+  // for suites that drive manual spawning themselves; production composes
+  // registerCoreTowerTools without it and keeps the scheduler default-on.
+  const schedulerRuntime = options.scheduler === false ? null : createSchedulerRuntime(ctx, { getHandlers: () => runtimeState.facadeHandlers })
   runtimeState.schedulerRuntime = schedulerRuntime
   // #408: one Host-owned debounced automatic cleanup runtime per plugin
   // instance, independent of the scheduler and its owner-live gate. Tests and
@@ -455,10 +468,12 @@ export function registerCoreTowerTools(ctx, options = {}) {
   const cleanupRuntime = options.cleanup === false ? null : createCleanupRuntime(ctx, options.cleanupRuntime ?? {})
   runtimeState.cleanupRuntime = cleanupRuntime
   if (typeof ctx.effect === 'function') {
-    ctx.effect(() => () => {
-      schedulerRuntime.dispose()
-      if (runtimeState.schedulerRuntime === schedulerRuntime) runtimeState.schedulerRuntime = null
-    })
+    if (schedulerRuntime) {
+      ctx.effect(() => () => {
+        schedulerRuntime.dispose()
+        if (runtimeState.schedulerRuntime === schedulerRuntime) runtimeState.schedulerRuntime = null
+      })
+    }
     // HMR/plugin teardown cancels every future cleanup timer and aborts safe
     // in-flight work; the runtime is idempotent under repeated disposal.
     if (cleanupRuntime) {
@@ -525,15 +540,19 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // subagents catalog; a missing observation after the confirmation window is
   // marked stale (never silently treated as stopped) and blocks merge via the
   // gate. watchdogTick owns the F73 guards and is tested directly.
-  const watchMs = Math.max(1000, Number(runtimeConfig().mode?.heartbeatMs) || 10000)
-  const timer = setInterval(() => {
-    // #286: every repo, one pass, single-flight. A tick that is still reading
-    // makes the next beat a recorded `in-flight` skip instead of a second
-    // catalog fan-out; a rejected pass is already recorded by watchdogPass.
-    void watchdogPass(ctx).catch(() => {})
-  }, watchMs)
-  timer.unref?.()
-  ctx.effect(() => () => clearInterval(timer))
+  // #470: `watchdog: false` is the explicit ordinary-host test/embedder seam:
+  // no interval is installed and no background progress pass can write state.
+  if (options.watchdog !== false) {
+    const watchMs = Math.max(1000, Number(runtimeConfig().mode?.heartbeatMs) || 10000)
+    const timer = setInterval(() => {
+      // #286: every repo, one pass, single-flight. A tick that is still reading
+      // makes the next beat a recorded `in-flight` skip instead of a second
+      // catalog fan-out; a rejected pass is already recorded by watchdogPass.
+      void watchdogPass(ctx).catch(() => {})
+    }, watchMs)
+    timer.unref?.()
+    ctx.effect(() => () => clearInterval(timer))
+  }
   // M323: the legacy registrars below build the internal command catalog only.
   // define() stores each raw definition in runtimeState.facadeHandlers and
   // registers no Host tool while collectOnly is true.
@@ -721,6 +740,10 @@ export function registerTowerTools(ctx, options = {}) {
   // call. Production composes `registerCoreTowerTools` directly (default-on),
   // and a test opts back in explicitly with `cleanup: true` or the supported
   // runtime options `cleanupRuntime: { now, timers, ... }`.
+  // #470: `scheduler: false` and `watchdog: false` are the matching explicit
+  // ordinary-host opt-out seams for tests that drive manual spawning/merging
+  // from plan nodes themselves. They install no scheduler timer and no
+  // watchdog interval; production core registration keeps both default-on.
   const opts = /** @type {Record<string, any>} */ (options && typeof options === 'object' ? options : {})
   const optIn = opts.cleanup === true || (opts.cleanup !== false && opts.cleanupRuntime !== undefined && opts.cleanupRuntime !== null)
   registerCoreTowerTools(ctx, { ...opts, cleanup: optIn })
