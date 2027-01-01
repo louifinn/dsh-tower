@@ -31,7 +31,7 @@ import { validateState } from '../domain/state.js'
 import { closeTurnInState, reviewerReportCompletedTurn } from './turns.js'
 import { duplicateAttemptTokenError, findAttemptByRequestId, normalizeRequestId, rememberAttemptToken, updateAttemptToken } from './attempt-tokens.js'
 import { isPlanBoundInterruptTarget, linkOperationalAttemptToPlan, linkPlanAttemptChild, restoreClosedPlanAuthorityForOpenAttempts, restoreClosedPlanAuthorityForTargets, settleOperationalPlanAttempt } from './plan-attempt-links.js'
-import { attachManualPlanOwnershipToOperational } from './plan-ownership.js'
+import { attachManualPlanOwnershipToOperational, resolveObservedIdleWakeAttemptsInState } from './plan-ownership.js'
 /** Keep the ledger bounded without ever discarding an attempt still in flight. */
 export const ATTEMPT_HISTORY_LIMIT = 500
 /**
@@ -701,7 +701,7 @@ export function resolveObservedAttempts(state, input = {}) {
     )
     resolved.push(ended)
   }
-  return resolved
+  resolved.push(...resolveObservedIdleWakeAttemptsInState(state, input, now)); return resolved // #423 idle manual wake closure
 }
 
 /**

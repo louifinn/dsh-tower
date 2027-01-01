@@ -258,6 +258,27 @@ hold，绝不循环。运行时在 action 被 claim 时无存活属主则不启�
 所有决策变化和 attention 条件写入有界活动（`type: "scheduler"`；计划编辑 `plan.edit`；审查轮次
 `plan.review`）。未变化的空闲 tick 不写入任何内容。
 
+**全局暂停与手动唤醒（#423）。** `mission.pauseScheduler` 只设置调度门禁
+（`scheduler.workflow.status: "paused"`），停止新的 DAG 工作、审查者与合并启动；绝不暂停、围栏、中断或
+重新分类已经接受的 `agent.send({wake:true})`。接受的 wake 在 Host 投递前登记持久的手动所有 plan
+attempt，并在投递后的 `reconcileWokenTurn` 事务中把节点置为 `active`/有属主。只要 Host 目录证明该
+attempt 存活，重复 attention tick 都保持手动 owner、节点 active 与打开的 wake turn：不产生
+`in-progress-unowned`/`active-unowned` attention、不自动暂停、不启动第二个 worker、不中断、不产生任何调度
+动作；重复的存活 tick 为无操作。目录无法确认存活（idle/unknown/absent）且 attempt 仍 active 时沿用
+#451 失败关闭规则：保留 `owner-preserved unknown` 与 `manual-owner-preserved-liveness-unknown`
+attention，绝不复制。
+
+wake turn 在真实回合结束时关闭：`tower_complete` 以 `completed` 关闭并原子结算手动 attempt 为
+`completed`、归还所有权；显式 interrupt 以 `interrupted` 关闭并围栏绑定的 attempt。手动唤醒不创建运行性
+`state.attempts` 行，因此权威 roster 巡检观察到其绑定行 `inactive`（目录 idle）时，在同一次巡检写入中记录
+普通 report-without-completion 结束：活动的 manually-owned plan attempt 结算为 `terminal`/`failed`
+（仅当 mission 已完成时才是 `completed`），保持 `owner:"manual"` 并呈现真实的 `manual-attempt-held`
+操作者选择 attention，而不是未知存活；打开的 wake turn 以 `died` 关闭并写入非空 `closedAt`。弱
+stale/absent 观测绝不关闭 turn 或结算 attempt（保留 owner-preserved unknown）；重复 idle 巡检、已关闭
+turn 或终态 attempt 的观测均为无操作。对 plan 节点重复调用 `mission.update({status:"active"})` 仍以
+`plan-lifecycle-owned` 拒绝，不追加 notes、activity 或 revision。此关闭仅限持久手动所有的 plan
+attempt；非 plan 遗留 wake turn 保持既有行为。
+
 ## 计划自动审查（#267）
 
 默认 **关闭**：`plan.autoReview.enabled: false` 时计划/spawn 行为完全不变（无待审审查、无门禁、无审查事件；

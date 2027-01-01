@@ -24,6 +24,7 @@ const {
 } = await import('./helpers/manual-ownership-harness.mjs')
 const { validateState } = await import('../domain/state.js')
 const { canonicalPlanDigest } = await import('../domain/plan/revisions.js')
+const { makeTransferHarness, execForAgent } = await import('./helpers/ownership-transfer-harness.mjs')
 
 after(() => removeTemp(home))
 
@@ -61,6 +62,61 @@ async function withHarness(config, fn) {
     disposeHarness(harness)
     removeTemp(harness.root)
   }
+}
+
+async function withTransferHarness(config, fn) {
+  const harness = await makeTransferHarness(config)
+  try {
+    return await fn(harness)
+  } finally {
+    harness.disposeAll()
+    removeTemp(harness.root)
+  }
+}
+
+/** A stopped/ended manual worker on M1 with a globally paused campaign and one accepted wake. */
+async function pausedCampaignWokenWorker(harness) {
+  await planOne(harness, [
+    { title: 'Manual rework node', scope: ['src/a.js'], tasks: ['a'] },
+    { title: 'Independent scheduled node', scope: ['src/b.js'], tasks: ['b'] },
+  ])
+  harness.subagents.setHold(false)
+  const first = await spawn(harness, { missionId: 'M1', reason: 'first manual attempt settles inactive' })
+  assert.equal(first.ok, true, first.output)
+  const settled = await waitForWorkerSettled(harness.tower, 'M1')
+  await waitFor(async () => (await harness.tower.load({ persist: false })).plan.attemptLog[0]?.state === 'terminal', { label: 'first manual attempt terminal' })
+  const paused = await callFacade(harness.tools, 'tower.mission.pauseScheduler({ reason: "campaign paused while a worker is woken manually" })', harness.exec)
+  assert.equal(paused.ok, true, paused.output)
+  let state = await harness.tower.load({ persist: false })
+  assert.equal(state.scheduler.workflow.status, 'paused')
+  assert.equal(state.missions.find((mission) => mission.id === 'M2').status, 'planned')
+  const row = settled.row
+  const woken = await send(harness, {
+    to: row.name,
+    subject: 'rework under a paused campaign',
+    body: 'continue the rework',
+    wake: true,
+    reason: 'operator explicitly resumes the stopped worker while the scheduler is paused',
+  })
+  assert.equal(woken.ok, true, woken.output)
+  assert.equal(woken.fields.deliveries[0].woke, true)
+  assert.equal(woken.fields.deliveries[0].planOwner, 'manual')
+  assert.equal(woken.fields.deliveries[0].planAttemptId, 'plan-attempt-2-M1-worker')
+  state = await harness.tower.load({ persist: false })
+  return { row, woken, state }
+}
+
+/** The woken worker is observed running in both the Host registry and the subagent catalog. */
+function observeWokenWorkerRunning(harness, row) {
+  harness.subagents.setActivity(row.agentId, 'running')
+  harness.liveAgents.set(row.agentId, { id: row.agentId, status: 'running' })
+}
+
+/** The woken worker's turn ends and the authoritative catalog reports it idle. */
+async function observeWokenWorkerIdle(harness, row) {
+  harness.subagents.setActivity(row.agentId, 'inactive')
+  harness.liveAgents.set(row.agentId, { id: row.agentId, status: 'idle' })
+  return harness.tower.sweepRoster({ staleMs: 1000, activity: { [row.agentId]: 'inactive' }, authoritative: true })
 }
 
 test('manual spawn records a distinct manual-owned attempt with frozen input and audit before Host activation', async () => {
@@ -528,6 +584,298 @@ test('warm resume of a stopped worker on a plan node registers a fresh manual-ow
     assert.equal(state.turns.at(-1).planAttemptId, second.attemptId)
     assert.equal(state.roster.find((entry) => entry.name === row.name).planAttemptId, second.attemptId)
     assert.equal(state.roster.find((entry) => entry.name === row.name).state, 'active')
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+  })
+})
+
+test('#423 paused campaign: a manually woken stopped worker keeps ownership past attention ticks, triggers no scheduler action or interrupt, and its authoritative idle observation closes the wake turn truthfully', async () => {
+  await withTransferHarness({ scheduler: { enabled: true, autoMerge: false }, review: { mode: 'off' }, spawn: { maxLiveWorkers: 2 } }, async (harness) => {
+    const { row, state: afterWake } = await pausedCampaignWokenWorker(harness)
+    const firstAttempt = afterWake.plan.attemptLog[0]
+    const wakeAttempt = afterWake.plan.attemptLog[1]
+    assert.equal(wakeAttempt.attemptId, 'plan-attempt-2-M1-worker')
+    assert.equal(wakeAttempt.owner, 'manual')
+    assert.equal(wakeAttempt.state, 'active')
+    assert.equal(wakeAttempt.source, 'manual')
+    assert.equal(wakeAttempt.runtimeRefs.agentId, row.agentId)
+    const wakeTurn = afterWake.turns.find((turn) => turn.planAttemptId === wakeAttempt.attemptId)
+    assert.ok(wakeTurn, 'the accepted wake opened and linked one turn to the manual attempt')
+    assert.equal(wakeTurn.reason, 'wake')
+    assert.equal(wakeTurn.closedAt, null)
+    assert.equal(wakeTurn.outcome, null)
+    let mission = afterWake.missions.find((entry) => entry.id === 'M1')
+    assert.equal(mission.status, 'active', 'the accepted wake cleared the scheduling gate and owns the live node')
+    assert.equal(mission.owner, row.name)
+    assert.equal(mission.ownerGeneration, 2)
+    assert.equal(mission.pauseCause, undefined)
+    assert.equal(afterWake.roster.find((entry) => entry.name === row.name).state, 'active')
+    assert.equal(afterWake.roster.find((entry) => entry.name === row.name).planAttemptId, wakeAttempt.attemptId)
+    assert.equal(afterWake.plan.attemptLog.length, 2)
+    assert.equal(afterWake.scheduler.running.some((run) => run.missionId === 'M1'), false, 'a manual wake is never fabricated into a scheduler-owned run')
+    assert.equal(afterWake.scheduler.needsHuman.some((entry) => entry.missionId === 'M1'), false)
+    assert.doesNotThrow(() => validateState(structuredClone(afterWake)))
+
+    // The worker keeps working longer than the default 30s attention tick.
+    observeWokenWorkerRunning(harness, row)
+    const tickTimes = [30_000, 60_000, 90_000].map((offset) => Date.now() + offset)
+    let firstTick = null
+    for (const now of tickTimes) {
+      const tick = await harness.tick({ now })
+      if (!firstTick) firstTick = tick
+      const state = await harness.tower.load({ persist: false })
+      assert.deepEqual(tick.actions, [], 'a globally paused campaign starts no DAG work')
+      assert.equal((tick.attention ?? []).some((entry) => entry.missionId === 'M1' && /unowned|owner-preserved/.test(String(entry.kind))), false, 'no in-progress-unowned/active-unowned or owner-preserved attention for the live manual wake')
+      assert.equal(state.scheduler.workflow.status, 'paused')
+      assert.equal(state.scheduler.running.some((run) => run.missionId === 'M1'), false)
+      assert.equal(state.scheduler.needsHuman.some((entry) => entry.missionId === 'M1'), false)
+      assert.equal(state.scheduler.blocked.some((entry) => entry.missionId === 'M1'), false, 'the live manual-owned node is not blocked or auto-paused')
+      mission = state.missions.find((entry) => entry.id === 'M1')
+      assert.equal(mission.status, 'active', 'global scheduler pause never auto-pauses the manually woken live worker')
+      assert.equal(mission.pauseCause, undefined)
+      assert.equal(mission.owner, row.name)
+      assert.equal(mission.ownerGeneration, 2)
+      assert.equal(state.missions.find((entry) => entry.id === 'M2').status, 'planned', 'the paused scheduler did not start the independent node')
+      const liveAttempt = state.plan.attemptLog.find((entry) => entry.attemptId === wakeAttempt.attemptId)
+      assert.equal(liveAttempt.state, 'active')
+      assert.equal(liveAttempt.owner, 'manual')
+      assert.equal(liveAttempt.recovery.outcome, 'live')
+      assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).closedAt, null, 'a running turn is not closed by an attention tick')
+      assert.equal(harness.subagents.interrupts.length, 0, 'scheduler attention never interrupts the manually woken worker')
+      assert.equal(harness.subagents.activations.length, 1, 'no second worker is spawned for the node')
+      assert.equal(harness.subagents.sendCalls.length, 1, 'no scheduler steering is sent to the node')
+      assert.equal(state.roster.filter((entry) => entry.role === 'worker').length, 1)
+    }
+    assert.equal(firstTick.changed, true, 'the first live observation records the attempt recovery outcome')
+    const afterFirstLive = await harness.tower.load({ persist: false })
+    const secondLive = await harness.tick({ now: tickTimes[1] + 1000 })
+    assert.equal(secondLive.changed, false, 'a repeated live attention tick is a no-op')
+    assert.equal((await harness.tower.load({ persist: false })).revision, afterFirstLive.revision, 'no revision churn from repeated attention ticks')
+
+    // The worker ends its turn and the authoritative catalog reports it idle.
+    const swept = await observeWokenWorkerIdle(harness, row)
+    assert.deepEqual(swept.idled, [row.name])
+    assert.deepEqual(swept.resolved, [wakeAttempt.attemptId], 'the idle observation resolves the wake-linked manual plan attempt, not a fabricated operational row')
+    let state = await harness.tower.load({ persist: false })
+    const idleRow = state.roster.find((entry) => entry.name === row.name)
+    assert.equal(idleRow.state, 'inactive')
+    const settledAttempt = state.plan.attemptLog.find((entry) => entry.attemptId === wakeAttempt.attemptId)
+    assert.equal(settledAttempt.state, 'terminal')
+    assert.equal(settledAttempt.terminalOutcome, 'failed', 'an idle turn that did not complete the mission is the ordinary report-without-completion ending')
+    assert.equal(settledAttempt.owner, 'manual', 'failure keeps the durable manual owner; there is no silent release or retry')
+    assert.equal(settledAttempt.ownershipHistory.some((entry) => entry.action === 'release'), false)
+    assert.equal(settledAttempt.ownershipHistory.length, 1)
+    assert.equal(settledAttempt.planRevision, wakeAttempt.planRevision)
+    assert.equal(settledAttempt.inputDigest, wakeAttempt.inputDigest)
+    assert.equal(state.plan.attemptLog[0].attemptId, firstAttempt.attemptId, 'the older attempt history is untouched')
+    const closedTurn = state.turns.find((turn) => turn.id === wakeTurn.id)
+    assert.notEqual(closedTurn.closedAt, null, 'the wake turn closes at the real idle observation instead of staying open forever')
+    assert.ok(closedTurn.closedAt >= closedTurn.openedAt)
+    assert.equal(closedTurn.outcome, 'died', 'the established ordinary report ending without mission completion')
+    assert.equal(state.turns.filter((turn) => turn.agentId === row.agentId && turn.closedAt == null).length, 0, 'no turn is left open for the idle worker')
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'active', 'idle closure never pauses or completes the node')
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').owner, row.name)
+    assert.equal(state.scheduler.workflow.status, 'paused')
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').completedAt, undefined)
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+
+    // The next scheduler tick surfaces the truthful operator-held state, never
+    // in-progress-unowned, owner-preserved unknown liveness or an auto-pause.
+    const idleTick = await harness.tick({ now: tickTimes[2] + 30_000 })
+    state = await harness.tower.load({ persist: false })
+    assert.deepEqual(idleTick.actions, [], 'the paused campaign still starts nothing')
+    assert.equal((idleTick.attention ?? []).some((entry) => entry.missionId === 'M1' && /unowned|owner-preserved/.test(String(entry.kind))), false)
+    assert.equal(state.scheduler.needsHuman.some((entry) => entry.missionId === 'M1' && entry.kind === 'manual-owner-preserved-liveness-unknown'), false, 'an idle turn is an ended attempt, not unknown liveness of a live attempt')
+    assert.equal(state.scheduler.needsHuman.some((entry) => entry.missionId === 'M1' && entry.kind === 'manual-attempt-held'), true, 'the failed manual attempt is visibly held for an explicit operator choice')
+    assert.equal(state.scheduler.blocked.find((entry) => entry.missionId === 'M1')?.reason, 'manual-attempt-held')
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'active')
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').pauseCause, undefined)
+    assert.equal(state.scheduler.workflow.status, 'paused')
+    assert.equal(harness.subagents.interrupts.length, 0)
+    assert.equal(harness.subagents.activations.length, 1)
+    const closedAt = state.turns.find((turn) => turn.id === wakeTurn.id).closedAt
+
+    // A repeated idle sweep is a no-op: the terminal attempt and closed turn never churn.
+    const revisionAfterIdle = state.revision
+    const sweepAgain = await observeWokenWorkerIdle(harness, row)
+    assert.deepEqual(sweepAgain.idled, [])
+    assert.deepEqual(sweepAgain.resolved, [])
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.revision, revisionAfterIdle)
+    assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).closedAt, closedAt)
+    assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).outcome, 'died')
+
+    // Repeated idempotent status:'active' updates neither append notes nor bump
+    // state/revision; plan-node lifecycle patches stay refused with guidance.
+    const beforeUpdates = await harness.tower.load({ persist: false })
+    const activityBefore = fs.existsSync(harness.tower.paths.activity) ? fs.readFileSync(harness.tower.paths.activity, 'utf8') : ''
+    for (let index = 0; index < 3; index += 1) {
+      const update = await callFacade(harness.tools, 'tower.mission.update({ missionId: "M1", status: "active" })', harness.exec)
+      assert.equal(update.ok, false)
+      assert.equal(update.fields.code, 'invalid-transition')
+      assert.match(update.output, /plan-bearing|lifecycle|mission\.hotEdit|ownership/i)
+    }
+    const afterUpdates = await harness.tower.load({ persist: false })
+    assert.equal(afterUpdates.revision, beforeUpdates.revision, 'refused idempotent status updates write no revision')
+    assert.equal(afterUpdates.plan.revision, beforeUpdates.plan.revision)
+    const missionAfter = afterUpdates.missions.find((entry) => entry.id === 'M1')
+    const missionBefore = beforeUpdates.missions.find((entry) => entry.id === 'M1')
+    assert.equal(missionAfter.status, 'active')
+    assert.equal(missionAfter.owner, row.name)
+    assert.equal(missionAfter.ownerGeneration, 2)
+    assert.equal(missionAfter.updatedAt, missionBefore.updatedAt)
+    assert.deepEqual(missionAfter.notes ?? [], missionBefore.notes ?? [], 'no redundant status=active note rows are appended')
+    assert.equal((missionAfter.notes ?? []).some((note) => /status=active/.test(String(note))), false)
+    assert.equal(harness.subagents.activations.length, 1)
+    assert.equal(harness.subagents.interrupts.length, 0)
+    const activityAfter = fs.existsSync(harness.tower.paths.activity) ? fs.readFileSync(harness.tower.paths.activity, 'utf8') : ''
+    assert.equal(activityAfter, activityBefore, 'refused idempotent status updates append no activity rows')
+    assert.equal(afterUpdates.scheduler.attentionKeys.some((key) => String(key).includes(`active-unowned:M1`)), false)
+    assert.equal(afterUpdates.scheduler.needsHuman.some((entry) => entry.missionId === 'M1' && /unowned/.test(String(entry.kind))), false)
+    assert.doesNotThrow(() => validateState(structuredClone(afterUpdates)))
+  })
+})
+
+test('#423 paused campaign: a woken manual worker that completes records one completion and closes its wake turn completed; idle observation afterwards changes nothing', async () => {
+  await withTransferHarness({ scheduler: { enabled: true, autoMerge: false }, review: { mode: 'off' }, spawn: { maxLiveWorkers: 2 } }, async (harness) => {
+    const { row } = await pausedCampaignWokenWorker(harness)
+    const workerExec = execForAgent(harness, row.agentId)
+    // A real woken worker reads and acknowledges its inbox before reporting.
+    const read = await callFacade(harness.tools, 'tower.inbox.list({})', workerExec)
+    assert.equal(typeof read, 'object')
+    const ack = await callFacade(harness.tools, 'tower.inbox.ack({})', workerExec)
+    assert.equal(typeof ack, 'object')
+    const task = await callFacade(harness.tools, 'tower.mission.update({ missionId: "M1", taskDone: "a" })', workerExec)
+    assert.equal(task.ok, true, task.output)
+    const worktree = (await harness.tower.load({ persist: false })).missions.find((entry) => entry.id === 'M1').worktree
+    fs.writeFileSync(path.join(worktree.path, 'src', 'a.js'), 'export const a = 42\n')
+    git(worktree.path, ['add', 'src/a.js'])
+    git(worktree.path, ['commit', '-m', 'woken manual rework'])
+    observeWokenWorkerRunning(harness, row)
+    const completed = await callFacade(harness.tools, 'tower.mission.complete({ missionId: "M1", report: "woken manual rework completed", async: false })', workerExec)
+    assert.equal(completed.ok, true, completed.output)
+    let state = await harness.tower.load({ persist: false })
+    const attempt = state.plan.attemptLog.find((entry) => entry.attemptId === 'plan-attempt-2-M1-worker')
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'completed')
+    assert.equal(attempt.state, 'terminal')
+    assert.equal(attempt.terminalOutcome, 'completed')
+    assert.equal(attempt.owner, 'scheduler', 'accepted manual completion atomically returns ownership')
+    assert.equal(attempt.source, 'manual')
+    assert.equal(attempt.ownershipHistory.at(-1).action, 'release')
+    assert.equal(attempt.ownershipHistory.at(-1).previousOwner, 'manual')
+    const turn = state.turns.find((entry) => entry.planAttemptId === attempt.attemptId)
+    assert.equal(turn.reason, 'wake')
+    assert.notEqual(turn.closedAt, null)
+    assert.equal(turn.outcome, 'completed', 'tower_complete closes the wake turn completed in the same write')
+    assert.ok(turn.closedAt >= turn.openedAt)
+    assert.equal(state.turns.filter((entry) => entry.agentId === row.agentId && entry.closedAt == null).length, 0)
+    assert.equal(state.scheduler.workflow.status, 'paused')
+    assert.equal(state.plan.attemptLog.length, 2)
+    const closedAt = turn.closedAt
+
+    // Idle observation after the accepted completion must not rewrite the
+    // terminal attempt, the completed turn or mint another ending.
+    const swept = await observeWokenWorkerIdle(harness, row)
+    assert.deepEqual(swept.resolved, [])
+    state = await harness.tower.load({ persist: false })
+    const afterIdle = state.plan.attemptLog.find((entry) => entry.attemptId === 'plan-attempt-2-M1-worker')
+    assert.equal(afterIdle.state, 'terminal')
+    assert.equal(afterIdle.terminalOutcome, 'completed')
+    assert.equal(afterIdle.owner, 'scheduler')
+    assert.equal(state.turns.find((entry) => entry.id === turn.id).closedAt, closedAt)
+    assert.equal(state.turns.find((entry) => entry.id === turn.id).outcome, 'completed')
+    assert.equal(state.plan.attemptLog.length, 2)
+
+    // A paused campaign schedules nothing; resuming continues from durable
+    // state without rerunning the worker or minting a new worker attempt.
+    const pausedTick = await harness.tick({ now: Date.now() + 30_000 })
+    assert.deepEqual(pausedTick.actions, [])
+    assert.equal(state.plan.attemptLog.length, 2)
+    assert.equal(harness.subagents.activations.length, 1)
+    const resumed = await callFacade(harness.tools, 'tower.mission.resumeScheduler({ note: "resume after paused manual wake completion" })', harness.exec)
+    assert.equal(resumed.ok, true, resumed.output)
+    const resumedTick = await harness.tick({ now: Date.now() + 60_000 })
+    assert.equal(resumedTick.actions.some((action) => action.missionId === 'M1'), false, 'the completed worker node is never rerun or re-advanced automatically under autoMerge off')
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'completed')
+    assert.equal(state.plan.attemptLog.filter((entry) => entry.missionId === 'M1').length, 2, 'M1 keeps exactly its first failed and one completed wake attempt')
+    assert.equal(state.roster.filter((entry) => entry.missionId === 'M1' && entry.role === 'worker').length, 1, 'no replacement worker is created for the completed node')
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+  })
+})
+
+test('#423 paused campaign: an explicit interrupt of the woken manual worker closes its wake turn interrupted and the later idle observation cannot rewrite it', async () => {
+  await withTransferHarness({ scheduler: { enabled: true, autoMerge: false }, review: { mode: 'off' }, spawn: { maxLiveWorkers: 2 } }, async (harness) => {
+    const { row } = await pausedCampaignWokenWorker(harness)
+    observeWokenWorkerRunning(harness, row)
+    const stopped = await callFacade(harness.tools, `tower.agent.interrupt(${JSON.stringify({ to: row.name, reason: 'operator stops the manually woken worker' })})`, harness.exec)
+    assert.equal(stopped.ok, true, stopped.output)
+    let state = await harness.tower.load({ persist: false })
+    const attempt = state.plan.attemptLog.find((entry) => entry.attemptId === 'plan-attempt-2-M1-worker')
+    assert.equal(attempt.state, 'fenced', 'explicit stop fences the manual wake attempt before Host cancellation')
+    assert.equal(attempt.owner, 'manual')
+    const turn = state.turns.find((entry) => entry.planAttemptId === attempt.attemptId)
+    assert.equal(turn.reason, 'wake')
+    assert.notEqual(turn.closedAt, null)
+    assert.equal(turn.outcome, 'interrupted', 'the real interruption closes the wake turn interrupted')
+    assert.ok(turn.closedAt >= turn.openedAt)
+    assert.equal(state.turns.filter((entry) => entry.agentId === row.agentId && entry.closedAt == null).length, 0)
+    assert.equal(state.scheduler.workflow.status, 'paused')
+    assert.equal(harness.subagents.interrupts.length, 1)
+    const closedAt = turn.closedAt
+
+    // The later catalog-idle observation is not an ending for an already fenced
+    // attempt: it must not settle, rewrite the turn or mint a new attempt.
+    const swept = await observeWokenWorkerIdle(harness, row)
+    assert.deepEqual(swept.resolved, [])
+    state = await harness.tower.load({ persist: false })
+    const afterIdle = state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(afterIdle.state, 'fenced')
+    assert.equal(afterIdle.terminalOutcome, 'unknown')
+    assert.equal(state.turns.find((entry) => entry.id === turn.id).closedAt, closedAt)
+    assert.equal(state.turns.find((entry) => entry.id === turn.id).outcome, 'interrupted')
+    assert.equal(state.plan.attemptLog.length, 2)
+    assert.equal(harness.subagents.activations.length, 1)
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+  })
+})
+
+test('#423 a weak stale/absent observation of a woken manual worker keeps owner-preserved unknown and never closes the wake turn', async () => {
+  await withTransferHarness({ scheduler: { enabled: true, autoMerge: false }, review: { mode: 'off' }, spawn: { maxLiveWorkers: 2 } }, async (harness) => {
+    const { row } = await pausedCampaignWokenWorker(harness)
+    observeWokenWorkerRunning(harness, row)
+    // The catalog loses the child entirely and the row is older than the stale window.
+    harness.subagents.state.activity.delete(row.agentId)
+    harness.liveAgents.delete(row.agentId)
+    await editState(harness.tower, (draft) => {
+      draft.roster.find((entry) => entry.name === row.name).spawnedAt = Date.now() - 60_000
+    })
+    const swept = await harness.tower.sweepRoster({ staleMs: 1000, activity: {}, authoritative: true })
+    assert.deepEqual(swept.idled, [])
+    assert.ok(swept.marked.includes(row.name), 'the absent catalog sighting marks the row stale, not idle')
+    assert.deepEqual(swept.resolved, [], 'a weak stale observation never fabricates a wake ending')
+    let state = await harness.tower.load({ persist: false })
+    assert.equal(state.roster.find((entry) => entry.name === row.name).state, 'stale')
+    const attempt = state.plan.attemptLog.find((entry) => entry.attemptId === 'plan-attempt-2-M1-worker')
+    assert.equal(attempt.state, 'active', 'weak liveness keeps the durable manual owner and active attempt (#451)')
+    assert.equal(attempt.owner, 'manual')
+    const turn = state.turns.find((entry) => entry.planAttemptId === attempt.attemptId)
+    assert.equal(turn.closedAt, null)
+    assert.equal(turn.outcome, null)
+
+    // The next tick with unknown liveness keeps the existing owner-preserved
+    // attention path and never interrupts, pauses or duplicates the worker.
+    const tick = await harness.tick({ now: Date.now() + 30_000 })
+    state = await harness.tower.load({ persist: false })
+    assert.deepEqual(tick.actions, [])
+    assert.equal(state.scheduler.needsHuman.some((entry) => entry.missionId === 'M1' && entry.kind === 'manual-owner-preserved-liveness-unknown'), true)
+    assert.equal(state.scheduler.needsHuman.some((entry) => entry.missionId === 'M1' && entry.kind === 'manual-attempt-held'), false)
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'active')
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').pauseCause, undefined)
+    assert.equal(state.scheduler.workflow.status, 'paused')
+    assert.equal(state.turns.find((entry) => entry.id === turn.id).closedAt, null, 'unknown liveness is not an ending')
+    assert.equal(state.plan.attemptLog.find((entry) => entry.attemptId === attempt.attemptId).state, 'active')
+    assert.equal(harness.subagents.interrupts.length, 0)
+    assert.equal(harness.subagents.activations.length, 1)
     assert.doesNotThrow(() => validateState(structuredClone(state)))
   })
 })
