@@ -195,9 +195,47 @@ export async function recoverTornCommitLock(paths, options = {}) {
     return { ...withFacts, reason: 'no-state-lock-proof' }
   }
   const backup = `${lockPath}.recovered-${Date.now()}${process.hrtime.bigint()}`
+  const pendingPath = pendingAuditPath(lockPath)
+  const at = Date.now()
+  const activityFile = paths.activity ?? path.join(paths.dir, 'activity.jsonl')
+  const row = {
+    at,
+    type: 'lock-recovered',
+    lockPath,
+    backup,
+    bytes: facts.bytes,
+    mtime: facts.mtime,
+    automatic: true,
+    pid,
+    text:
+      `recovered torn state commit mutex at ${lockPath} (${facts.bytes} bytes, mtime ${facts.mtime}); ` +
+      `preserved as ${backup}; proof: state lock pid ${proof.pid} (token ${proof.token}) held by this session ` +
+      `and record older than the ${graceMs}ms commit grace`,
+  }
+  // #459 R1: the operator-visible audit row is made durable *with* the move.
+  // The row is written first as a pending intent beside the backup, so a crash
+  // or a failed append after the rename can never lose it: the next state
+  // mutation flushes the intent (see `flushPendingCommitLockAudit`) before it
+  // may commit anything. If the intent itself cannot be written, nothing is
+  // moved and the recovery is declined (the torn record stays in place, so the
+  // mutation fails closed on the ordinary busy refusal).
+  try {
+    await fsp.writeFile(pendingPath, JSON.stringify({ version: 1, lockPath, backup, bytes: facts.bytes, mtime: facts.mtime, activityFile, row }), {
+      encoding: 'utf8',
+      flag: 'wx',
+    })
+  } catch (error) {
+    if (error?.code !== 'EEXIST') await fsp.unlink(pendingPath).catch(() => {})
+    return {
+      ...withFacts,
+      reason: error?.code === 'EEXIST' ? 'audit-pending-exists' : 'audit-pending-failed',
+      error: String(error?.message ?? error),
+    }
+  }
   try {
     await fsp.rename(lockPath, backup)
   } catch (error) {
+    await fsp.unlink(pendingPath).catch(() => {})
     if (error?.code === 'ENOENT') return { ...withFacts, reason: 'missing' }
     return { ...withFacts, reason: 'move-failed', error: String(error?.message ?? error) }
   }
@@ -213,6 +251,7 @@ export async function recoverTornCommitLock(paths, options = {}) {
     } catch {
       // A newer writer owns the path; the moved bytes stay at `backup`.
     }
+    await fsp.unlink(pendingPath).catch(() => {})
     return {
       ...withFacts,
       recovered: false,
@@ -220,26 +259,15 @@ export async function recoverTornCommitLock(paths, options = {}) {
       backup: restored ? null : backup,
     }
   }
-  const at = Date.now()
-  const activityFile = paths.activity ?? path.join(paths.dir, 'activity.jsonl')
-  await appendJsonl(
-    activityFile,
-    {
-      at,
-      type: 'lock-recovered',
-      lockPath,
-      backup,
-      bytes: facts.bytes,
-      mtime: facts.mtime,
-      automatic: true,
-      pid,
-      text:
-        `recovered torn state commit mutex at ${lockPath} (${facts.bytes} bytes, mtime ${facts.mtime}); ` +
-        `preserved as ${backup}; proof: state lock pid ${proof.pid} (token ${proof.token}) held by this session ` +
-        `and record older than the ${graceMs}ms commit grace`,
-    },
-    { phase: 'commit-lock-recovery' },
-  )
+  try {
+    await appendJsonl(activityFile, row, { phase: 'commit-lock-recovery' })
+  } catch (error) {
+    // Never downgrade a post-rename append failure: the backup and the pending
+    // audit intent stay on disk, and the mutation fails closed. The next state
+    // mutation flushes the pending row before it commits anything.
+    throw commitLockAuditPendingError({ error, lockPath, backup, pendingPath, activityFile, bytes: facts.bytes, mtime: facts.mtime })
+  }
+  await fsp.unlink(pendingPath).catch(() => {})
   return {
     ...withFacts,
     recovered: true,
@@ -249,6 +277,131 @@ export async function recoverTornCommitLock(paths, options = {}) {
     holderPid: pid,
     proof: { pid: proof.pid, token: proof.token, stateLockSince: proof.since },
   }
+}
+
+/** Sidecar holding the lock-recovered activity row until it is appended. */
+function pendingAuditPath(lockPath) {
+  return `${lockPath}.audit-pending.json`
+}
+
+/**
+ * #459 R1: the catalogued refusal for a recovery whose mutex was moved to
+ * `backup` but whose operator-visible `lock-recovered` activity row could not
+ * be appended. It is always a thrown error: the mutation must not land until
+ * the pending row is durable in the activity log.
+ */
+function commitLockAuditPendingError({ error, lockPath, backup, pendingPath, activityFile, bytes, mtime }) {
+  const reason = String(error?.message ?? error)
+  return new TowerToolError(
+    'state-io-failed',
+    `the torn state commit mutex at ${lockPath} was moved to ${backup}, but its operator-visible lock-recovered activity row could not be appended to ${activityFile} (${reason}); the state mutation was refused before any document was written, the backup is preserved and the audit row is pending at ${pendingPath}`,
+    {
+      cause: error,
+      retryable: true,
+      nextAction: `retry the same mutation: before committing anything, Tower appends the pending lock-recovered row from ${pendingPath} to ${activityFile} and keeps ${backup} as the auditable backup; if the activity path stays unwritable, free space or fix its permissions first`,
+      details: {
+        reason: 'commit-lock-recovery-audit-pending',
+        phase: 'commit-lock-recovery',
+        lockPath,
+        backup,
+        pendingAuditPath: pendingPath,
+        activityFile,
+        bytes: bytes ?? null,
+        mtime: mtime ?? null,
+        code: error?.code ?? null,
+        stateWritten: false,
+        pending: true,
+      },
+    },
+  )
+}
+
+/**
+ * #459 R1: append a `lock-recovered` activity row left pending by an earlier
+ * automatic recovery and remove the intent. `acquireCommitLock` calls this
+ * before it does anything else, so a mutation whose recovery moved the torn
+ * mutex aside can never commit without the operator-visible row: if the append
+ * still fails, the error is thrown and the mutation fails closed.
+ *
+ * A pending intent whose backup no longer exists records a move that never
+ * happened (crash between writing the intent and the rename, or a restore);
+ * it is dropped without inventing a row, and normal recovery classifies the
+ * mutex again.
+ *
+ * @param {{ dir: string, lock: string, activity?: string, commitLock?: string }} paths
+ * @returns {Promise<object | null>} the appended row, or null when nothing was pending
+ */
+export async function flushPendingCommitLockAudit(paths) {
+  const lockPath = commitLockPath(paths)
+  const pendingPath = pendingAuditPath(lockPath)
+  let text
+  try {
+    text = await fsp.readFile(pendingPath, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw new TowerToolError(
+      'state-io-failed',
+      `cannot read the pending lock-recovered audit at ${pendingPath} (${String(error?.message ?? error)}); no state mutation was attempted and any recovered backup is preserved`,
+      {
+        cause: error,
+        retryable: true,
+        nextAction: `inspect ${pendingPath} and ${lockPath}.recovered-* backups, fix the filesystem error, then retry the mutation`,
+        details: { reason: 'commit-lock-recovery-audit-unreadable', phase: 'commit-lock-recovery', lockPath, pendingAuditPath: pendingPath, code: error?.code ?? null },
+      },
+    )
+  }
+  const corrupt = (detail) =>
+    new TowerToolError(
+      'state-io-failed',
+      `the pending lock-recovered audit at ${pendingPath} is unusable (${detail}); refusing to commit state until it is inspected`,
+      {
+        retryable: false,
+        nextAction: `inspect ${pendingPath} (it should hold the lock-recovered activity row and the .recovered- backup path for ${lockPath}); preserve the backup and report the interrupted recovery`,
+        details: { reason: 'commit-lock-recovery-audit-corrupt', phase: 'commit-lock-recovery', lockPath, pendingAuditPath: pendingPath },
+      },
+    )
+  let pending
+  try {
+    pending = JSON.parse(text)
+  } catch (error) {
+    throw corrupt(`not valid JSON: ${String(error?.message ?? error)}`)
+  }
+  const row = pending?.row
+  const backup = typeof pending?.backup === 'string' && pending.backup.length > 0 ? pending.backup : null
+  if (!backup || !row || row.type !== 'lock-recovered' || row.backup !== backup || row.lockPath !== lockPath) {
+    throw corrupt('missing the lock-recovered row, backup path or lock path')
+  }
+  const activityFile =
+    typeof pending.activityFile === 'string' && pending.activityFile.length > 0
+      ? pending.activityFile
+      : paths.activity ?? path.join(paths.dir, 'activity.jsonl')
+  try {
+    await fsp.stat(backup)
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      // The move never happened: discard the intent and let normal recovery
+      // classify the mutex again.
+      await fsp.unlink(pendingPath).catch(() => {})
+      return null
+    }
+    throw new TowerToolError(
+      'state-io-failed',
+      `cannot inspect ${backup} for the pending lock-recovered audit at ${pendingPath} (${String(error?.message ?? error)}); refusing to commit state`,
+      {
+        cause: error,
+        retryable: true,
+        nextAction: `inspect ${backup} and ${pendingPath}, fix the filesystem error, then retry the mutation`,
+        details: { reason: 'commit-lock-recovery-audit-unreadable', phase: 'commit-lock-recovery', lockPath, backup, pendingAuditPath: pendingPath, code: error?.code ?? null },
+      },
+    )
+  }
+  try {
+    await appendJsonl(activityFile, row, { phase: 'commit-lock-recovery' })
+  } catch (error) {
+    throw commitLockAuditPendingError({ error, lockPath, backup, pendingPath, activityFile, bytes: pending.bytes, mtime: pending.mtime })
+  }
+  await fsp.unlink(pendingPath).catch(() => {})
+  return row
 }
 
 /** The commit-mutex path for `paths`; older paths objects may not carry it. */
@@ -356,16 +509,28 @@ export async function acquireCommitLock(paths, options = {}) {
     try {
       return await recoverTornCommitLock(paths, { ...options, stateLockToken })
     } catch (error) {
+      // #459 R1: a failed recovery is never downgraded into a reason the
+      // mutation can ignore. In particular a post-rename activity-append
+      // failure keeps the backup and the pending audit intent and must stop
+      // this mutation until the row is recorded.
       if (error instanceof TowerToolError) throw error
-      return {
-        recovered: false,
-        reason: 'recovery-error',
-        lockPath,
-        error: String(error?.message ?? error),
-        graceMs: COMMIT_LOCK_TORN_GRACE_MS,
-      }
+      throw new TowerToolError(
+        'state-io-failed',
+        `automatic recovery of the torn state commit mutex at ${lockPath} failed before the mutation could proceed: ${String(error?.message ?? error)}; no state document was written`,
+        {
+          cause: error,
+          retryable: true,
+          nextAction: `retry the mutation; if it keeps failing, confirm no Tower writer is active and inspect ${lockPath} and ${pendingAuditPath(lockPath)}, or run ${COMMIT_LOCK_RECOVERY_CALL} inside tower_script`,
+          details: { reason: 'commit-lock-recovery-error', phase: 'commit-lock-recovery', lockPath, pendingAuditPath: pendingAuditPath(lockPath), graceMs: COMMIT_LOCK_TORN_GRACE_MS },
+        },
+      )
     }
   }
+  // #459 R1: a previous automatic recovery that moved the torn mutex aside but
+  // could not append its operator-visible row left a pending audit intent. It
+  // is flushed before anything else, so no mutation can land without the row;
+  // if the append still fails, this throws and the mutation fails closed.
+  await flushPendingCommitLockAudit(paths)
   // #459: reap a provable torn leftover before waiting on it. A complete record
   // (live or dead PID) is left to the kernel's normal liveness proof.
   /** @type {any} */
@@ -445,6 +610,7 @@ export async function acquireCommitLock(paths, options = {}) {
               bytes: autoRecovery.bytes ?? null,
               mtime: autoRecovery.mtime ?? null,
               holderPid: autoRecovery.holderPid ?? null,
+              error: autoRecovery.error ?? null,
             }
           : { attempted: false, recovered: false, reason: 'no-state-lock-proof' },
       },

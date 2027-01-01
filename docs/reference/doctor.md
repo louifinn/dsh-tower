@@ -232,7 +232,10 @@ commit holder also hold the state lock), no PID recoverable from the torn bytes 
 process, and the record's wall-clock mtime is at least the 5000 ms torn grace old and predates that
 state-lock acquisition. The bad bytes are renamed to a unique numeric `.recovered-<timestamp><tick>`
 backup (never deleted) and one operator-visible `type:"lock-recovered"` activity row records
-`lockPath`, `backup`, `bytes`, `mtime`, `pid` and the proof. A live holder, a parseable record without
+`lockPath`, `backup`, `bytes`, `mtime`, `pid` and the proof. The row is made durable with the move as a pending
+intent beside the backup: if appending it fails, the mutation fails closed with `state-io-failed`
+(`details.reason:"commit-lock-recovery-audit-pending"`, naming the backup and the pending intent) and the next
+state mutation appends the pending row before it may commit anything. A live holder, a parseable record without
 a provable PID, a fresh torn record and any record created after this session took the state lock
 are never auto-reclaimed. After confirming the writer is gone (or stopping it), run
 `tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })` inside `tower_script`; the record is renamed
