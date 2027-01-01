@@ -264,9 +264,9 @@ hold，绝不循环。运行时在 action 被 claim 时无存活属主则不启�
 attempt，并在投递后的 `reconcileWokenTurn` 事务中把节点置为 `active`/有属主。只要 Host 目录证明该
 attempt 存活，重复 attention tick 都保持手动 owner、节点 active 与打开的 wake turn：不产生
 `in-progress-unowned`/`active-unowned` attention、不自动暂停、不启动第二个 worker、不中断、不产生任何调度
-动作；重复的存活 tick 为无操作。目录无法确认存活（idle/unknown/absent）且 attempt 仍 active 时沿用
-#451 失败关闭规则：保留 `owner-preserved unknown` 与 `manual-owner-preserved-liveness-unknown`
-attention，绝不复制。
+动作；重复的存活 tick 为无操作。目录无法确认存活或权威的空闲身份（unknown/absent，或缺少权威 idle 观测的
+stale 行）且 attempt 仍 active 时沿用 #451 失败关闭规则：保留 `owner-preserved unknown` 与
+`manual-owner-preserved-liveness-unknown` attention，绝不复制。
 
 wake turn 在真实回合结束时关闭：`tower_complete` 以 `completed` 关闭并原子结算手动 attempt 为
 `completed`、归还所有权；显式 interrupt 以 `interrupted` 关闭并围栏绑定的 attempt。手动唤醒不创建运行性
@@ -278,6 +278,13 @@ stale/absent 观测绝不关闭 turn 或结算 attempt（保留 owner-preserved 
 turn 或终态 attempt 的观测均为无操作。对 plan 节点重复调用 `mission.update({status:"active"})` 仍以
 `plan-lifecycle-owned` 拒绝，不追加 notes、activity 或 revision。此关闭仅限持久手动所有的 plan
 attempt；非 plan 遗留 wake turn 保持既有行为。
+
+手动唤醒已完成节点上的审查者使用同一套 wake 登记并打开同样的关联 wake turn。其被接受的审查结论只是证据而非
+结束（#461）：结论写入会在仍打开的 turn 上标记 `acceptedReviewId`，同时终态仲裁把手动审查 attempt 结算为
+`completed` 并归还所有权。wake turn 仍在真实结束时关闭：权威 roster 巡检观察到绑定的审查者行 `inactive`
+（目录 idle）时，助手识别已冻结的终态手动来源 wake attempt（终态回执 `ownerAtTerminal: "manual"`），仅在
+`reviewerReportCompletedTurn` 为真时以 `completed` 关闭其关联的打开 wake turn，终态 attempt 本身保持不变。
+重复 idle 巡检为无操作；绝不重开已冻结的 attempt，也不为其编造新的结局。
 
 ## 计划自动审查（#267）
 

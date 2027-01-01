@@ -1078,9 +1078,10 @@ made the worker node `active`/owned, repeated attention ticks while the Host
 catalog proves that attempt live keep the manual owner, active node status and
 open wake turn: no `in-progress-unowned`/`active-unowned` attention, no
 auto-pause, no second worker, no interrupt and no scheduler action. Repeated
-live ticks are no-ops. If the catalog cannot confirm the live identity
-(idle/unknown/absent) while the attempt is still active, the existing #451
-fail-closed rule applies: the durable manual owner stays `owner-preserved
+live ticks are no-ops. If the catalog cannot confirm either a live or an
+authoritative idle identity (unknown/absent, or a stale row without an
+authoritative idle observation) while the attempt is still active, the existing
+#451 fail-closed rule applies: the durable manual owner stays `owner-preserved
 unknown` with `manual-owner-preserved-liveness-unknown` attention and is never
 duplicated.
 
@@ -1101,6 +1102,19 @@ repeated idle sweeps, closed turns or terminal attempts are no-ops. Repeated
 `plan-lifecycle-owned` and appends no notes, activity or revision. This closure
 is scoped to a durable manual-owned plan attempt; non-plan legacy wake turns
 keep their historical behavior.
+
+A manually woken reviewer on a completed node uses the same wake registration
+and opens the same linked wake turn. Its accepted verdict is evidence, not the
+ending (#461): the verdict write marks the still-open turn with
+`acceptedReviewId` while terminal arbitration settles the manual reviewer
+attempt `completed` and returns ownership to the scheduler. The wake turn is
+still closed at the real ending: when an authoritative roster sweep observes
+the bound reviewer row `inactive` (catalog idle), the helper recognises the
+frozen terminal manual-source wake attempt (terminal receipt
+`ownerAtTerminal: "manual"`), closes only its linked open wake turn
+`completed` when `reviewerReportCompletedTurn` is true, and leaves the terminal
+attempt itself unchanged. A repeated idle sweep is a no-op; the frozen attempt
+is never reopened and no new outcome is invented for it.
 
 `ownershipHistory` records the manual acquire action as
 `{action:"acquire", owner:"manual", actor, role, at, ref, reason?}` validated
