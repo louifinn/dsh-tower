@@ -1116,6 +1116,20 @@ frozen terminal manual-source wake attempt (terminal receipt
 attempt itself unchanged. A repeated idle sweep is a no-op; the frozen attempt
 is never reopened and no new outcome is invented for it.
 
+The same truthful closure applies when the completed campaign's plan cycle has
+already been archived. A completed build node stays open until it is merged, so
+the completed-workflow archive is reached after the clean verdict clears the
+review gate and the node is merged (explicitly or by autoMerge), and the next
+scheduler tick completes the workflow, archives the complete authority and
+strips it from hot state. Because a manual wake creates no operational
+`state.attempts` row, the authoritative roster sweep restores and reopens the
+closed cycle's verified archived authority before reconciling attempts whenever
+a roster row bound by a durable `planAttemptId` is authoritatively observed
+idle, or an open wake turn is linked to a durable plan attempt. The idle helper
+then finds the frozen terminal manual reviewer attempt, closes only its linked
+open wake turn `completed`, and leaves the restored terminal attempt
+byte-identical; a repeated idle sweep writes nothing and is a no-op.
+
 `ownershipHistory` records the manual acquire action as
 `{action:"acquire", owner:"manual", actor, role, at, ref, reason?}` validated
 fail-closed on load/write; terminal settlement, runtime links, role-projected

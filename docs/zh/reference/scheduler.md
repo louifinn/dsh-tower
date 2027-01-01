@@ -286,6 +286,14 @@ attempt；非 plan 遗留 wake turn 保持既有行为。
 `reviewerReportCompletedTurn` 为真时以 `completed` 关闭其关联的打开 wake turn，终态 attempt 本身保持不变。
 重复 idle 巡检为无操作；绝不重开已冻结的 attempt，也不为其编造新的结局。
 
+已完成 campaign 的 plan cycle 已归档时，同样的真实关闭仍然成立。已完成的 build 节点在合并前仍视为打开，
+因此 completed workflow 的归档发生在干净的审查结论解除审查门禁、节点被合并（显式或 autoMerge）之后：下一次
+调度 tick 将 workflow 置为 completed、归档完整权威并从热状态剥离。由于手动 wake 不创建运行性
+`state.attempts` 行，权威 roster 巡检在核对 attempt 之前，只要发现绑定持久 `planAttemptId` 的 roster 行被
+权威观测为 idle，或存在关联持久 plan attempt 的打开 wake turn，就会先恢复并重开已关闭 cycle 的已验证归档
+权威。随后 idle 助手找到已冻结的终态手动审查 attempt，仅以 `completed` 关闭其关联的打开 wake turn，并保持
+恢复出的终态 attempt 逐字节不变；重复 idle 巡检不写入任何内容，为无操作。
+
 ## 计划自动审查（#267）
 
 默认 **关闭**：`plan.autoReview.enabled: false` 时计划/spawn 行为完全不变（无待审审查、无门禁、无审查事件；

@@ -25,6 +25,7 @@ const {
 const { validateState } = await import('../domain/state.js')
 const { canonicalPlanDigest } = await import('../domain/plan/revisions.js')
 const { makeTransferHarness, execForAgent } = await import('./helpers/ownership-transfer-harness.mjs')
+const { registerComponent } = await import('../host/capability-registry.js')
 
 after(() => removeTemp(home))
 
@@ -992,6 +993,175 @@ test('#423 manual reviewer wake: an accepted verdict followed by authoritative i
     assert.equal((state.attempts ?? []).some((entry) => entry && entry.planAttemptId === wakeAttemptId), false)
     assert.equal(state.turns.filter((turn) => turn.agentId === reviewerRow.agentId && turn.closedAt == null).length, 0, 'no reviewer turn is left open')
     assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'completed')
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+
+    // A repeated idle sweep is a no-op: no new ending, attempt or revision churn.
+    const revisionAfterIdle = state.revision
+    const closedAt = closedTurn.closedAt
+    const sweepAgain = await harness.tower.sweepRoster({ staleMs: 1000, activity: { [reviewerRow.agentId]: 'inactive' }, authoritative: true })
+    assert.deepEqual(sweepAgain.idled, [])
+    assert.deepEqual(sweepAgain.resolved, [], 'a closed wake turn is never resolved twice')
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.revision, revisionAfterIdle, 'repeated idle observation writes nothing')
+    assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).closedAt, closedAt)
+    assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).outcome, 'completed')
+    assert.equal(JSON.stringify(state.plan.attemptLog.find((entry) => entry.attemptId === wakeAttemptId)), frozenAttempt)
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+  })
+})
+
+test('#423 archived completed campaign: an accepted manual reviewer wake closes its wake turn completed on authoritative idle after the scheduler archived the plan cycle', async () => {
+  await withTransferHarness({ scheduler: { enabled: true, autoMerge: false }, review: { mode: 'required' }, spawn: { maxLiveWorkers: 3 } }, async (harness) => {
+    // The real plugin mounts archive as the tower-archive component row; this
+    // lightweight Host fixture mounts the same row explicitly so the scheduler
+    // tick really archives and strips the completed campaign's plan cycle.
+    registerComponent('tower-archive')
+    // An unpaused campaign with a single build node: completing that node lets
+    // the scheduler complete the workflow and archive/strip the plan cycle.
+    await planOne(harness, [{ title: 'Manual rework node', scope: ['src/a.js'], tasks: ['a'] }])
+    harness.subagents.setHold(false)
+    const first = await spawn(harness, { missionId: 'M1', reason: 'first manual attempt settles inactive' })
+    assert.equal(first.ok, true, first.output)
+    const settled = await waitForWorkerSettled(harness.tower, 'M1')
+    await waitFor(async () => (await harness.tower.load({ persist: false })).plan.attemptLog[0]?.state === 'terminal', { label: 'first manual attempt terminal' })
+    const workerRow = settled.row
+    const wokenWorker = await send(harness, {
+      to: workerRow.name,
+      subject: 'rework the only node of an unpaused campaign',
+      body: 'continue the rework and complete the node',
+      wake: true,
+      reason: 'operator explicitly resumes the stopped worker while the scheduler is active',
+    })
+    assert.equal(wokenWorker.ok, true, wokenWorker.output)
+    assert.equal(wokenWorker.fields.deliveries[0].planOwner, 'manual')
+    const workerExec = execForAgent(harness, workerRow.agentId)
+    const read = await callFacade(harness.tools, 'tower.inbox.list({})', workerExec)
+    assert.equal(typeof read, 'object')
+    const ack = await callFacade(harness.tools, 'tower.inbox.ack({})', workerExec)
+    assert.equal(typeof ack, 'object')
+    const task = await callFacade(harness.tools, 'tower.mission.update({ missionId: "M1", taskDone: "a" })', workerExec)
+    assert.equal(task.ok, true, task.output)
+    let state = await harness.tower.load({ persist: false })
+    const worktree = state.missions.find((entry) => entry.id === 'M1').worktree
+    fs.writeFileSync(path.join(worktree.path, 'src', 'a.js'), 'export const a = 423\n')
+    git(worktree.path, ['add', 'src/a.js'])
+    git(worktree.path, ['commit', '-m', 'manual worker change for archived reviewer wake'])
+    observeWokenWorkerRunning(harness, workerRow)
+    const completed = await callFacade(harness.tools, 'tower.mission.complete({ missionId: "M1", report: "manual worker completed the only node", async: false })', workerExec)
+    assert.equal(completed.ok, true, completed.output)
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'completed')
+    const settledWorkerSweep = await observeWokenWorkerIdle(harness, workerRow)
+    assert.deepEqual(settledWorkerSweep.resolved, [], 'the completed worker wake leaves nothing open for the idle sweep')
+
+    // The unpaused campaign workflow is active on the completed node; no
+    // scheduler tick runs yet, so no scheduler-owned reviewer is dispatched.
+    assert.equal(state.scheduler.workflow.status, 'active')
+    assert.equal(state.plan.cycle?.status, undefined, 'the open campaign still keeps its plan authority hot')
+
+    // A manual reviewer is spawned and settles inactive on the completed node.
+    harness.subagents.setHold(false)
+    const reviewerSpawn = await spawn(harness, { missionId: 'M1', role: 'reviewer', reason: 'manual reviewer that settles before being woken on the completed campaign' })
+    assert.equal(reviewerSpawn.ok, true, reviewerSpawn.output)
+    const spawnedReviewerAttemptId = reviewerSpawn.fields.planAttemptId
+    const settledReviewer = await waitFor(async () => {
+      const current = await harness.tower.load({ persist: false })
+      const row = current.roster.find((entry) => entry && entry.planAttemptId === spawnedReviewerAttemptId)
+      const attempt = current.plan.attemptLog?.find((entry) => entry && entry.attemptId === spawnedReviewerAttemptId)
+      return row && row.state === 'inactive' && attempt && attempt.state === 'terminal' ? { row, attempt } : null
+    }, { label: 'manual reviewer spawn settled inactive on the completed campaign' })
+    const reviewerRow = settledReviewer.row
+    assert.equal(settledReviewer.attempt.terminalOutcome, 'failed')
+    const reviewerExec = execForAgent(harness, reviewerRow.agentId)
+
+    // The operator wakes the stopped reviewer; the completed mission stays
+    // completed and the workflow stays active on the still-unmerged node.
+    const woken = await send(harness, {
+      to: reviewerRow.name,
+      subject: 'manual reviewer wake before the campaign is archived',
+      body: 'review the completed node and submit your verdict',
+      wake: true,
+      reason: 'operator explicitly wakes the stopped reviewer of the completed campaign',
+    })
+    assert.equal(woken.ok, true, woken.output)
+    assert.equal(woken.fields.deliveries[0].woke, true)
+    assert.equal(woken.fields.deliveries[0].planOwner, 'manual')
+    const wakeAttemptId = woken.fields.deliveries[0].planAttemptId
+    state = await harness.tower.load({ persist: false })
+    const wakeAttempt = state.plan.attemptLog.find((entry) => entry.attemptId === wakeAttemptId)
+    assert.equal(wakeAttempt.role, 'reviewer')
+    assert.equal(wakeAttempt.owner, 'manual')
+    assert.equal(wakeAttempt.state, 'active')
+    assert.equal(wakeAttempt.source, 'manual')
+    const wakeTurn = state.turns.find((turn) => turn.planAttemptId === wakeAttemptId)
+    assert.ok(wakeTurn, 'the accepted reviewer wake opened and linked one turn to the manual attempt')
+    assert.equal(wakeTurn.reason, 'wake')
+    assert.equal(wakeTurn.closedAt, null)
+    assert.equal(wakeTurn.outcome, null)
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'completed', 'a manual reviewer wake never reopens the completed mission')
+    assert.equal(state.scheduler.workflow.status, 'active')
+    assert.equal((state.attempts ?? []).some((entry) => entry && entry.planAttemptId === wakeAttemptId), false, 'a manual wake creates no operational attempt row')
+    assert.doesNotThrow(() => validateState(structuredClone(state)))
+
+    // The woken reviewer records an accepted verdict: #461 keeps the turn open
+    // for the real ending while binding arbitration settles the manual attempt
+    // terminal/completed and releases ownership to the scheduler.
+    const verdict = { missionId: 'M1', status: 'clean', merge: 'merge', findings: [], checks: [], decision: 'reviewed the scoped change after the manual wake before archive' }
+    const submitted = await callFacade(harness.tools, `tower.review.submit(${JSON.stringify(verdict)})`, reviewerExec)
+    assert.equal(submitted.ok, true, submitted.output)
+    state = await harness.tower.load({ persist: false })
+    const reviewId = state.reviews.at(-1).id
+    assert.equal(state.reviews.at(-1).reviewerAttemptId, wakeAttemptId)
+    const terminalAttempt = state.plan.attemptLog.find((entry) => entry.attemptId === wakeAttemptId)
+    assert.equal(terminalAttempt.state, 'terminal')
+    assert.equal(terminalAttempt.terminalOutcome, 'completed')
+    assert.equal(terminalAttempt.owner, 'scheduler', 'accepted completion returns ownership')
+    assert.equal(terminalAttempt.terminalReceipt.ownerAtTerminal, 'manual')
+    assert.equal(terminalAttempt.terminalReceipt.role, 'reviewer')
+    const openTurn = state.turns.find((turn) => turn.id === wakeTurn.id)
+    assert.equal(openTurn.closedAt, null, 'the accepted verdict is evidence, not the ending')
+    assert.equal(openTurn.outcome, null)
+    assert.equal(openTurn.acceptedReviewId, reviewId)
+    const frozenAttempt = JSON.stringify(terminalAttempt)
+
+    // The clean verdict clears the review gate. The operator merges the node
+    // (autoMerge is off); the scheduler then completes the campaign and
+    // archives/strips the hot authority before the reviewer's turn ends.
+    const merged = await callFacade(harness.tools, 'tower.mission.merge({ missionId: "M1", async: false })', harness.exec)
+    assert.equal(merged.ok, true, merged.output)
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'merged')
+    const afterMergeTick = await harness.tick({ now: Date.now() + 4000 })
+    assert.equal(afterMergeTick.changed, true)
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.scheduler.workflow.status, 'completed')
+    assert.equal(state.plan.cycle?.status, 'closed', 'the completed campaign archives its plan cycle after the merge')
+    assert.equal(state.plan.attemptLog, undefined, 'the frozen terminal manual reviewer attempt is now only in the archive')
+    assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).closedAt, null, 'the scheduler tick never fabricates the turn ending')
+    assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).outcome, null)
+    assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).acceptedReviewId, reviewId)
+
+    // The reviewer ends its turn and the authoritative catalog reports it idle.
+    harness.subagents.setActivity(reviewerRow.agentId, 'inactive')
+    harness.liveAgents.set(reviewerRow.agentId, { id: reviewerRow.agentId, status: 'idle' })
+    const swept = await harness.tower.sweepRoster({ staleMs: 1000, activity: { [reviewerRow.agentId]: 'inactive' }, authoritative: true })
+    assert.deepEqual(swept.idled, [reviewerRow.name])
+    assert.deepEqual(swept.resolved, [wakeAttemptId], 'the idle observation restores the archived authority and closes the leftover open wake turn of the terminal manual reviewer attempt')
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.plan.cycle?.status, 'open', 'the idle sweep restores the archived authority it had to reconcile')
+    assert.equal(state.roster.find((entry) => entry.name === reviewerRow.name).state, 'inactive')
+    const closedTurn = state.turns.find((turn) => turn.id === wakeTurn.id)
+    assert.notEqual(closedTurn.closedAt, null, 'the successful reviewer wake turn closes at the real idle ending')
+    assert.ok(closedTurn.closedAt >= closedTurn.openedAt)
+    assert.equal(closedTurn.outcome, 'completed')
+    assert.equal(closedTurn.acceptedReviewId, reviewId)
+    const afterAttempt = state.plan.attemptLog.find((entry) => entry.attemptId === wakeAttemptId)
+    assert.ok(afterAttempt, 'the archived terminal attempt is restored for the ledger')
+    assert.equal(JSON.stringify(afterAttempt), frozenAttempt, 'the archived terminal attempt is restored byte-identical and never mutated or reopened')
+    assert.equal((state.attempts ?? []).some((entry) => entry && entry.planAttemptId === wakeAttemptId), false)
+    assert.equal(state.turns.filter((turn) => turn.agentId === reviewerRow.agentId && turn.closedAt == null).length, 0, 'no reviewer turn is left open')
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'merged')
+    assert.equal(state.scheduler.workflow.status, 'completed')
     assert.doesNotThrow(() => validateState(structuredClone(state)))
 
     // A repeated idle sweep is a no-op: no new ending, attempt or revision churn.

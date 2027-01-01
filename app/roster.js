@@ -20,6 +20,7 @@ import { blocker } from '../domain/shapes/blockers.js'
 import { markBlocked } from '../domain/missions/lifecycle.js'
 import { endAttemptInState, reconcileMissionOnDeath, resolveObservedAttempts } from './attempts.js'
 import { restoreClosedPlanAuthority, restoreClosedPlanAuthorityForNodes } from './plan-cycle.js'
+import { isOpenTurn } from './turns.js'
 
 /**
  * #211: stamp the roster rows a use case changed with the revision it just
@@ -496,6 +497,17 @@ export async function recordRosterObservations(tower, { present = [], absent = [
         (Array.isArray(state.plan?.graph?.nodes) && state.plan.graph.nodes.some((node) => node && node.id === row.missionId))
       ))
       if (openBound) await restoreClosedPlanAuthority(tower, state, { now: sweptAt })
+      // #423 R518 F383-2: a manual wake creates no operational state.attempts
+      // row, so an archived closed cycle has no openBound operational attempt
+      // to trigger the restore above. A roster row still bound by a durable
+      // planAttemptId and authoritatively observed idle, or an open wake turn
+      // linked to a durable plan attempt, can carry an unresolved manual wake
+      // attempt (for example a manually woken reviewer whose accepted verdict
+      // left its wake turn open for the real ending). Restore/reopen the
+      // archived authority before the authoritative idle sweep reconciles it.
+      const idlePlanBound = (Array.isArray(state.roster) ? state.roster : []).some((row) => row && row.state === ROSTER_STATE.inactive && typeof row.planAttemptId === 'string' && row.planAttemptId.length > 0 && activity[String(row.agentId ?? '')] === ROSTER_ACTIVITY.inactive)
+      const openWakeLinked = (Array.isArray(state.turns) ? state.turns : []).some((turn) => turn && isOpenTurn(turn) && turn.reason === 'wake' && typeof turn.planAttemptId === 'string' && turn.planAttemptId.length > 0)
+      if (idlePlanBound || openWakeLinked) await restoreClosedPlanAuthority(tower, state, { now: sweptAt })
       // #265: an open attempt is resolved only after the roster states above are
       // settled, so the cause comes from what the authoritative observation
       // proved (inactive/terminal/stale), never from a bare catalog miss.

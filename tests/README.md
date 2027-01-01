@@ -324,7 +324,12 @@ later idle or completion observations are idempotent no-ops. A manually woken re
 verdict leaves its linked wake turn open as evidence while terminal arbitration already settled the manual
 reviewer attempt `completed` (ownership returned to the scheduler); the later authoritative idle observation then
 closes only that wake turn `completed` and leaves the frozen terminal attempt unchanged, with a repeated idle
-sweep as a no-op. Repeated refused `mission.update({status:"active"})` on the plan node appends no notes/activity
+sweep as a no-op. The same closure holds when the campaign's plan cycle has already been archived: after the clean
+verdict clears the gate the node is merged (explicitly or by autoMerge) and the next scheduler tick completes the
+workflow and strips hot plan authority; the authoritative idle sweep restores and reopens the verified archived
+authority for a roster row bound by `planAttemptId` (or an open linked wake turn) before reconciling, then closes
+only the wake turn `completed` with the restored terminal attempt byte-identical and a repeated sweep as a no-op.
+Repeated refused `mission.update({status:"active"})` on the plan node appends no notes/activity
 or revision. Evidence: `tests/manual-ownership-registration.test.mjs` (#423 cases).
 
 **M366 (#447): live transfer and explicit takeover.** `agent.takeover` transfers a running
