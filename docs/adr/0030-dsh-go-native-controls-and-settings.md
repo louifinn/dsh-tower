@@ -1,6 +1,7 @@
 # 0030 — DSH Go native write controls and a dedicated settings panel
 
 - Date: 2026-12-25
+- Device evidence updated: 2026-12-29
 - Status: Accepted
 - Deciders: Tower owner (accepted 2026-12-25; grilling answers 2026-12-25); proposed by mission M336
 - Ref: #371, ADR 0023, ADR 0027
@@ -110,10 +111,11 @@ uncertainties they exercised and leave the gaps listed at the end:
   returning `{"refresh":true}` caused the App to request the panel `view` again about
   10 ms later. The remaining unmeasured point is narrower than the earlier pass: whether
   an already-open panel's visible `actions`/tappables themselves rebuild to stay
-  state-appropriate when data changes. The live probe rendered refreshed values through
-  data-bound text fields, not through a changed action list. A data subscription starts
-  only when a panel is visible, so the overview's two-second refresh bound is a per-open
-  render-time concern, not a background timer while the panel is closed.
+  state-appropriate when data changes. This 2026-12-25 pass rendered refreshed values
+  only through data-bound text fields; the 2026-12-29 report below closes that question.
+  A data subscription starts only when a panel is visible, so the overview's two-second
+  refresh bound is a per-open render-time concern, not a background timer while the
+  panel is closed.
 - **G4 Host settings — read path, atomic multi-field write and stale-revision CAS
   rejection PASS.** In the DSH Go engine `ctx.get('settings')` exists and exposes
   `describe()` and `mutate()`. `describe()` listed about 40 namespaces, including
@@ -131,16 +133,84 @@ uncertainties they exercised and leave the gaps listed at the end:
   values at revision 2. Revisions were monotonic per namespace and the written values
   persisted, so one multi-field form submission can be one atomic Host transaction and a
   stale revision has a typed rejection shape.
-- **G5 Host approval dialog — still BLOCKED.** A disposable probe could not reach a Host
+- **G5 Host approval dialog — not demonstrated in this pass.** A disposable probe could
+  not reach a Host
   `userQuestions` prompt: the paths that raise one need a session cwd change or real
   Tower repository/mission state, which this pass must not touch. App-level permission
   chips and tool cards are not a Host approval question. No evidence yet shows the
   dialog rendering or fail-closed handling of unavailable/declined/cancelled/unanswered
-  channels, so every approval-gated action remains disabled.
+  channels, so every approval-gated action remained disabled after this pass. The
+  2026-12-29 follow-up below records a partial PASS; the unavailable/no-provider path
+  is still unmeasured and approval-gated actions remain disabled.
+
+### Follow-up real-device report: G3 action list, overview feed, G5 dialog (2026-12-29)
+
+The phone-side agent recorded the next probe in
+<https://github.com/louifinn/dsh-tower/issues/371#issuecomment-8182194643>. The same
+DSH Go App **2.3.3** / build **12231739** / bridge **0.5.0** / engine DSH **0.3.0-rc.2**
+(Node 24.22.3), `dsh-tower@3.0.0-rc.1`, locale zh-CN was used. The probes were
+disposable local plugins plus in-memory pass-through tracing; they were removed
+afterwards and changed no Tower source, repository state or config. These remain facts
+about that device and package, not a phone validation of later releases.
+
+- **G3 visible action-list rebuild — PASS.** A probe panel bound one `actions` block's
+  `items` to a whole `data.actions` array emitted every three seconds, alternating
+  between state `off` with the enter action and state `on` with the exit action. The
+  owner confirmed the state text and button label followed the feed. Taps routed to the
+  current bound action id (`enter` after an `off` emission, `exit` after an `on`
+  emission) across repeated cycles. The action list and text updated through data
+  bindings; over the run there were 72 data emits but only 12 `panel-view` requests, and
+  no view re-request was driven by data. The locally accepted and App-verified form is a
+  whole-list `actions.items` binding to `data.actions`; per-item bindings on `label` /
+  `action` were rejected by the local checker and were not tested on the App. An open
+  panel can therefore stay state-appropriate without a view rebuild, closing the former
+  G3 visibility point.
+- **Tower overview production feed — PASS for its live refresh, transition and
+  lifecycle checks.** In-memory pass-through tracing of the live `towerUi.snapshot`
+  service showed the Host called `snapshot({sessionId, limit:20})` every two seconds
+  while the App subscribed, matching `DSH_GO_REFRESH_INTERVAL_MS = 2000`. With both the
+  strip and overview subscribed, two calls appeared per two-second interval; no gap
+  exceeded 3.5 seconds in the recorded 10:07:31–10:12:30Z window, including background
+  and rotation steps. The open panel updated by itself from Tower off to on at the next
+  approximately two-second read, showing revision 509, two missions, two done, zero
+  open/in-progress/executing and ids M2/M1 without reopening. About five seconds in the
+  background, rotation, close and reopen remained normal, and Tower was restored off.
+  Not measured in that pass: switching to another session while the panel is open,
+  disabling the Tower plugin while the panel is open, or the unavailable overview state.
+- **G5 Host approval dialog — PARTIAL PASS.** A disposable model-facing tool invoked the
+  same `ctx.get('userQuestions').ask({ agent: exec.agent, signal: exec.signal, questions
+  })` channel used by Tower approval gates. The App rendered the header, question,
+  `detail` and two options; choosing allow returned `selected:["允许"]` and choosing
+  reject returned `selected:["拒绝"]`, so caller-visible answers were distinguishable
+  labels rather than indices. When the owner declined a follow-up question, the engine
+  returned `UserQuestionError` with `code:"ASK_CANCELLED"` and the tool result had
+  `isError:true`; a declined question cannot be read as approval. No separate approval
+  presentation was needed for the Tower-style question. The
+  service-unavailable/no-provider path was not triggered: this device always exposed
+  `userQuestions`, so that composition-level failure remains covered by code and tests
+  rather than by an on-device observation. The render, accept, reject and cancel paths
+  are verified; unavailable/no-provider and other non-decision channels not exercised by
+  this report remain unmeasured, so approval-gated controls stay disabled.
+- **Other limits recorded by the report.** Still unmeasured on device are EN-locale
+  manifest rendering (only zh-CN was examined), `session.tab` as a distinct placement,
+  and the candidate-only omitted slots (`composer.tools`, `session.actions`,
+  `message.actions`, `turn.note`, denied rows). None blocks the first slice. The
+  missing `userQuestions` unavailable-path evidence is the remaining G5 limit for later
+  approval-gated controls, none of which is in the first slice.
 
 ### Owner decisions (grilling answers and acceptance, 2026-12-25)
 
-The Tower owner accepted this ADR on 2026-12-25 after the grilling answers below. Acceptance settles the design authority and staging in this record; it does not implement or enable any native write. Implementation of the first slice remains subject to the remaining real-device checks recorded in this ADR. These decisions are settled:
+The Tower owner accepted this ADR on 2026-12-25 after the grilling answers below.
+Acceptance settles the design authority and staging in this record; it does not implement
+or enable any native write. The first slice's required real-device mechanisms now have
+evidence: G1 scope binding, G2 bound view-v2 controls, G3 state-appropriate live action
+lists and the overview production feed, and G4 Host settings read and atomic CAS write.
+Failed-handler diagnostics and explicit carriage of the rendered base-revision form field
+were not separately observed and remain implementation test obligations. G5 verified
+rendering and accept/reject/cancel, but unavailable/no-provider and other channels not
+exercised remain unmeasured on device, so approval-gated later controls stay disabled.
+The first slice is therefore ready for implementation under these decisions; none of it
+exists or is enabled yet. These decisions are settled:
 
 1. Plan the complete write-control surface in this ADR and implement in slices. The first
    slice is only **mode enter/leave** plus a **dedicated native settings panel**. No write
@@ -334,11 +404,13 @@ this mission.
    and 13: its handler returns only `open: 'panel:tower-settings'` and changes no Tower,
    mode or Host-settings state. The view must not present an action that is wrong for the
    current state. The App probe proved that data-bound field values can repaint live
-   while a panel stays open, but it did not prove that a panel's visible `actions` rebuild
-   when data changes. How an open panel's actions remain state-appropriate — data-bound
-   visibility, a view rebuild on data change, or another confirmed mechanism — is still
-   the open G3 visibility point. If App 2.3.3 can only render one static action list for
-   the panel's lifetime, the mode buttons do not ship in this form.
+    while a panel stays open. The 2026-12-29 follow-up then proved the live mechanism:
+    build a whole `data.actions` array from the authoritative state and bind the
+    `actions` block's `items` to it. The owner saw the button label follow state, and taps
+    reached the current bound action id without a view rebuild. Use that verified
+    whole-list binding. If a runtime or capability set cannot supply this
+    state-appropriate action update, the mode buttons must not ship in a form that could
+    display an action wrong for the actual state; fail closed to no mode action.
 9. **Reuse the human session-mode path, not the model tool.** The implementation factors
    the human transition semantics out of the `/tower on|off` command handler into a
    shared Host entry point used by both the command and the native handler. For a native
@@ -409,7 +481,7 @@ this mission.
     its writable controls do not ship. Manifest text is bilingual and mirrored in the
     English and Chinese bundle strings; the manifest stays within the 16 KiB manifest
     bound.
-14. **View v2 form only after the phone probe; otherwise read-only fallback.** The
+14. **Capability-driven view-v2 form with a read-only fallback.** The
    settings view is a pure capability-driven builder. It emits a v2 root using only the
    v2 `toggle`, `select`, `number`/`stepper` and `form` controls (plus ordinary read-only
    layout/text) when the App caps advertise the required components. The 2026-12-25
@@ -635,12 +707,18 @@ this mission.
     `allowAgentControl` or `userQuestions` requirement; no new approval requirement is
     invented for it. If the implementation cannot bind trustworthy scope and confirmed
     reason, takeover stays disabled. It is not part of the first slice.
-27. **Approval-gated controls stay disabled until the Host dialog is proven.** Review
-    decisions, artifact acceptance, plan human handling (pass/revise/reject), autoGitInit
-    authorization, rule editing, ownership-transfer model gates and any similar human
-    gate never ship natively until phone gate G5 proves `userQuestions` renders in the App
-    and that unavailable, declined, cancelled, aborted or unanswered channels fail closed
-    with zero side effects (existing `approval-unavailable`/`approval-declined`). They
+27. **Approval-gated controls stay disabled until the Host approval contract is
+    proven.** Review decisions, artifact acceptance, plan human handling
+    (pass/revise/reject), autoGitInit authorization, rule editing, ownership-transfer
+    model gates and any similar human gate never ship natively until gate G5 proves
+    `userQuestions` renders in the App and that unavailable, declined, cancelled,
+    aborted or unanswered channels fail closed with zero side effects (existing
+    `approval-unavailable`/`approval-declined`). The 2026-12-29 report observed
+    rendering, distinguishable accept/reject answers and cancellation mapped to
+    `ASK_CANCELLED`. It did not trigger the service-unavailable or no-provider path, and
+    abort/unanswered channels beyond that observation were not newly established.
+    Approval-gated actions therefore remain disabled natively, and any later enablement
+    needs the missing zero-side-effect evidence established and accepted first. They
     must go through the existing Host gate and answers; a native action may at most ask
     the Host gate to run, never synthesize, pre-select, replay or auto-approve an answer.
     None is in the first slice.
@@ -733,7 +811,7 @@ this mission.
   `command`/`insert`/`pending` for writes, response-is-hint re-read behavior, handler
   throw containment, disposal, reload and late-callback safety.
 - **Real-device gates (follow-up probes from the #371 intake comment) — status after the
-  2026-12-25 device pass**:
+  2026-12-25 and 2026-12-29 device reports**:
   - **G1 callback/scope — PASS.** Two-argument `(scope, event)` delivery, only
     `scope.sessionId` present and equal to the opening session, `locale` and value
     presence, and both confirm outcomes were observed. Gesture metadata is absent and
@@ -746,17 +824,25 @@ this mission.
     editable values. Failed-handler diagnostics and explicit report of the rendered
     revision field were not separately observed; they remain test obligations, and
     where a required mechanism cannot be shown available the view degrades to read-only.
-  - **G3 entry, live feed, refresh, background and rotation — PASS; live action-list
-    rebuild still open.** Two static composer actions rendered two capsules and opened
+  - **G3 entry, live feed, refresh, background, rotation and visible action list — PASS.**
+    Two static composer actions rendered two capsules and opened
     two distinct panels; an overview action handler returning `open: 'panel:entry-b'`
     switched panels. This admits the settings panel's second-composer-action entry and
     the verified handler-open fallback. A data-callback feed began only on open, pushed
     once per second through data-bound text fields, kept running through backgrounding
     and rotation without a subscription storm, and a handler returning `refresh:true`
-    caused the view to be re-requested about 10 ms later. What remains unmeasured is
-    whether visible `actions` themselves rebuild from changed data while the panel stays
-    open; the live probe covered fields, not tappables. Mode buttons still must not ship
-    in a form whose visible actions cannot be state-appropriate.
+    caused the view to be re-requested about 10 ms later. The 2026-12-29 probe then bound
+    an `actions` block's `items` to a whole `data.actions` array that alternated with the
+    state. The owner saw the button label follow state, taps routed to the current bound
+    enter/exit id across repeated cycles, and no data emission required a view
+    re-request. Mode buttons must use that verified whole-list binding when available;
+    per-item bindings are not verified, and a form that cannot keep actions
+    state-appropriate must not ship mode buttons. Separately, the Tower overview's own
+    production feed was traced calling `towerUi.snapshot` every two seconds while
+    subscribed, updating an open panel from off to on at the next read without reopen,
+    and continuing through backgrounding, rotation and close/reopen. Switching to
+    another session with the panel open, disabling the plugin while open, and the
+    unavailable overview state were not measured.
   - **G4 Host settings under DSH Go — PASS, including atomic multi-field save and typed
     stale-revision rejection.** `ctx.get('settings').describe()` listed `tower-host` at
     revision 0; writes from a panel handler persisted in `cordis.patch.yml`; writes
@@ -766,43 +852,61 @@ this mission.
     `code: "SETTINGS_CONFLICT"` carrying `expected`/`actual`. Multi-field saves are
     admitted as one atomic transaction under decision 21; any unavailable
     service/descriptor still renders read-only.
-  - **G5 Host approval dialog — OPEN.** A disposable probe could not reach
-    `userQuestions`; rendering, unavailable and declined/cancelled/unanswered
-    fail-closed behavior remain unproven. Every approval-gated later control stays
-    disabled; never auto-approve.
+  - **G5 Host approval dialog — PARTIAL PASS.** The 2026-12-25 probe could not reach
+    `userQuestions`; the 2026-12-29 disposable tool called the same
+    `userQuestions.ask({ agent, signal, questions })` channel Tower uses. The App rendered
+    the question, detail and two options; allow and reject returned distinguishable
+    selected labels, and owner decline produced `UserQuestionError` / `ASK_CANCELLED`
+    with an error tool result, not approval. Service-unavailable/no-provider was not
+    triggered on that device, and abort/unanswered paths beyond the observed
+    cancellation were not newly established. Every approval-gated later control
+    therefore stays disabled natively; missing zero-side-effect evidence and code/tests
+    must be accepted before any separate enablement, and never auto-approve.
 - **Not claimed by this record**: this ADR remains design-only. The device probes above
   added no runtime tests to this repository, and no implementation, manifest entry,
   handler, view or Tower settings write exists yet.
 
-## Problems and open gates
+## Problems and remaining evidence limits
 
-- The 2026-12-25 probes demonstrated `(scope, event)` binding, typed and bound view-v2
-  controls inside a form, two composer-action entry points plus handler-returned panel
-  `open`, Host settings read and atomic multi-field write with typed stale-revision
-  conflict, a lazy live panel data feed, working `refresh`, and background/rotation
-  continuation. Still open are whether an already-open overview's visible `actions`
-  rebuild to reflect mode changes, the Tower overview's own production feed behavior on
-  device, and the `userQuestions` render/fail-closed path. The admitted first-slice
-  limits follow those gaps: multi-field settings saves may use the verified atomic
-  single `mutate`, bound controls and the settings entry are admitted; mode buttons only
-  if their visible action list can be state-appropriate; all approval-gated actions stay
-  disabled.
+- The 2026-12-25 and 2026-12-29 device reports together verify the mechanisms required by
+  the first slice: `(scope, event)` binding, typed bound view-v2 controls in a form, two
+  composer-action entries and handler-returned `open`, state-appropriate live mode
+  actions through a whole `data.actions` list bound to `actions.items`, the Tower
+  overview's own production feed rereading every two seconds and updating across mode
+  changes, Host settings read and atomic CAS write with typed stale-revision conflict,
+  and `refresh` plus background/rotation continuation. The first slice is ready for
+  implementation, subject to its deterministic tests and the ordinary review/merge
+  gates; this record still implements nothing.
+- G5 provides partial evidence only: rendering, distinct accept/reject answers and
+  cancellation as `ASK_CANCELLED` were observed; service-unavailable/no-provider and
+  other abort/unanswered fail-closed paths were not exercised on device. All
+  approval-gated later controls remain disabled natively and are outside the first
+  slice; their separate enablement must first establish and accept the missing
+  zero-side-effect evidence. Market rollout, compatibility distribution and the
+  candidate omitted slots are tracking/owner follow-ups on #371, not v1 implementation
+  prerequisites.
 - `settings.items` is advertised but unusable as an editable settings UI on this App
   build. It may change in a later App release, but this decision deliberately does not
   depend on it and uses a dedicated panel.
-- The App's generic data feed was verified live while visible, through background and
-  rotation, and `refresh` was verified; the Tower overview's own production feed and
-  action-list rebuild while open remain implementation/device-check items. Reopen or
-  reconnect re-reads truth, and a panel must not rely on a literal input value or client
-  copy for displayed settings.
-- The desktop rc.3 release does not change the observed App 2.3.3 facts and was not
-  phone-tested. Market rollout is out of scope here: the App market still showed
+- The generic panel live feed, `refresh`, background and rotation were verified; the
+  overview production feed and live action list were subsequently verified on the
+  product surfaces. Still unmeasured on device are session switching while a panel
+  stays open, plugin disable while open, the unavailable overview state, EN-locale
+  manifest rendering, `session.tab` as a distinct placement, and the omitted candidate
+  slots. None is a first-slice implementation prerequisite. Reopen or reconnect re-reads
+  truth, and a panel must not rely on a literal input value or client copy for displayed
+  settings.
+- All device evidence above is from the named App/build/bridge/engine and
+  `dsh-tower@3.0.0-rc.1`; later desktop or package releases were not thereby phone-tested.
+  The desktop rc.3 release did not change those App 2.3.3 facts. Market rollout is out
+  of scope here: the App market still showed
   `dsh-tower 2.12.0` without an adapted marker during the report while the device ran an
   installed `3.0.0-rc.1`; that remains tracked separately on #371.
 
 ## Consequences
 
-- Once a later implementation slice passes the gates, a DSH Go user can enter or leave
+- With the first-slice device mechanisms verified, the next implementation slice can
+  add native behavior for a DSH Go user to enter or leave
   Tower mode with a human-authorized tap and edit seven reviewed settings from a
   dedicated native panel without editing files or opening Web. Until then the shipped
   read-only release remains unchanged and this ADR commits no code.
@@ -823,9 +927,11 @@ this mission.
   approvals, spawn, merge/landing, interrupt, teardown, scheduler, rule edits and admin
   helpers are not natively available; users still need Web or host tools for them.
 - Correctness depends on the Host settings service existing in the DSH Go engine, on
-  action-list refresh being verifiable, and on the App's approval channel for any later
-  approval-gated control. If any gate fails, the dependent capability stays unavailable
-  rather than weakening authority, truth or security.
+  using the verified whole-list action binding and live overview feed rather than
+  assuming a static button list stays correct, and on the Host approval channel for
+  any later approval-gated control. If a required runtime mechanism is unavailable,
+  the dependent capability stays unavailable rather than weakening authority, truth
+  or security.
 - The staged inventory creates a maintenance obligation: each later slice must revisit
   approval, idempotency, observability, any explicit audit design and device evidence through the same
   gateway. The security boundary remains UI authorization plus existing Tower/Host
