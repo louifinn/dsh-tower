@@ -201,6 +201,173 @@ test('role bindings: allowed methods visible, forbidden/unknown absent yet stabl
   assert.equal(workerPreempt.error?.code, 'not-authorized')
 })
 
+test('namespace language operations: String/coercion/JSON/reflection never dispatch facade RPCs (#469)', async () => {
+  const knownMethods = FACADE_METHOD_NAMES
+  const namespaces = ['repo', 'mission', 'agent', 'inbox', 'review', 'finding', 'verify', 'test', 'job', 'lock', 'rule', 'batch', 'lease', 'import']
+  const component = (id) => id === 'tower-tests'
+  const allowed = methodsForRole('tower', component)
+  const dispatched = []
+  const dispatch = async (method) => {
+    dispatched.push(method)
+    const access = checkFacadeAccess(method, 'tower', component)
+    if (!access.ok) { const error = new Error(access.message); error.code = access.code; throw error }
+    return { ok: true, output: 'ok', fields: {} }
+  }
+  const probeCode = [
+    'const v = tower.verify',
+    'const t = tower.test',
+    'const vr = tower.verify.run',
+    'const tr = tower.test.run',
+    'const results = {',
+    '  verify: String(v),',
+    '  test: String(t),',
+    '  verifyRunType: typeof vr,',
+    '  testRunType: typeof tr,',
+    '  verifyRunString: String(vr),',
+    '  testRunString: String(tr),',
+    '  template: `${v}`,',
+    '  concat: v + "",',
+    '  locale: v.toLocaleString(),',
+    '  primitive: v[Symbol.toPrimitive]("string"),',
+    '  numberIsNaN: Number.isNaN(Number(v)),',
+    '  valueOfSame: v.valueOf() === v,',
+    '  json: JSON.stringify(v),',
+    '  jsonNested: JSON.stringify({ verify: v, test: t }),',
+    '  jsonMethod: String(JSON.stringify(vr)),',
+    '  thenType: typeof v.then,',
+    '  toJSONType: typeof v.toJSON,',
+    '  inspectType: typeof v.inspect,',
+    '  constructorType: typeof v.constructor,',
+    '  prototypeType: typeof v.prototype,',
+    '  protoType: typeof v.__proto__,',
+    '  tag: Object.prototype.toString.call(v),',
+    '  verifyKeys: Object.keys(v).sort().join(","),',
+    '  testKeys: Object.keys(t).sort().join(","),',
+    '  hasRun: "run" in v,',
+    '  hasToString: "toString" in v,',
+    '  ownToStringDescriptor: Object.getOwnPropertyDescriptor(v, "toString") === undefined,',
+    '  hasOwnRun: v.hasOwnProperty("run"),',
+    '  hasOwnToString: v.hasOwnProperty("toString"),',
+    '  enumerableRun: v.propertyIsEnumerable("run"),',
+    '  isPrototype: v.isPrototypeOf({}),',
+    '  assignedKeys: Object.keys(Object.assign({}, v)).sort().join(","),',
+    '  spreadKeys: Object.keys({ ...v }).sort().join(","),',
+    '  awaitedSame: false,',
+    '  promiseSame: false,',
+    '}',
+    'const awaited = await v',
+    'results.awaitedSame = awaited === v',
+    'results.promiseSame = (await Promise.resolve(t)) === t',
+    'return JSON.stringify(results)',
+  ].join('\n')
+  const probe = await runVmProgram({ code: probeCode, timeoutMs: 5000, allowedMethods: allowed, knownMethods, namespaces, dispatch })
+  assert.equal(probe.error, undefined, `namespace language probe must not fail: ${JSON.stringify(probe.error)}`)
+  const observed = JSON.parse(probe.output[0].text.trim())
+  assert.equal(observed.verify, 'tower.verify')
+  assert.equal(observed.test, 'tower.test')
+  assert.equal(observed.verifyRunType, 'function')
+  assert.equal(observed.testRunType, 'function')
+  assert.match(observed.verifyRunString, /^async\b/)
+  assert.match(observed.testRunString, /^async\b/)
+  assert.equal(observed.template, 'tower.verify')
+  assert.equal(observed.concat, 'tower.verify')
+  assert.equal(observed.locale, 'tower.verify')
+  assert.equal(observed.primitive, 'tower.verify')
+  assert.equal(observed.numberIsNaN, true)
+  assert.equal(observed.valueOfSame, true)
+  assert.equal(observed.json, '{}')
+  assert.equal(observed.jsonNested, '{"verify":{},"test":{}}')
+  assert.equal(observed.jsonMethod, 'undefined')
+  for (const key of ['thenType', 'toJSONType', 'inspectType', 'constructorType', 'prototypeType', 'protoType']) {
+    assert.equal(observed[key], 'undefined', `${key} stays absent from the namespace`)
+  }
+  assert.equal(observed.tag, '[object Object]')
+  assert.equal(observed.verifyKeys, 'record,run')
+  assert.equal(observed.testKeys, 'run')
+  assert.equal(observed.hasRun, true)
+  assert.equal(observed.hasToString, false)
+  assert.equal(observed.ownToStringDescriptor, true)
+  assert.equal(observed.hasOwnRun, true)
+  assert.equal(observed.hasOwnToString, false)
+  assert.equal(observed.enumerableRun, true)
+  assert.equal(observed.isPrototype, false)
+  assert.equal(observed.assignedKeys, 'record,run')
+  assert.equal(observed.spreadKeys, 'record,run')
+  assert.equal(observed.awaitedSame, true)
+  assert.equal(observed.promiseSame, true)
+  assert.deepEqual(dispatched, [], 'language operations never reach the facade dispatcher')
+  assert.equal(dispatched.includes('verify.toString') || dispatched.includes('test.toString'), false)
+  // A genuine unknown operation is still dispatched and refused as unknown-method.
+  const unknownDispatched = []
+  const unknown = await runVmProgram({
+    code: `return await tower.test.nonexistent({})`,
+    timeoutMs: 5000,
+    allowedMethods: allowed,
+    knownMethods,
+    namespaces,
+    dispatch: async (method) => {
+      unknownDispatched.push(method)
+      const access = checkFacadeAccess(method, 'tower', component)
+      if (!access.ok) { const error = new Error(access.message); error.code = access.code; throw error }
+      return { ok: true }
+    },
+  })
+  assert.equal(unknown.error?.code, 'unknown-method')
+  assert.deepEqual(unknownDispatched, ['test.nonexistent'])
+})
+
+test('tower_script namespace stringification keeps the Host alive and genuine unknown calls still refuse (#469)', async () => {
+  const { ctx, tools, disposers } = makeCtx()
+  const { root, repo } = seedRepo()
+  const owner = { id: 'owner-1', cwd: repo, session: { header: { cwd: repo } } }
+  const exec = execFor(owner)
+  configureRuntime({})
+  try {
+    __testResetToolSurface()
+    __testResetComponentRegistry()
+    registerTowerTools(ctx)
+    const init = await script(tools, `return await tower.repo.init({})`, exec)
+    assert.equal(init.ok, true)
+    const coerced = await script(tools, [
+      'inspect(tower.verify)',
+      'console.log(tower.test)',
+      'const summary = {',
+      '  verify: String(tower.verify),',
+      '  test: String(tower.test),',
+      '  verifyRun: String(tower.verify.run).startsWith("async"),',
+      '  testRun: String(tower.test.run).startsWith("async"),',
+      '  locale: tower.verify.toLocaleString(),',
+      '  json: JSON.stringify(tower.verify),',
+      '  valueOf: tower.verify.valueOf() === tower.verify,',
+      '}',
+      'const status = await tower.repo.status({})',
+      'return { summary, statusOk: status !== null && typeof status === "object" }',
+    ].join('\n'), exec)
+    assert.equal(coerced.ok, true, `namespace coercion must not fail the script: ${JSON.stringify(coerced.error)}`)
+    assert.match(coerced.output, /verify: 'tower\.verify'/)
+    assert.match(coerced.output, /test: 'tower\.test'/)
+    assert.match(coerced.output, /verifyRun: true/)
+    assert.match(coerced.output, /testRun: true/)
+    assert.match(coerced.output, /locale: 'tower\.verify'/)
+    assert.match(coerced.output, /json: '\{\}'/)
+    assert.match(coerced.output, /valueOf: true/)
+    assert.match(coerced.output, /statusOk: true/)
+    // The same registered Host tool still runs fresh scripts after coercion.
+    const alive = await script(tools, `return await tower.repo.status({})`, exec)
+    assert.equal(alive.ok, true)
+    // Genuine unknown operations still fail whole-script with unknown-method...
+    await expectReject(script(tools, `try { return await tower.test.nonexistent({}) } catch (e) { return e.code }`, exec), 'unknown-method')
+    // ...and the VM/Host remains alive for the next script.
+    const afterUnknown = await script(tools, `return String(tower.test) + ':' + (await tower.mission.list({})).missions.length`, exec)
+    assert.equal(afterUnknown.ok, true)
+    assert.match(afterUnknown.output, /tower\.test:0/)
+    for (const dispose of disposers.reverse()) dispose()
+  } finally {
+    configureRuntime({})
+    removeTemp(root)
+  }
+})
+
 test('validation: strict camelCase inputs, no op/repoRoot/snake_case, strict tower_script input and code limits', () => {
   assert.throws(() => validateTowerScriptInput({ code: 'return 1', timeoutMs: 100, repoRoot: '/x' }), (e) => e.code === 'invalid-argument')
   assert.throws(() => validateTowerScriptInput({ code: 'return 1', wait: true }), (e) => e.code === 'invalid-argument')
