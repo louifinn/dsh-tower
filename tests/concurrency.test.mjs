@@ -18,6 +18,12 @@ import { countLiveWorkers } from '../domain/roster.js'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { lockRecord } from '../adapters/lock.js'
 import { pathsFor, stateCommitLockPath, stateLockSuperseded, withLock, writeStateLocked } from '../adapters/store.js'
+import {
+  COMMIT_LOCK_RECOVERY_CALL,
+  COMMIT_LOCK_TORN_GRACE_MS,
+  isTornCommitLockBytes,
+  recoverTornCommitLock,
+} from '../adapters/commitLock.js'
 
 const exec = { agent: { id: 'tower-concurrency' } }
 
@@ -599,6 +605,434 @@ test('a commit mutex fences the rename window against a forced takeover (F24/R12
       [],
       'the commit mutex must not leave a record or a quarantine file behind',
     )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #459: a Host restart can leave `state.commit.lock` behind as zero-byte or
+// truncated bytes. The next state mutation reaps it automatically once the
+// fresh state lock held by this session, the absence of a matching live
+// process and the record's age prove the previous writer is gone. The bytes are
+// preserved as a `.recovered-<timestamp>` backup (never deleted) and one
+// operator-visible `lock-recovered` activity row is appended. A live holder, a
+// fresh torn record and any unprovable record are never auto-reclaimed.
+function ageCommitLock(file, ageMs = 60_000) {
+  const when = new Date(Date.now() - ageMs)
+  fs.utimesSync(file, when, when)
+}
+
+function lockRecoveryRows(paths) {
+  if (!fs.existsSync(paths.activity)) return []
+  return fs
+    .readFileSync(paths.activity, 'utf8')
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((row) => row.type === 'lock-recovered')
+}
+
+test('#459: a zero-byte commit mutex left by a stopped Host auto-recovers on the next mutation', async () => {
+  const { root, paths } = lostUpdatePaths('dsh-tower-459-zero-')
+  try {
+    const lockFile = stateCommitLockPath(paths)
+    fs.writeFileSync(lockFile, '')
+    ageCommitLock(lockFile)
+    assert.equal(isTornCommitLockBytes(''), true)
+    assert.equal(fs.existsSync(paths.state), false, 'the fixture starts with no state document')
+
+    await withLock(paths, async (_paths, held) => {
+      await writeStateLocked(paths, { ok: true, revision: 1 }, held.token)
+    })
+    assert.deepEqual(JSON.parse(fs.readFileSync(paths.state, 'utf8')), { ok: true, revision: 1 })
+    assert.equal(fs.existsSync(lockFile), false, 'the torn record must be moved aside')
+
+    const backups = fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock.recovered-'))
+    assert.equal(backups.length, 1, 'exactly one auditable backup must be kept')
+    assert.match(backups[0], /^state\.commit\.lock\.recovered-\d+$/)
+    const backupPath = path.join(paths.dir, backups[0])
+    assert.equal(fs.statSync(backupPath).size, 0, 'the backup preserves the zero-byte record')
+
+    const rows = lockRecoveryRows(paths)
+    assert.equal(rows.length, 1, 'one operator-visible recovery row is recorded')
+    assert.equal(rows[0].lockPath, lockFile)
+    assert.equal(rows[0].backup, backupPath)
+    assert.equal(rows[0].bytes, 0)
+    assert.equal(rows[0].automatic, true)
+    assert.match(rows[0].text, /recovered torn state commit mutex/)
+    assert.match(rows[0].text, /preserved as/)
+    assert.match(rows[0].text, /state lock pid/)
+
+    // Normal mutations proceed after the automatic recovery.
+    await withLock(paths, async (_paths, held) => {
+      await writeStateLocked(paths, { ok: true, revision: 2 }, held.token)
+    })
+    assert.equal(JSON.parse(fs.readFileSync(paths.state, 'utf8')).revision, 2)
+    assert.deepEqual(
+      fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock') && !name.includes('.recovered-')),
+      [],
+      'no mutex or quarantine is left behind after the recovery',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#459: a truncated commit mutex auto-recovers and its exact bytes are preserved', async () => {
+  const { root, paths } = lostUpdatePaths('dsh-tower-459-truncated-')
+  try {
+    const lockFile = stateCommitLockPath(paths)
+    const raw = '{"token":"torn-host-restart","pid":999999,"kind":"state-comm'
+    fs.writeFileSync(lockFile, raw)
+    ageCommitLock(lockFile)
+    assert.equal(isTornCommitLockBytes(raw), true)
+
+    await withLock(paths, async (_paths, held) => {
+      await writeStateLocked(paths, { ok: true, revision: 1 }, held.token)
+    })
+    assert.equal(JSON.parse(fs.readFileSync(paths.state, 'utf8')).revision, 1)
+    const backups = fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock.recovered-'))
+    assert.equal(backups.length, 1)
+    const backupPath = path.join(paths.dir, backups[0])
+    assert.equal(fs.readFileSync(backupPath, 'utf8'), raw, 'the exact torn bytes stay auditable')
+    const rows = lockRecoveryRows(paths)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].bytes, Buffer.byteLength(raw))
+    assert.equal(rows[0].backup, backupPath)
+    assert.equal(rows[0].mtime, new Date(fs.statSync(backupPath).mtimeMs).toISOString(), 'the row names the record mtime')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#459: a live commit-mutex holder is never auto-reclaimed and no state mutation lands', async () => {
+  const { root, paths } = lostUpdatePaths('dsh-tower-459-live-')
+  try {
+    const lockFile = stateCommitLockPath(paths)
+    const at = Date.now() - 60_000
+    const raw = JSON.stringify({ token: 'live-holder', pid: process.pid, kind: 'state-commit', since: at, at })
+    fs.writeFileSync(lockFile, raw)
+    ageCommitLock(lockFile)
+
+    await assert.rejects(
+      () =>
+        withLock(paths, async (_paths, held) => {
+          await writeStateLocked(paths, { ok: true, revision: 1 }, held.token, { commitLockTimeoutMs: 120, commitLockPollMs: 10 })
+        }),
+      (error) => {
+        assert.equal(error.code, 'state-locked')
+        assert.equal(error.details.reason, 'state-commit-busy')
+        assert.equal(error.details.holderPid, process.pid)
+        assert.equal(error.details.lockPath, lockFile)
+        assert.equal(error.details.bytes, Buffer.byteLength(raw))
+        assert.equal(typeof error.details.mtime, 'string')
+        assert.equal(error.details.recovery, COMMIT_LOCK_RECOVERY_CALL)
+        assert.equal(error.details.autoRecovery.reason, 'not-torn')
+        assert.match(error.message, /held by pid/)
+        return true
+      },
+    )
+    assert.equal(fs.readFileSync(lockFile, 'utf8'), raw, 'a live holder record must stay byte-identical')
+    assert.equal(fs.existsSync(paths.state), false, 'no state document is written on refusal')
+    assert.deepEqual(fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock.recovered-')), [])
+    assert.equal(lockRecoveryRows(paths).length, 0, 'a refused recovery records no recovery row')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#459: torn bytes naming a live PID are never auto-reclaimed', async () => {
+  const { root, paths } = lostUpdatePaths('dsh-tower-459-torn-live-')
+  try {
+    const lockFile = stateCommitLockPath(paths)
+    const raw = `{"token":"torn-live","pid":${process.pid},"kind":"state-commit","since":`
+    fs.writeFileSync(lockFile, raw)
+    ageCommitLock(lockFile)
+    assert.equal(isTornCommitLockBytes(raw), true)
+
+    await assert.rejects(
+      () =>
+        withLock(paths, async (_paths, held) => {
+          // The held state lock alone is not enough while the torn bytes name a
+          // process that is still alive.
+          const direct = await recoverTornCommitLock(paths, { stateLockToken: held.token })
+          assert.equal(direct.recovered, false)
+          assert.equal(direct.reason, 'holder-alive')
+          assert.equal(direct.holderPid, process.pid)
+          await writeStateLocked(paths, { ok: true, revision: 1 }, held.token, { commitLockTimeoutMs: 120, commitLockPollMs: 10 })
+        }),
+      (error) => {
+        assert.equal(error.code, 'state-locked')
+        assert.equal(error.details.reason, 'state-commit-busy')
+        assert.equal(error.details.autoRecovery.reason, 'holder-alive')
+        assert.equal(error.details.autoRecovery.holderPid, process.pid)
+        return true
+      },
+    )
+    assert.equal(fs.readFileSync(lockFile, 'utf8'), raw)
+    assert.equal(fs.existsSync(paths.state), false)
+    assert.deepEqual(fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock.recovered-')), [])
+    assert.equal(lockRecoveryRows(paths).length, 0)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#459: a fresh torn commit mutex is unprovable, refused with actionable diagnostics and no mutation', async () => {
+  const { root, paths } = lostUpdatePaths('dsh-tower-459-fresh-')
+  try {
+    const lockFile = stateCommitLockPath(paths)
+    const raw = '{"token":"fresh-torn","kind":'
+    fs.writeFileSync(lockFile, raw)
+    const expectedMtime = new Date(fs.statSync(lockFile).mtimeMs).toISOString()
+    let refusal = null
+    await assert.rejects(
+      () =>
+        withLock(paths, async (_paths, held) => {
+          await writeStateLocked(paths, { ok: true, revision: 1 }, held.token, { commitLockTimeoutMs: 120, commitLockPollMs: 10 })
+        }),
+      (error) => {
+        refusal = error
+        return error?.code === 'state-locked'
+      },
+    )
+    assert.equal(refusal.details.reason, 'state-commit-busy')
+    assert.equal(refusal.retryable, true)
+    assert.equal(refusal.details.lockPath, lockFile)
+    assert.equal(refusal.details.bytes, Buffer.byteLength(raw))
+    assert.equal(refusal.details.mtime, expectedMtime)
+    assert.equal(refusal.details.recovery, COMMIT_LOCK_RECOVERY_CALL)
+    assert.equal(refusal.details.autoRecovery.reason, 'torn-fresh')
+    assert.equal(refusal.details.autoRecovery.graceMs, COMMIT_LOCK_TORN_GRACE_MS)
+    assert.ok(refusal.message.includes(lockFile), 'the refusal names the lock path')
+    assert.ok(refusal.message.includes(`${Buffer.byteLength(raw)} bytes`), 'the refusal names the byte count')
+    assert.ok(refusal.message.includes(`mtime ${expectedMtime}`), 'the refusal names the mtime')
+    assert.ok(refusal.message.includes('automatic recovery not permitted (torn-fresh'))
+    assert.ok(refusal.nextAction.includes(COMMIT_LOCK_RECOVERY_CALL), 'the refusal names the exact recovery call')
+    assert.ok(refusal.nextAction.includes('tower_recover clear-stale-lock'))
+
+    // No mutation happened: bytes, backups, state and activity are untouched.
+    assert.equal(fs.readFileSync(lockFile, 'utf8'), raw)
+    assert.equal(fs.existsSync(paths.state), false)
+    assert.deepEqual(fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock.recovered-')), [])
+    assert.equal(lockRecoveryRows(paths).length, 0)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#459: a parseable commit record without a usable PID is never auto-reclaimed', async () => {
+  const { root, paths } = lostUpdatePaths('dsh-tower-459-unprovable-')
+  try {
+    const lockFile = stateCommitLockPath(paths)
+    const at = Date.now() - 60_000
+    const raw = JSON.stringify({ token: 'no-pid', kind: 'state-commit', since: at, at })
+    fs.writeFileSync(lockFile, raw)
+    ageCommitLock(lockFile)
+    assert.equal(isTornCommitLockBytes(raw), false, 'a parseable object is never treated as torn bytes')
+
+    await assert.rejects(
+      () =>
+        withLock(paths, async (_paths, held) => {
+          await writeStateLocked(paths, { ok: true, revision: 1 }, held.token, { commitLockTimeoutMs: 120, commitLockPollMs: 10 })
+        }),
+      (error) => {
+        assert.equal(error.code, 'state-locked')
+        assert.equal(error.details.reason, 'state-commit-busy')
+        assert.equal(error.details.autoRecovery.reason, 'not-torn')
+        assert.equal(error.details.bytes, Buffer.byteLength(raw))
+        assert.ok(error.nextAction.includes(COMMIT_LOCK_RECOVERY_CALL))
+        return true
+      },
+    )
+    assert.equal(fs.readFileSync(lockFile, 'utf8'), raw)
+    assert.equal(fs.existsSync(paths.state), false)
+    assert.deepEqual(fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock.recovered-')), [])
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#459: a torn commit mutex newer than the held state lock is not auto-reclaimed', async () => {
+  const { root, paths } = lostUpdatePaths('dsh-tower-459-newer-')
+  try {
+    const lockFile = stateCommitLockPath(paths)
+    // A live state lock acquired 10 s ago, and a torn commit record whose mtime
+    // is 7 s old: past the 5 s grace, but created after this session took the
+    // state lock, so it cannot be a leftover from a previous writer.
+    const now = Date.now()
+    fs.writeFileSync(paths.lock, JSON.stringify(lockRecord('held-token', { startedAt: now - 10_000 }, { now: now - 10_000 })))
+    fs.writeFileSync(lockFile, '')
+    const when = new Date(now - 7000)
+    fs.utimesSync(lockFile, when, when)
+    const result = await recoverTornCommitLock(paths, { stateLockToken: 'held-token' })
+    assert.equal(result.recovered, false)
+    assert.equal(result.reason, 'newer-than-state-lock')
+    assert.equal(fs.existsSync(lockFile), true)
+    assert.equal(fs.statSync(lockFile).size, 0)
+    assert.deepEqual(fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock.recovered-')), [])
+    assert.equal(lockRecoveryRows(paths).length, 0)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#459: an aged torn commit mutex is not reaped without the held state-lock proof', async () => {
+  const { root, paths } = lostUpdatePaths('dsh-tower-459-no-proof-')
+  try {
+    const lockFile = stateCommitLockPath(paths)
+    fs.writeFileSync(lockFile, '')
+    ageCommitLock(lockFile)
+
+    const none = await recoverTornCommitLock(paths, {})
+    assert.equal(none.recovered, false)
+    assert.equal(none.reason, 'no-state-lock-proof')
+    const wrong = await recoverTornCommitLock(paths, { stateLockToken: 'not-this-sessions-token' })
+    assert.equal(wrong.recovered, false)
+    assert.equal(wrong.reason, 'no-state-lock-proof')
+    assert.equal(fs.existsSync(lockFile), true)
+    assert.equal(fs.statSync(lockFile).size, 0)
+    assert.deepEqual(fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock.recovered-')), [])
+
+    // A live state lock held by another session/token is not this session's proof.
+    fs.writeFileSync(paths.lock, JSON.stringify(lockRecord('another-session')))
+    const foreign = await recoverTornCommitLock(paths, { stateLockToken: 'our-token' })
+    assert.equal(foreign.recovered, false)
+    assert.equal(foreign.reason, 'no-state-lock-proof')
+    assert.equal(fs.existsSync(lockFile), true)
+    assert.equal(fs.readFileSync(lockFile, 'utf8'), '')
+    assert.deepEqual(fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock.recovered-')), [])
+    assert.equal(lockRecoveryRows(paths).length, 0)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #459 R1: moving the torn mutex aside and appending its operator-visible
+// `lock-recovered` row are one durable step. When the activity append fails
+// after the rename, the mutation must fail closed (no state document lands),
+// the backup and a pending audit intent must survive, and the next mutation
+// must record the row before it commits anything.
+async function failRecoveryAuditAppend(prefix) {
+  const { root, paths } = lostUpdatePaths(prefix)
+  const lockFile = stateCommitLockPath(paths)
+  const raw = '{"token":"torn-host-restart","pid":999999,"kind":"state-comm'
+  fs.writeFileSync(lockFile, raw)
+  ageCommitLock(lockFile)
+  // Inject the append failure: the activity path is a directory, so appending
+  // the row is refused after the torn record has already been moved.
+  fs.mkdirSync(paths.activity)
+  let refusal = null
+  await assert.rejects(
+    () =>
+      withLock(paths, async (_paths, held) => {
+        await writeStateLocked(paths, { ok: true, revision: 1 }, held.token)
+      }),
+    (error) => {
+      refusal = error
+      return true
+    },
+  )
+  const backups = fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock.recovered-'))
+  assert.equal(backups.length, 1, 'the torn record is preserved as exactly one backup')
+  return { root, paths, lockFile, raw, refusal, backupPath: path.join(paths.dir, backups[0]), pendingPath: `${lockFile}.audit-pending.json` }
+}
+
+test('#459 R1: a failed recovery audit append refuses the mutation and the retry records the row', async () => {
+  const fixture = await failRecoveryAuditAppend('dsh-tower-459-audit-fail-')
+  const { root, paths, lockFile, raw, refusal, backupPath, pendingPath } = fixture
+  try {
+    assert.equal(refusal.code, 'state-io-failed')
+    assert.equal(refusal.details.reason, 'commit-lock-recovery-audit-pending')
+    assert.equal(refusal.details.phase, 'commit-lock-recovery')
+    assert.equal(refusal.details.pending, true)
+    assert.equal(refusal.details.stateWritten, false)
+    assert.equal(refusal.details.lockPath, lockFile)
+    assert.equal(refusal.details.backup, backupPath)
+    assert.equal(refusal.details.pendingAuditPath, pendingPath)
+    assert.match(refusal.message, /operator-visible lock-recovered activity row could not be appended/)
+    assert.ok(refusal.nextAction.includes('retry the same mutation'))
+
+    // Fail closed: no document landed without its audit row.
+    assert.equal(fs.existsSync(paths.state), false, 'the mutation must not land while the audit row is missing')
+    assert.equal(fs.existsSync(lockFile), false, 'the torn record was moved to its backup')
+    assert.equal(fs.readFileSync(backupPath, 'utf8'), raw, 'the exact torn bytes stay in the backup')
+
+    // The audit row is durable as a pending intent beside the backup.
+    assert.equal(fs.existsSync(pendingPath), true, 'the pending audit intent must survive the failed append')
+    const pending = JSON.parse(fs.readFileSync(pendingPath, 'utf8'))
+    assert.equal(pending.lockPath, lockFile)
+    assert.equal(pending.backup, backupPath)
+    assert.equal(pending.bytes, Buffer.byteLength(raw))
+    assert.equal(pending.activityFile, paths.activity)
+    assert.equal(pending.row.type, 'lock-recovered')
+    assert.equal(pending.row.lockPath, lockFile)
+    assert.equal(pending.row.backup, backupPath)
+    assert.equal(pending.row.bytes, Buffer.byteLength(raw))
+    assert.equal(pending.row.automatic, true)
+    assert.match(pending.row.text, /recovered torn state commit mutex/)
+    assert.match(pending.row.text, /state lock pid/)
+
+    // Once the activity path is writable again, the retry appends the pending
+    // row before committing and keeps the backup byte-identical.
+    fs.rmdirSync(paths.activity)
+    await withLock(paths, async (_paths, held) => {
+      await writeStateLocked(paths, { ok: true, revision: 1 }, held.token)
+    })
+    assert.deepEqual(JSON.parse(fs.readFileSync(paths.state, 'utf8')), { ok: true, revision: 1 })
+    const rows = lockRecoveryRows(paths)
+    assert.equal(rows.length, 1, 'the retry records exactly one operator-visible recovery row')
+    assert.equal(rows[0].lockPath, lockFile)
+    assert.equal(rows[0].backup, backupPath)
+    assert.equal(rows[0].bytes, Buffer.byteLength(raw))
+    assert.equal(rows[0].automatic, true)
+    assert.match(rows[0].text, /recovered torn state commit mutex/)
+    assert.equal(fs.existsSync(pendingPath), false, 'the pending intent is removed once the row is appended')
+    assert.equal(fs.readFileSync(backupPath, 'utf8'), raw, 'the backup bytes stay exact after the retry')
+    assert.deepEqual(
+      fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock.recovered-')),
+      [path.basename(backupPath)],
+      'no second backup is invented for the same torn record',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#459 R1: a pending recovery audit is recorded before refusing a new live commit mutex and never clobbers it', async () => {
+  const fixture = await failRecoveryAuditAppend('dsh-tower-459-audit-race-')
+  const { root, paths, lockFile, raw, backupPath, pendingPath } = fixture
+  try {
+    fs.rmdirSync(paths.activity)
+    // Another writer has taken a fresh complete commit mutex in the meantime.
+    // The pending audit row must still be recorded, and that new record must
+    // survive the retry byte for byte.
+    const at = Date.now()
+    const foreign = JSON.stringify({ token: 'new-writer', pid: process.pid, kind: 'state-commit', since: at, at })
+    fs.writeFileSync(lockFile, foreign)
+    let refusal = null
+    await assert.rejects(
+      () =>
+        withLock(paths, async (_paths, held) => {
+          await writeStateLocked(paths, { ok: true, revision: 1 }, held.token, { commitLockTimeoutMs: 120, commitLockPollMs: 10 })
+        }),
+      (error) => {
+        refusal = error
+        return true
+      },
+    )
+    assert.equal(refusal.code, 'state-locked')
+    assert.equal(refusal.details.reason, 'state-commit-busy')
+    assert.equal(refusal.details.autoRecovery.reason, 'not-torn')
+    const rows = lockRecoveryRows(paths)
+    assert.equal(rows.length, 1, 'the pending row is recorded before the retry is refused')
+    assert.equal(rows[0].backup, backupPath)
+    assert.equal(rows[0].bytes, Buffer.byteLength(raw))
+    assert.equal(fs.readFileSync(lockFile, 'utf8'), foreign, 'the new writer mutex must stay byte-identical')
+    assert.equal(fs.existsSync(paths.state), false, 'no state document lands on the refusal')
+    assert.equal(fs.existsSync(pendingPath), false, 'the pending intent is removed once the row is appended')
+    assert.equal(fs.readFileSync(backupPath, 'utf8'), raw, 'the torn bytes stay preserved in the backup')
   } finally {
     removeTemp(root)
   }
