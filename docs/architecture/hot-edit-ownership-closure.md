@@ -108,6 +108,20 @@ Accordingly a green PR-tier run generates 119 × 3 seeds × 100 runs + 1,390 =
 inputs**. R504 review caught the original direct `fc.assert` calls here and
 an unmeasured blanket formula; both are corrected at this tip.
 
+Since #464, `tests/property-harness.test.mjs` (source analyzer
+`tests/property/helpers/harness-guard.mjs`) enforces this inventory on every
+offline run: all `tests/property/**/*.prop.mjs` files are scanned, every
+harness registration must come from the shared `runProperty` harness with the
+tier plan above (PR 3 seeds × 100 runs, long 1 seed × 2,000 runs) and no
+unallowlisted `numRuns` override, direct `fc.assert`/`fc.check` calls are
+rejected outside the narrow versioned allowlist for the three legacy `plan-*`
+files (each entry pins its expected `numRuns` list and fixed-input total), and
+the literal figures in this section and [tests/README.md](../../tests/README.md)
+are compared with the counts recomputed from source. Adding a direct call,
+changing a legacy `numRuns`, adding a harness override or editing a documented
+total without the matching source change therefore fails the guard; no harness
+`numRuns` override is currently allowlisted.
+
 ## 4. ADR 0031–0033 decision enforcement map
 
 `Symbol` names are actual exports/helpers, not proposed names. Primary tests
