@@ -381,3 +381,358 @@ test('an unconfirmed turn stop records the request and leaves the turn open', as
     removeTemp(root)
   }
 })
+
+// #461: a reviewer submits its verdict through tower_review while its turn is
+// still live, then ends its ordinary final report. That report used to close the
+// turn as `died`; it must close as `completed` only when an accepted verdict
+// was recorded in this same turn. No verdict, crash, quota, cancellation and
+// interruption keep their non-completion outcomes, and workers do not move.
+
+/** Seed a completed build mission whose merge gate requires a clean review. */
+async function reviewable(prefix = 'dsh-tower-turns-review-') {
+  const { root, repo } = seedRepo(prefix)
+  const configDir = path.join(repo, '.git', 'dsh-tower')
+  fs.mkdirSync(configDir, { recursive: true })
+  fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({ review: { mode: 'required' } }))
+  const tower = await Tower.open(repo)
+  await tower.init({ towerAgentId: 'tower-agent' })
+  await tower.plan({ missions: [{ title: 'Turn ledger review', scope: ['src/**'], tasks: ['write', 'commit'] }] })
+  const provisioned = await tower.provision({ missionId: 'M1' })
+  const wt = provisioned.worktree.path
+  fs.mkdirSync(path.join(wt, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(wt, 'src', 'a.txt'), 'branch\n')
+  git(wt, ['add', '-A'])
+  git(wt, ['commit', '-m', 'M1 work'])
+  await tower.mission({ id: 'M1', status: 'active' })
+  await tower.mission({ id: 'M1', task_done: 'write' })
+  await tower.mission({ id: 'M1', task_done: 'commit' })
+  await tower.recordSpawn({
+    missionId: 'M1',
+    name: 'worker-m1',
+    role: 'worker',
+    agentId: 'agent-worker',
+    parentSessionId: 'tower-agent',
+    cwd: wt,
+    branch: provisioned.worktree.branch,
+  })
+  await tower.complete({ missionId: 'M1', agentId: 'agent-worker', report: 'done' })
+  return { root, tower, wt, branch: provisioned.worktree.branch }
+}
+
+async function recordReviewer(tower, wt, branch, name, agentId) {
+  // The real spawn writes the operational attempt before activation; the
+  // attempt ending is the writer that closes the reviewer turn.
+  await beginAttempt(tower, { missionId: 'M1', rosterName: name, agentId })
+  return tower.recordSpawn({
+    missionId: 'M1',
+    name,
+    role: 'reviewer',
+    agentId,
+    parentSessionId: 'tower-agent',
+    cwd: wt,
+    branch,
+    reviewCommit: git(wt, ['rev-parse', 'HEAD']),
+  })
+}
+
+function cleanVerdict(agentId, overrides = {}) {
+  return {
+    missionId: 'M1',
+    agentId,
+    status: 'clean',
+    merge: 'merge',
+    findings: [],
+    decision: 'reviewed the diff',
+    ...overrides,
+  }
+}
+
+/** @param {any} state @param {string} agentId */
+function turnsFor(state, agentId) {
+  return (state.turns ?? []).filter((turn) => turn.agentId === agentId)
+}
+
+test('#461 an accepted reviewer verdict stays open until the ordinary report ending closes it completed', async () => {
+  const { root, tower, wt, branch } = await reviewable('dsh-tower-turns-review-clean-')
+  try {
+    const agentId = 'agent-review-clean'
+    await recordReviewer(tower, wt, branch, 'reviewer-clean', agentId)
+    let state = await tower.load()
+    assert.equal(turnsFor(state, agentId).length, 1, 'the reviewer spawn opens exactly one turn')
+    assert.equal(state.turns[0].outcome, 'completed', 'the helper worker turn is already closed completed')
+    assert.equal(turnsFor(state, agentId)[0].closedAt, null)
+    assert.equal(turnsFor(state, agentId)[0].outcome, null)
+    const schemaVersion = state.schemaVersion
+
+    const submitted = await tower.submitReview(cleanVerdict(agentId))
+    assert.equal(submitted.review.status, 'clean')
+    state = await tower.load()
+    assert.equal(state.reviews.length, 1, 'the accepted verdict is recorded')
+    assert.equal(turnsFor(state, agentId).length, 1)
+    assert.equal(turnsFor(state, agentId)[0].closedAt, null, 'submitting an accepted verdict does not close a live turn')
+    assert.equal(turnsFor(state, agentId)[0].outcome, null)
+    assert.equal(turnsFor(state, agentId)[0].acceptedReviewId, submitted.review.id, 'the open turn names the accepted verdict as evidence')
+    assert.equal(validateState(state, tower.paths.state), state)
+
+    const ended = await recordAttemptDeath(tower, {
+      missionId: 'M1',
+      rosterName: 'reviewer-clean',
+      agentId,
+      cause: 'report',
+      message: 'review complete',
+    })
+    assert.equal(ended.recorded, true)
+    state = await tower.load()
+    assert.equal(turnsFor(state, agentId).length, 1, 'the ordinary report closes the existing turn and adds none')
+    const turn = turnsFor(state, agentId)[0]
+    assert.equal(turn.outcome, 'completed', 'an accepted verdict followed by the ordinary report ends completed')
+    assert.ok(turn.closedAt >= turn.openedAt, 'closedAt is the real report ending, not before openedAt')
+    assert.ok(turn.closedAt >= state.reviews[0].at, 'the turn cannot close before the verdict it records')
+    assert.equal(turn.acceptedReviewId, submitted.review.id)
+    assert.equal(state.schemaVersion, schemaVersion, 'no schema migration')
+    assert.equal(validateState(state, tower.paths.state), state)
+
+    // Idempotent: a repeated ending is a no-op and cannot rewrite the ending.
+    const closedAt = turn.closedAt
+    const duplicate = await recordAttemptDeath(tower, {
+      missionId: 'M1',
+      rosterName: 'reviewer-clean',
+      agentId,
+      cause: 'report',
+    })
+    assert.equal(duplicate.duplicate, true)
+    state = await tower.load()
+    assert.equal(turnsFor(state, agentId).length, 1)
+    assert.equal(turnsFor(state, agentId)[0].closedAt, closedAt, 'the recorded ending is unchanged')
+    assert.equal(turnsFor(state, agentId)[0].outcome, 'completed')
+    assert.equal(turnsFor(state, agentId)[0].acceptedReviewId, submitted.review.id)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#461 a reviewer report without an accepted verdict stays died', async () => {
+  const { root, tower, wt, branch } = await reviewable('dsh-tower-turns-review-none-')
+  try {
+    const agentId = 'agent-review-none'
+    await recordReviewer(tower, wt, branch, 'reviewer-none', agentId)
+
+    // A refused verdict records nothing: the turn stays open with no accepted
+    // verdict evidence, so the later ordinary report is still a death ending.
+    await assert.rejects(
+      () => tower.submitReview(cleanVerdict(agentId, { status: 'p1-1items', merge: 'hold', findings: [], decision: 'refused' })),
+      /at least one open finding/,
+    )
+    let state = await tower.load()
+    assert.equal((state.reviews ?? []).length, 0, 'the refused verdict was not recorded')
+    assert.equal(turnsFor(state, agentId)[0].closedAt, null)
+    assert.equal(turnsFor(state, agentId)[0].acceptedReviewId, undefined)
+
+    await recordAttemptDeath(tower, {
+      missionId: 'M1',
+      rosterName: 'reviewer-none',
+      agentId,
+      cause: 'report',
+      message: 'done without a verdict',
+    })
+    state = await tower.load()
+    assert.equal(turnsFor(state, agentId).length, 1)
+    assert.equal(turnsFor(state, agentId)[0].outcome, 'died', 'a reviewer report without an accepted verdict is not completed')
+    assert.ok(turnsFor(state, agentId)[0].closedAt >= turnsFor(state, agentId)[0].openedAt)
+    assert.equal(turnsFor(state, agentId)[0].acceptedReviewId, undefined)
+    assert.equal(validateState(state, tower.paths.state), state)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#461 an accepted verdict from an earlier turn never completes a later woken turn that reports without one', async () => {
+  const { root, tower, wt, branch } = await reviewable('dsh-tower-turns-review-wake-')
+  try {
+    const agentId = 'agent-review-wake'
+    await recordReviewer(tower, wt, branch, 'reviewer-wake', agentId)
+    const submitted = await tower.submitReview(cleanVerdict(agentId))
+    await recordAttemptDeath(tower, {
+      missionId: 'M1',
+      rosterName: 'reviewer-wake',
+      agentId,
+      cause: 'report',
+      message: 'review complete',
+    })
+    let state = await tower.load()
+    assert.equal(turnsFor(state, agentId).length, 1)
+    assert.equal(turnsFor(state, agentId)[0].outcome, 'completed')
+
+    await reconcileWokenTurn(tower, { agentId, name: 'reviewer-wake', messageId: 'msg-review-wake' })
+    await beginAttempt(tower, { missionId: 'M1', rosterName: 'reviewer-wake', agentId })
+    state = await tower.load()
+    assert.equal(turnsFor(state, agentId).length, 2, 'the wake opens a fresh turn')
+    const [first, second] = turnsFor(state, agentId)
+    assert.equal(second.reason, 'wake')
+    assert.equal(second.closedAt, null)
+    assert.equal(second.acceptedReviewId, undefined, 'the earlier verdict belongs to the closed turn only')
+    assert.equal(second.openedAt >= first.closedAt, true)
+    assert.equal(first.acceptedReviewId, submitted.review.id)
+
+    await recordAttemptDeath(tower, {
+      missionId: 'M1',
+      rosterName: 'reviewer-wake',
+      agentId,
+      cause: 'report',
+      message: 'woke for rework and reported without a new verdict',
+    })
+    state = await tower.load()
+    const [closedFirst, closedSecond] = turnsFor(state, agentId)
+    assert.equal(turnsFor(state, agentId).length, 2)
+    assert.equal(closedFirst.outcome, 'completed', 'the first turn keeps its honest ending')
+    assert.equal(closedSecond.outcome, 'died', 'a prior accepted verdict cannot complete a later turn')
+    assert.ok(closedSecond.closedAt >= closedSecond.openedAt)
+    assert.equal(validateState(state, tower.paths.state), state)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#461 reviewer crash, quota, cancellation and interruption keep their non-completion outcomes after an accepted verdict', async () => {
+  const { root, tower, wt, branch } = await reviewable('dsh-tower-turns-review-deaths-')
+  try {
+    const reviewers = [
+      { name: 'reviewer-crash', agentId: 'agent-review-crash', cause: 'crash', expected: 'died' },
+      { name: 'reviewer-quota', agentId: 'agent-review-quota', cause: 'quota', expected: 'died' },
+      { name: 'reviewer-cancel', agentId: 'agent-review-cancel', cause: 'cancelled', expected: 'cancelled' },
+      { name: 'reviewer-interrupt', agentId: 'agent-review-interrupt', cause: 'interrupted', expected: 'interrupted' },
+    ]
+    for (const reviewer of reviewers) {
+      await recordReviewer(tower, wt, branch, reviewer.name, reviewer.agentId)
+      const submitted = await tower.submitReview(cleanVerdict(reviewer.agentId))
+      assert.equal(submitted.review.status, 'clean')
+    }
+    let state = await tower.load()
+    assert.equal(state.turns.length, reviewers.length + 1, 'one helper worker turn plus one turn per reviewer')
+    for (const reviewer of reviewers) {
+      const [turn] = turnsFor(state, reviewer.agentId)
+      assert.ok(turn, `turn exists for ${reviewer.name}`)
+      assert.equal(turn.closedAt, null, `${reviewer.name} is still live after its verdict`)
+      assert.equal(turn.outcome, null)
+      assert.equal(typeof turn.acceptedReviewId, 'string', 'each live turn carries its accepted verdict evidence')
+    }
+
+    for (const reviewer of reviewers) {
+      if (reviewer.cause === 'interrupted') {
+        await recordInterrupt(tower, { agentId: reviewer.agentId, reason: 'stop reviewer for test' })
+      } else {
+        await recordAttemptDeath(tower, {
+          missionId: 'M1',
+          rosterName: reviewer.name,
+          agentId: reviewer.agentId,
+          cause: reviewer.cause,
+          message: `reviewer ended: ${reviewer.cause}`,
+        })
+      }
+    }
+    state = await tower.load()
+    assert.equal(state.turns.length, reviewers.length + 1, 'no ending adds a turn')
+    for (const reviewer of reviewers) {
+      const [turn] = turnsFor(state, reviewer.agentId)
+      assert.ok(turn, `turn exists for ${reviewer.name}`)
+      assert.equal(turn.outcome, reviewer.expected, `${reviewer.cause} keeps its truthful turn outcome`)
+      assert.ok(turn.closedAt >= turn.openedAt, `${reviewer.cause} stamps a truthful closedAt`)
+      assert.equal(typeof turn.acceptedReviewId, 'string', 'the accepted verdict evidence stays on the record')
+    }
+    const attempts = state.attempts ?? []
+    const interrupted = attempts.find((attempt) => attempt.agentId === 'agent-review-interrupt')
+    assert.equal(interrupted?.cause, 'interrupted')
+    assert.equal(attempts.find((attempt) => attempt.agentId === 'agent-review-crash')?.cause, 'crash')
+    assert.equal(attempts.find((attempt) => attempt.agentId === 'agent-review-quota')?.cause, 'quota')
+    assert.equal(attempts.find((attempt) => attempt.agentId === 'agent-review-cancel')?.cause, 'cancelled')
+    assert.equal(validateState(state, tower.paths.state), state)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#461 worker completion stays completed and worker death stays died', async () => {
+  const { root, tower, wt, branch } = await completedWorthy('dsh-tower-turns-worker-unchanged-')
+  try {
+    const agentId = 'agent-worker-unchanged'
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'worker-unchanged',
+      role: 'worker',
+      agentId,
+      parentSessionId: 'tower-agent',
+      cwd: wt,
+      branch,
+    })
+    const completed = await tower.complete({ missionId: 'M1', agentId, report: 'done' })
+    assert.equal(completed.mission.status, 'completed')
+    let state = await tower.load()
+    let turn = turnsFor(state, agentId)[0]
+    assert.equal(turn.outcome, 'completed', 'tower_complete still closes the worker turn completed')
+    assert.equal(turn.acceptedReviewId, undefined, 'worker completion never gains reviewer verdict evidence')
+    assert.equal(validateState(state, tower.paths.state), state)
+
+    // Retire the completed row so a second worker can be recorded on the same
+    // mission for the ordinary-report death ending.
+    await recordInterrupt(tower, { agentId, reason: 'retire completed worker for the test' })
+    state = await tower.load()
+    assert.equal(turnsFor(state, agentId)[0].outcome, 'completed', 'a later interrupt cannot rewrite a completed turn')
+
+    const dyingAgentId = 'agent-worker-died'
+    await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-died', agentId: dyingAgentId })
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'worker-died',
+      role: 'worker',
+      agentId: dyingAgentId,
+      parentSessionId: 'tower-agent',
+      cwd: wt,
+      branch,
+    })
+    await recordAttemptDeath(tower, {
+      missionId: 'M1',
+      rosterName: 'worker-died',
+      agentId: dyingAgentId,
+      cause: 'report',
+      message: 'worker ended its ordinary report without completing',
+    })
+    state = await tower.load()
+    turn = turnsFor(state, dyingAgentId)[0]
+    assert.equal(turn.outcome, 'died', 'a worker report without tower_complete is still died')
+    assert.equal(turn.acceptedReviewId, undefined)
+    assert.equal(validateState(state, tower.paths.state), state)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#461 the report classification falls back to the accepted review ledger when a reviewer turn has no marker', async () => {
+  const { root, tower, wt, branch } = await reviewable('dsh-tower-turns-review-fallback-')
+  try {
+    const agentId = 'agent-review-fallback'
+    await recordReviewer(tower, wt, branch, 'reviewer-fallback', agentId)
+    const submitted = await tower.submitReview(cleanVerdict(agentId))
+    let state = await tower.load()
+    const live = turnsFor(state, agentId)[0]
+    assert.equal(live.acceptedReviewId, submitted.review.id)
+    // Simulate an older/directly written document: only the accepted review
+    // ledger row inside the open turn window remains as evidence.
+    delete live.acceptedReviewId
+    delete live.acceptedReviewAt
+    fs.writeFileSync(tower.paths.state, JSON.stringify(state))
+
+    await recordAttemptDeath(tower, {
+      missionId: 'M1',
+      rosterName: 'reviewer-fallback',
+      agentId,
+      cause: 'report',
+      message: 'review complete without the additive marker',
+    })
+    state = await tower.load()
+    assert.equal(turnsFor(state, agentId)[0].outcome, 'completed', 'the accepted review row inside the turn window is sufficient evidence')
+    assert.equal(turnsFor(state, agentId)[0].acceptedReviewId, undefined, 'the fallback reads the ledger without inventing a marker')
+    assert.equal(validateState(state, tower.paths.state), state)
+  } finally {
+    removeTemp(root)
+  }
+})

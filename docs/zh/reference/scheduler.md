@@ -170,7 +170,7 @@ hold 在之后每次评估中**同时阻塞**审查者 spawn 与 merge，无论�
 `updatedAt` 却未删除陈旧 hold 行，之后的同 kind 失败以新时间戳替换它，绝不复用已失活的 hold（否则会让调度
 循环）。审查者对账链接真实持久 state attempt，并用与 worker 相同的结算映射关闭跟踪尝试（中断/取消 →
 `cancelled`/`interrupted`；无 verdict 的报告 → `died`/`report-without-completion`；其余 → `died`/`crash`），
-同时仍写入持久 `reviewer-died` hold。
+同时仍写入持久 `reviewer-died` hold。在运行轮次账本（`state.turns`）中，记录了已接受 verdict 的审查者轮次在审查者仍存活时保持打开，只有在其普通 `report` 结束时才关闭为 `completed`；没有已接受 verdict 的报告、崩溃、配额失败、取消或中断仍保留其 `died`/`cancelled`/`interrupted` 结果。worker 的轮次结束语义不变：`tower_complete` 关闭为 `completed`，未完成 mission 的 worker 报告仍为 `died`。
 
 ### 工作流与控制
 

@@ -10,6 +10,7 @@ import { appendReviewVerdictEvidence, reviewSubmissionBinding } from '../domain/
 import { settlePlanAttemptInState } from '../domain/plan/attempts.js'
 import { appendQuarantineAndPersist, evaluateReviewRawRetryInState, evaluateReviewSubmissionInState, recordPlanAttemptQuarantine, reviewRawRequestDigest, reviewRequestDigest } from './plan-terminals.js'
 import { hydrateClosedPlanForRead, restoreClosedPlanAuthorityForMissionWork } from './plan-cycle.js'
+import { noteAcceptedReviewInState } from './turns.js'
 
 /** #448: identical duplicate verdict returns the recorded receipt/review only. */
 function duplicateReviewResult(prepared, mission, guard) {
@@ -294,6 +295,19 @@ export async function submitReview(tower, input) {
         })
         if (!Array.isArray(state.reviews)) state.reviews = []
         state.reviews.push(review)
+        // #461: the accepted verdict is evidence on the reviewer's still-open
+        // turn, never its ending. The turn stays live and is closed at the real
+        // ending by `endAttemptInState`: the ordinary report after this accepted
+        // verdict becomes `completed`, while a report without one stays `died`.
+        if (prepared.reviewerRole === 'reviewer') {
+          noteAcceptedReviewInState(state, {
+            agentId: input.agentId,
+            missionId: mission.id,
+            rosterName: prepared.reviewerName,
+            reviewId: review.id,
+            at: now,
+          })
+        }
         if (prepared.binding) {
           // #445: retain the immutable bound verdict evidence and settle the
           // producing scheduler reviewer attempt in the same durable write.

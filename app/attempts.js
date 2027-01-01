@@ -28,7 +28,7 @@ import { appendAutomaticEventInState, attemptEndedEvent } from '../domain/automa
 import { markBlocked } from '../domain/missions/lifecycle.js'
 import { blocker } from '../domain/shapes/blockers.js'
 import { validateState } from '../domain/state.js'
-import { closeTurnInState } from './turns.js'
+import { closeTurnInState, reviewerReportCompletedTurn } from './turns.js'
 import { duplicateAttemptTokenError, findAttemptByRequestId, normalizeRequestId, rememberAttemptToken, updateAttemptToken } from './attempt-tokens.js'
 import { isPlanBoundInterruptTarget, linkOperationalAttemptToPlan, linkPlanAttemptChild, restoreClosedPlanAuthorityForOpenAttempts, restoreClosedPlanAuthorityForTargets, settleOperationalPlanAttempt } from './plan-attempt-links.js'
 import { attachManualPlanOwnershipToOperational } from './plan-ownership.js'
@@ -393,11 +393,11 @@ export function endAttemptInState(state, attempt, input, now = Date.now()) {
   // #295: the attempt ending and the turn ending are one mutation, so the
   // roster row, the attempt and the turn cannot disagree about the ending.
   // `closeTurnInState` is idempotent: a completion that already closed the turn
-  // wins, and a later death sweep is a no-op. An attempt that never reached a
-  // recorded recordSpawn has no turn to close.
+  // wins, and a later death sweep is a no-op; no recorded recordSpawn means no turn.
   if (attempt.agentId) {
-    const outcome =
-      cause === DEATH_CAUSE.interrupted ? 'interrupted' : cause === DEATH_CAUSE.cancelled ? 'cancelled' : 'died'
+    // #461: accepted reviewer verdict + ordinary report closes the turn completed.
+    const outcome = cause === DEATH_CAUSE.interrupted ? 'interrupted' : cause === DEATH_CAUSE.cancelled ? 'cancelled'
+      : cause === DEATH_CAUSE.report && reviewerReportCompletedTurn(state, attempt, row, now) ? 'completed' : 'died'
     closeTurnInState(state, { agentId: attempt.agentId, missionId: attempt.missionId, outcome, at: now })
   }
   updateAttemptToken(state, attempt)
