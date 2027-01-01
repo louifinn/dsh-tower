@@ -276,7 +276,13 @@ reconciliation links the real durable state attempt and closes the tracked
 attempt with the same settlement mapping as workers (interrupted/cancelled →
 `cancelled`/`interrupted`; report without verdict → `died`/
 `report-without-completion`; otherwise `died`/`crash`) while still writing the
-durable `reviewer-died` hold.
+durable `reviewer-died` hold. In the operational turn ledger (`state.turns`), a
+reviewer turn that recorded an accepted verdict stays open while the reviewer is
+still live and closes as `completed` only at its ordinary `report` ending; a
+report without an accepted verdict, a crash, quota failure, cancellation or
+interruption keeps its `died`/`cancelled`/`interrupted` outcome. Worker turn
+endings are unchanged: `tower_complete` closes `completed`, and a worker report
+without completion stays `died`.
 
 ### Workflow and control
 

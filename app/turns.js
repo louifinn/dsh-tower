@@ -15,6 +15,7 @@
 // that do not already hold the lock; they take it exactly once.
 // @ts-check
 import { TowerToolError } from '../domain/errors.js'
+import { isReviewerRole } from '../domain/roles.js'
 import { validateState } from '../domain/state.js'
 import { TURN_OUTCOMES, TURN_REASONS } from '../domain/state/schema.js'
 import { linkPlanAttemptRuntimeInState } from '../domain/plan/attempts.js'
@@ -195,6 +196,69 @@ export function openTurnInState(state, input, at = Date.now()) {
     break
   }
   return turn
+}
+
+/**
+ * #461: note on the caller's state document that the open turn's reviewer
+ * submitted an accepted verdict. This is evidence only, never an ending: the
+ * turn stays open and live until the reviewer's ordinary final report closes it
+ * through `endAttemptInState` as `completed`. `acceptedReviewId`/
+ * `acceptedReviewAt` are additive optional fields on the schema v5 turn record.
+ * Returns the marked turn, or null when this agent has no matching open turn
+ * (for example the tower's break-glass review, which has no reviewer turn).
+ * @param {any} state
+ * @param {{ agentId?: string | null, missionId?: string | null, rosterName?: string | null, reviewId?: string | null, at?: number }} input
+ * @returns {any | null}
+ */
+export function noteAcceptedReviewInState(state, input) {
+  const agentId = text(input.agentId, 200)
+  if (!agentId) return null
+  const reviewId = text(input.reviewId, 200)
+  if (!reviewId) return null
+  const turn = openTurnFor(state, agentId)
+  if (!turn || turn.missionId !== input.missionId) return null
+  const rosterName = text(input.rosterName, 200)
+  if (rosterName && turn.rosterName && turn.rosterName !== rosterName) return null
+  turn.acceptedReviewId = reviewId
+  turn.acceptedReviewAt = Number.isFinite(input.at) ? Number(input.at) : Date.now()
+  return turn
+}
+
+/**
+ * #461: whether an ordinary `report` ending is the successful close of a
+ * reviewer turn. The accepted verdict is recorded while the turn is still live;
+ * `app/review.js` marks that open turn with `acceptedReviewId` in the same state
+ * write as the accepted review, so only the real ending closes it. A document
+ * without the marker (older rows or directly seeded state) falls back to the
+ * accepted review ledger: a reviewer-role row for this mission and roster name
+ * recorded inside the open turn's window. A prior turn's verdict can never
+ * complete a later woken turn, and workers have no accepted review.
+ * @param {any} state
+ * @param {any} attempt
+ * @param {any} row
+ * @param {number} now
+ * @returns {boolean}
+ */
+export function reviewerReportCompletedTurn(state, attempt, row, now) {
+  const turn = openTurnFor(state, attempt.agentId)
+  if (!turn || turn.missionId !== attempt.missionId) return false
+  if (typeof turn.acceptedReviewId === 'string' && turn.acceptedReviewId.length > 0) return true
+  if (!isReviewerRole(row?.role)) return false
+  const rosterName = text(turn.rosterName ?? attempt.rosterName, 200)
+  if (!rosterName) return false
+  const openedAt = Number(turn.openedAt)
+  if (!Number.isFinite(openedAt)) return false
+  const reviews = Array.isArray(state.reviews) ? state.reviews : []
+  return reviews.some(
+    (review) =>
+      review &&
+      review.missionId === attempt.missionId &&
+      review.reviewerRole === 'reviewer' &&
+      review.reviewer === rosterName &&
+      Number.isFinite(review.at) &&
+      review.at >= openedAt &&
+      review.at <= now,
+  )
 }
 
 /**

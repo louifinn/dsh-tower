@@ -274,6 +274,11 @@ const TurnSchema = Type.Object(
     outcome: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     tip: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     promptedBy: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    // #461: additive evidence that this still-open reviewer turn recorded an
+    // accepted verdict; the ordinary report ending closes it `completed`. They
+    // are optional on schema v5, so older documents and closed turns stay valid.
+    acceptedReviewId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    acceptedReviewAt: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
   },
   optional,
 )
