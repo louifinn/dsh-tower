@@ -11,9 +11,9 @@ import crypto from 'node:crypto'
 import path from 'node:path'
 
 import { TowerToolError } from '../domain/errors.js'
-import { acquireLock, lockRecord, lockTiming, readLock, releaseLock } from './lock.js'
-import { translateStateIo } from './persistence.js'
-import { fsp } from './store-fs.js'
+import { acquireLock, lockRecord, lockTiming, processAlive, readLock, releaseLock } from './lock.js'
+import { appendJsonl, translateStateIo } from './persistence.js'
+import { fs, fsp } from './store-fs.js'
 
 /**
  * Wait budget for the commit mutex. The holder's critical section is one
@@ -23,6 +23,233 @@ import { fsp } from './store-fs.js'
  */
 const COMMIT_LOCK_TIMEOUT_MS = 2000
 const COMMIT_LOCK_POLL_MS = 10
+
+/**
+ * #459: how long a non-record `state.commit.lock` must be untouched before the
+ * next state mutation may reap it automatically. The mutex covers one rename
+ * (milliseconds), so 5 s is far beyond any live write yet lets a new session
+ * recover promptly after a Host restart. Like the workspace-lock torn grace
+ * (F87) this compares the file's wall-clock mtime, never an injected `now`, so
+ * a test clock cannot make a live write look ancient.
+ */
+export const COMMIT_LOCK_TORN_GRACE_MS = 5000
+
+/**
+ * True when the raw commit-mutex bytes cannot be a lock record at all: empty,
+ * whitespace only, a JSON parse error, or a non-object JSON value. A parseable
+ * object is never torn, whatever its PID says; a record with a missing or live
+ * PID is an unprovable/live holder and is never auto-reclaimed.
+ * @param {string | null} text
+ */
+export function isTornCommitLockBytes(text) {
+  if (typeof text !== 'string') return false
+  if (text.trim() === '') return true
+  try {
+    const parsed = JSON.parse(text)
+    return !parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+  } catch {
+    return true
+  }
+}
+
+/** Best-effort PID prefix in torn bytes, for the "no matching live process" check. */
+function tornRecordPid(raw) {
+  if (typeof raw !== 'string') return null
+  const match = /"pid"\s*:\s*(-?\d+)/.exec(raw)
+  if (!match) return null
+  const value = Number(match[1])
+  return Number.isInteger(value) && value > 0 ? value : null
+}
+
+/** File facts used by diagnostics and by the recovery CAS. */
+async function commitLockFileFacts(lockPath) {
+  try {
+    const stat = await fsp.stat(lockPath)
+    return {
+      exists: true,
+      bytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      mtime: new Date(stat.mtimeMs).toISOString(),
+      error: null,
+    }
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { exists: false, bytes: null, mtimeMs: null, mtime: null, error: null }
+    return {
+      exists: true,
+      bytes: null,
+      mtimeMs: null,
+      mtime: null,
+      error: String(error?.message ?? error),
+    }
+  }
+}
+
+function fileFactsText(facts) {
+  const bytes = facts?.bytes === null || facts?.bytes === undefined ? 'unknown bytes' : `${facts.bytes} bytes`
+  const when = facts?.mtime ? `mtime ${facts.mtime}` : 'mtime unknown'
+  return `${bytes}, ${when}`
+}
+
+/** The exact operator recovery call named by every commit-mutex refusal. */
+export const COMMIT_LOCK_RECOVERY_CALL = 'tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })'
+
+/**
+ * The fresh state lock this session holds, as the proof that no other Tower
+ * writer can be inside the commit window. The caller passes the token issued by
+ * `withLock`; the on-disk record must still carry that token for this PID, so a
+ * forced takeover that moved our record aside invalidates the proof.
+ * @param {{ lock: string }} paths
+ * @param {string | null} token
+ * @param {object} options
+ */
+async function heldStateLockProof(paths, token, options = {}) {
+  if (typeof token !== 'string' || token.length === 0) return null
+  const state = await readLock(paths.lock, options)
+  if ('error' in state || !state.record) return null
+  if (state.record.token !== token) return null
+  if (Number(state.record.pid) !== process.pid) return null
+  if (state.alive !== true) return null
+  const since = Number(state.record.since ?? state.record.at)
+  if (!Number.isFinite(since)) return null
+  return { token, pid: process.pid, since }
+}
+
+/**
+ * #459: automatically reap a torn/unreadable `state.commit.lock` left behind by
+ * a stopped Host. The record is moved to a `.recovered-<timestamp><tick>`
+ * backup (never deleted) and one operator-visible `lock-recovered` activity row
+ * is appended. Returns `{ recovered: false, reason }` without touching the
+ * filesystem whenever any proof condition is missing:
+ *
+ *   1. this process holds the repository state lock: the on-disk record carries
+ *      the caller's `stateLockToken` for this PID (lock order makes a commit
+ *      holder also hold the state lock, so we cannot be inside its window);
+ *   2. the commit record is torn/unreadable bytes, not a parseable lock record
+ *      (a complete record is handled only by the kernel's dead-PID proof and a
+ *      live/unprovable record is never auto-reclaimed);
+ *   3. no PID recoverable from the torn bytes is alive;
+ *   4. the record's wall-clock mtime is at least the torn grace old and predates
+ *      the state lock acquisition (`since`), so it cannot be a half-written
+ *      record created while this session held the lock;
+ *   5. the bytes and mtime are re-checked immediately before the rename, so a
+ *      newer record is never moved.
+ *
+ * @param {{ dir: string, lock: string, activity?: string, commitLock?: string }} paths
+ * @param {{ stateLockToken?: string | null, commitLockTornGraceMs?: number, now?: number | (() => number) }} [options]
+ */
+export async function recoverTornCommitLock(paths, options = {}) {
+  const lockPath = commitLockPath(paths)
+  const rawGrace = Number(options.commitLockTornGraceMs ?? COMMIT_LOCK_TORN_GRACE_MS)
+  const graceMs = Number.isFinite(rawGrace) && rawGrace >= 0 ? rawGrace : COMMIT_LOCK_TORN_GRACE_MS
+  const base = {
+    recovered: false,
+    lockPath,
+    reason: null,
+    backup: null,
+    bytes: null,
+    mtime: null,
+    mtimeMs: null,
+    graceMs,
+    automatic: true,
+    holderPid: null,
+  }
+  const facts = await commitLockFileFacts(lockPath)
+  if (!facts.exists) return { ...base, reason: 'missing' }
+  if (facts.bytes === null) return { ...base, reason: 'unreadable-file', error: facts.error }
+  const withFacts = { ...base, bytes: facts.bytes, mtime: facts.mtime, mtimeMs: facts.mtimeMs }
+  let raw
+  try {
+    raw = await fsp.readFile(lockPath, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { ...withFacts, reason: 'missing' }
+    return { ...withFacts, reason: 'unreadable-file', error: String(error?.message ?? error) }
+  }
+  if (!isTornCommitLockBytes(raw)) return { ...withFacts, reason: 'not-torn' }
+  const proof = await heldStateLockProof(paths, options.stateLockToken ?? null, options)
+  if (!proof) return { ...withFacts, reason: 'no-state-lock-proof' }
+  const pid = tornRecordPid(raw)
+  if (pid !== null && processAlive(pid) === true) {
+    return { ...withFacts, reason: 'holder-alive', holderPid: pid }
+  }
+  const ageMs = Date.now() - facts.mtimeMs
+  if (!Number.isFinite(ageMs) || ageMs < graceMs) {
+    return { ...withFacts, reason: 'torn-fresh', ageMs: Number.isFinite(ageMs) ? ageMs : null }
+  }
+  if (facts.mtimeMs > proof.since) {
+    return { ...withFacts, reason: 'newer-than-state-lock', ageMs }
+  }
+  // Byte + mtime CAS right before the move: never move a record that changed
+  // after it was classified, and re-prove the state lock is still ours.
+  let recheckStat
+  let recheckRaw
+  try {
+    recheckStat = await fsp.stat(lockPath)
+    recheckRaw = await fsp.readFile(lockPath, 'utf8')
+  } catch (error) {
+    return { ...withFacts, reason: error?.code === 'ENOENT' ? 'missing' : 'changed' }
+  }
+  if (recheckRaw !== raw || recheckStat.size !== facts.bytes || Number(recheckStat.mtimeMs) !== Number(facts.mtimeMs)) {
+    return { ...withFacts, reason: 'changed' }
+  }
+  if (!(await heldStateLockProof(paths, options.stateLockToken ?? null, options))) {
+    return { ...withFacts, reason: 'no-state-lock-proof' }
+  }
+  const backup = `${lockPath}.recovered-${Date.now()}${process.hrtime.bigint()}`
+  try {
+    await fsp.rename(lockPath, backup)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { ...withFacts, reason: 'missing' }
+    return { ...withFacts, reason: 'move-failed', error: String(error?.message ?? error) }
+  }
+  const moved = await fsp.readFile(backup, 'utf8').catch(() => null)
+  if (moved !== raw) {
+    // The record changed while it was being moved: put the newer bytes back
+    // with an exclusive create and fail closed, leaving the backup auditable.
+    let restored = false
+    try {
+      await fsp.copyFile(backup, lockPath, fs.constants.COPYFILE_EXCL)
+      restored = true
+      await fsp.unlink(backup).catch(() => {})
+    } catch {
+      // A newer writer owns the path; the moved bytes stay at `backup`.
+    }
+    return {
+      ...withFacts,
+      recovered: false,
+      reason: 'changed',
+      backup: restored ? null : backup,
+    }
+  }
+  const at = Date.now()
+  const activityFile = paths.activity ?? path.join(paths.dir, 'activity.jsonl')
+  await appendJsonl(
+    activityFile,
+    {
+      at,
+      type: 'lock-recovered',
+      lockPath,
+      backup,
+      bytes: facts.bytes,
+      mtime: facts.mtime,
+      automatic: true,
+      pid,
+      text:
+        `recovered torn state commit mutex at ${lockPath} (${facts.bytes} bytes, mtime ${facts.mtime}); ` +
+        `preserved as ${backup}; proof: state lock pid ${proof.pid} (token ${proof.token}) held by this session ` +
+        `and record older than the ${graceMs}ms commit grace`,
+    },
+    { phase: 'commit-lock-recovery' },
+  )
+  return {
+    ...withFacts,
+    recovered: true,
+    reason: 'recovered',
+    backup,
+    ageMs,
+    holderPid: pid,
+    proof: { pid: proof.pid, token: proof.token, stateLockSince: proof.since },
+  }
+}
 
 /** The commit-mutex path for `paths`; older paths objects may not carry it. */
 export function commitLockPath(paths) {
@@ -95,8 +322,16 @@ async function removePartialCommitRecord(lockPath, token) {
  * `tool-internal`. `commitLockCreate`/`commitLockSleep` are the matching test
  * seams, forwarded to the kernel's `create`/`createSleep`.
  *
+ * #459: before waiting, a torn/unreadable leftover is reaped automatically when
+ * `recoverTornCommitLock` proves the previous writer is gone (the caller passes
+ * the held state-lock token as `stateLockToken`). The reaping moves the bytes
+ * to a `.recovered-<timestamp>` backup and appends one `lock-recovered`
+ * activity row. When proof is unavailable the refusal names the lock path,
+ * bytes and mtime, the exact `tower.lock.clearStale` recovery call, and why
+ * automatic recovery declined.
+ *
  * @param {{ state: string, lock: string, dir: string, commitLock?: string }} paths
- * @param {{ commitLockTimeoutMs?: number, commitLockPollMs?: number, now?: number | (() => number), commitLockCreate?: Function, commitLockSleep?: Function }} [options]
+ * @param {{ commitLockTimeoutMs?: number, commitLockPollMs?: number, now?: number | (() => number), commitLockCreate?: Function, commitLockSleep?: Function, stateLockToken?: string, commitLockTornGraceMs?: number }} [options]
  * @returns {Promise<{ lockPath: string, token: string }>}
  */
 export async function acquireCommitLock(paths, options = {}) {
@@ -104,9 +339,9 @@ export async function acquireCommitLock(paths, options = {}) {
   const timeoutMs = Number(options.commitLockTimeoutMs ?? COMMIT_LOCK_TIMEOUT_MS)
   const pollMs = Number(options.commitLockPollMs ?? COMMIT_LOCK_POLL_MS)
   const token = crypto.randomUUID()
-  let held
-  try {
-    held = await acquireLock(lockPath, {
+  const stateLockToken = typeof options.stateLockToken === 'string' && options.stateLockToken.length > 0 ? options.stateLockToken : null
+  const attemptAcquire = () =>
+    acquireLock(lockPath, {
       ...(typeof options.commitLockCreate === 'function' ? { create: options.commitLockCreate } : {}),
       ...(typeof options.commitLockSleep === 'function' ? { createSleep: options.commitLockSleep } : {}),
       token,
@@ -116,6 +351,28 @@ export async function acquireCommitLock(paths, options = {}) {
       heartbeat: false,
       now: options.now,
     })
+  const tryRecover = async () => {
+    if (stateLockToken === null) return null
+    try {
+      return await recoverTornCommitLock(paths, { ...options, stateLockToken })
+    } catch (error) {
+      if (error instanceof TowerToolError) throw error
+      return {
+        recovered: false,
+        reason: 'recovery-error',
+        lockPath,
+        error: String(error?.message ?? error),
+        graceMs: COMMIT_LOCK_TORN_GRACE_MS,
+      }
+    }
+  }
+  // #459: reap a provable torn leftover before waiting on it. A complete record
+  // (live or dead PID) is left to the kernel's normal liveness proof.
+  /** @type {any} */
+  let autoRecovery = await tryRecover()
+  let held
+  try {
+    held = await attemptAcquire()
   } catch (error) {
     // Before the translation: a create that wrote part of the record and then
     // failed must not turn into a wedge the next writer reports.
@@ -128,25 +385,68 @@ export async function acquireCommitLock(paths, options = {}) {
     })
   }
   if (held) return { lockPath, token }
+  // A record that only became old enough during the wait is still recoverable
+  // under the same proof; try once more before reporting the wedge.
+  if (!autoRecovery?.recovered) {
+    autoRecovery = await tryRecover()
+    if (autoRecovery?.recovered) {
+      try {
+        held = await attemptAcquire()
+      } catch (error) {
+        await removePartialCommitRecord(lockPath, token)
+        throw translateStateIo(error, {
+          path: lockPath,
+          phase: 'state-commit-lock',
+          action: 'create the Tower state commit mutex',
+          note: 'the state document was not modified',
+        })
+      }
+      if (held) return { lockPath, token }
+    }
+  }
   const owner = await readLock(lockPath, options)
+  const ownerError = 'error' in owner ? owner.error : null
+  const facts = await commitLockFileFacts(lockPath)
   const timing = owner.record ? owner.timing ?? lockTiming(owner.record, options) : null
-  const facts = owner.record
+  const torn = typeof owner.raw === 'string' ? isTornCommitLockBytes(owner.raw) : Boolean(ownerError)
+  const holder = owner.record
     ? `held by pid ${owner.record.pid ?? 'unknown'} for ${formatSeconds(timing?.ageMs)} (token ${owner.record.token ?? 'missing'})`
-    : 'the holder released it before it could be inspected'
+    : ownerError
+      ? `unreadable: its bytes are not a complete lock record (${ownerError})`
+      : 'the holder released it before it could be inspected'
+  const refusalReason = autoRecovery && !autoRecovery.recovered && autoRecovery.reason !== 'missing' && autoRecovery.reason !== 'not-torn'
+    ? `; automatic recovery not permitted (${autoRecovery.reason}${Number.isFinite(autoRecovery.graceMs) ? `, torn grace ${autoRecovery.graceMs}ms` : ''})`
+    : ''
   throw new TowerToolError(
     'state-locked',
-    `refusing to write ${paths.state}: another writer is committing tower state (the commit mutex at ${lockPath} is ${facts}); the commit window is short, so retry`,
+    `refusing to write ${paths.state}: another writer is committing tower state (the commit mutex at ${lockPath} is ${holder}; ${fileFactsText(facts)}${refusalReason}); the commit window is short, so retry`,
     {
       retryable: true,
-      nextAction: `retry the mutation; if it keeps failing, confirm no Tower writer is active and run tower_recover clear-stale-lock with confirm:"CLEAR_STALE_LOCK" (add force:true only after confirming the holder is gone) to move ${lockPath} to a backup`,
+      nextAction: `retry the mutation; if it keeps failing, confirm no Tower writer is active and run ${COMMIT_LOCK_RECOVERY_CALL} inside tower_script (or tower_recover clear-stale-lock with force:true and confirm:"CLEAR_STALE_LOCK") to move ${lockPath} to a backup`,
       details: {
         reason: 'state-commit-busy',
         lockPath,
         stateLockPath: paths.lock,
+        bytes: facts.bytes ?? null,
+        mtime: facts.mtime ?? null,
+        mtimeMs: facts.mtimeMs ?? null,
+        unreadable: torn || Boolean(ownerError),
         holderPid: owner.record?.pid ?? null,
         holderToken: owner.record?.token ?? null,
         heldMs: timing?.ageMs ?? null,
         waitMs: timeoutMs,
+        recovery: COMMIT_LOCK_RECOVERY_CALL,
+        autoRecovery: autoRecovery
+          ? {
+              attempted: true,
+              recovered: autoRecovery.recovered === true,
+              reason: autoRecovery.reason ?? null,
+              graceMs: autoRecovery.graceMs ?? null,
+              bytes: autoRecovery.bytes ?? null,
+              mtime: autoRecovery.mtime ?? null,
+              holderPid: autoRecovery.holderPid ?? null,
+            }
+          : { attempted: false, recovered: false, reason: 'no-state-lock-proof' },
       },
     },
   )
@@ -191,18 +491,30 @@ export async function releaseCommitLock(commit, options = {}) {
 }
 
 /**
- * Inspect the leftover commit mutex without touching it (#F71).
+ * Inspect the leftover commit mutex without touching it (#F71, #459).
  *
  * A normal waiter never needs this: `acquireCommitLock` reclaims a provably
- * dead PID on EEXIST. The record is reported here so `tower_recover` and
- * `tower_inspect` can explain why every state write fails with
- * `state-commit-busy` instead of leaving an operator to delete a file by hand.
+ * dead PID on EEXIST and, since #459, automatically reaps a torn/unreadable
+ * leftover once the held state lock and record age prove the previous writer is
+ * gone. The record is reported here (with its `bytes`/`mtime`/`mtimeMs` file
+ * facts) so `tower_recover` and `tower_inspect` can explain why a state write
+ * fails with `state-commit-busy` instead of leaving an operator to delete a
+ * file by hand.
  *
  * @param {{ dir: string, commitLock?: string }} paths
  * @param {{ now?: number | (() => number) }} [options]
  */
 export async function readStateCommitLock(paths, options = {}) {
-  return readLock(commitLockPath(paths), options)
+  const lockPath = commitLockPath(paths)
+  const lock = await readLock(lockPath, options)
+  const facts = await commitLockFileFacts(lockPath)
+  return {
+    ...lock,
+    bytes: facts.bytes,
+    mtime: facts.mtime,
+    mtimeMs: facts.mtimeMs,
+    ...(facts.error ? { statError: facts.error } : {}),
+  }
 }
 
 function formatSeconds(ms) {

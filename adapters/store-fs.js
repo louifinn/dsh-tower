@@ -81,6 +81,14 @@ export async function clearStateCommitLock(paths, options = {}) {
   const force = options.force === true
   const inspected = await readLock(lockPath, options)
   const failure = 'error' in inspected ? inspected.error : null
+  // #459: refusals name the record's path, bytes and mtime plus the exact
+  // operator recovery call, so a wedge can be diagnosed without guessing.
+  const fileFacts = await fsp
+    .stat(lockPath)
+    .then((stat) => ({ bytes: stat.size, mtimeMs: stat.mtimeMs, mtime: new Date(stat.mtimeMs).toISOString() }))
+    .catch(() => ({ bytes: null, mtimeMs: null, mtime: null }))
+  const factsText = `${fileFacts.bytes ?? 'unknown'} bytes, mtime ${fileFacts.mtime ?? 'unknown'}`
+  const recoveryCall = 'tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })'
   // readLock drops the raw text when it cannot parse a record; for a torn write
   // those bytes are both the audit trail and the only comparison value.
   const raw =
@@ -92,11 +100,20 @@ export async function clearStateCommitLock(paths, options = {}) {
   if (failure && !force) {
     throw new TowerToolError(
       'state-locked',
-      `refusing to recover ${lockPath}: the commit mutex exists but could not be read (${failure})`,
+      `refusing to recover ${lockPath} (${factsText}): the commit mutex exists but could not be read (${failure})`,
       {
         retryable: false,
-        nextAction: `confirm no Tower writer is active, then run tower_recover clear-stale-lock force:true with confirm:"CLEAR_STALE_LOCK"; the unreadable record is renamed to an auditable backup, never deleted`,
-        details: { reason: 'state-commit-lock-unreadable', lockPath, error: failure, forced: false },
+        nextAction: `confirm no Tower writer is active, then run ${recoveryCall} inside tower_script (or tower_recover clear-stale-lock force:true with confirm:"CLEAR_STALE_LOCK"); the unreadable record is renamed to an auditable backup, never deleted`,
+        details: {
+          reason: 'state-commit-lock-unreadable',
+          lockPath,
+          bytes: fileFacts.bytes,
+          mtime: fileFacts.mtime,
+          mtimeMs: fileFacts.mtimeMs,
+          recovery: recoveryCall,
+          error: failure,
+          forced: false,
+        },
       },
     )
   }
@@ -118,14 +135,18 @@ export async function clearStateCommitLock(paths, options = {}) {
     const timing = inspected.timing ?? lockTiming(inspected.record, options)
     throw new TowerToolError(
       'state-locked',
-      `the state commit mutex at ${lockPath} is still held by pid ${inspected.record.pid ?? 'unknown'} (token ${inspected.record.token ?? 'missing'}, held for ${timing.ageMs ?? 'unknown'}ms); a live holder is never reclaimed automatically, because it may be between the last document check and its rename; confirm no Tower writer is active, then pass force:true with confirm:"CLEAR_STALE_LOCK" to move the record to a backup`,
+      `the state commit mutex at ${lockPath} (${factsText}) is still held by pid ${inspected.record.pid ?? 'unknown'} (token ${inspected.record.token ?? 'missing'}, held for ${timing.ageMs ?? 'unknown'}ms); a live holder is never reclaimed automatically, because it may be between the last document check and its rename; confirm no Tower writer is active, then pass force:true with confirm:"CLEAR_STALE_LOCK" (${recoveryCall} inside tower_script) to move the record to a backup`,
       {
         retryable: false,
         nextAction:
-          'retry after the in-flight commit finishes; if the process is gone or stopped, run tower_recover clear-stale-lock force:true with confirm:"CLEAR_STALE_LOCK"',
+          `retry after the in-flight commit finishes; if the process is gone or stopped, run ${recoveryCall} inside tower_script (or tower_recover clear-stale-lock force:true with confirm:"CLEAR_STALE_LOCK")`,
         details: {
           reason: 'state-commit-lock-live',
           lockPath,
+          bytes: fileFacts.bytes,
+          mtime: fileFacts.mtime,
+          mtimeMs: fileFacts.mtimeMs,
+          recovery: recoveryCall,
           holderPid: inspected.record.pid ?? null,
           holderToken: inspected.record.token ?? null,
           heldMs: timing.ageMs ?? null,

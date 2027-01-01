@@ -30,7 +30,7 @@ import {
   readCompatibility,
   resolveHostVersion,
 } from '../host/compatibility.js'
-import { writeJsonAtomic, lockHoldsPath, stateCommitLockPath, withCallContext, withLock } from '../adapters/store.js'
+import { writeJsonAtomic, lockHoldsPath, pathsFor, stateCommitLockPath, withCallContext, withLock } from '../adapters/store.js'
 import { createStorePort } from '../adapters/store-fs.js'
 import { FOREIGN_CAPABILITIES, foreignCapabilityStatus, orphanWorktreeCheck } from '../host/doctor-acceptance.js'
 import { attributeLockHolds } from '../host/doctor-locks.js'
@@ -704,6 +704,144 @@ test('doctor warns on an unreadable commit mutex instead of passing it (F71)', a
       await tower.writeState(state, held)
     })
     assert.equal(JSON.parse(fs.readFileSync(tower.paths.state, 'utf8')).revision, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#459: doctor reports bytes/mtime for a torn commit mutex without moving it; explicit refusal is actionable and force still recovers', async () => {
+  const { root, repo } = seedRepo('dsh-tower-459-doctor-')
+  const { tools } = makeCtx()
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo }, OWNER)
+    const tower = await Tower.open(repo)
+    const commitLockFile = stateCommitLockPath(tower.paths)
+    const raw = '{"token":"torn",'
+    fs.writeFileSync(commitLockFile, raw)
+    const old = new Date(Date.now() - 60_000)
+    fs.utimesSync(commitLockFile, old, old)
+    const expectedMtime = new Date(fs.statSync(commitLockFile).mtimeMs).toISOString()
+    const bytes = Buffer.byteLength(raw)
+
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    assert.equal(doctor.commitLock.unreadable, true)
+    assert.equal(doctor.commitLock.held, false)
+    assert.equal(doctor.commitLock.path, commitLockFile)
+    assert.equal(doctor.commitLock.bytes, bytes)
+    assert.equal(doctor.commitLock.mtime, expectedMtime)
+    const commitCheck = doctor.checks.find((entry) => entry.id === 'commit-lock')
+    assert.equal(commitCheck.status, 'warn')
+    assert.match(commitCheck.detail, /unreadable/i)
+    assert.match(commitCheck.detail, /state-commit-busy/)
+    assert.ok(commitCheck.detail.includes(`${bytes} bytes`))
+    assert.ok(commitCheck.detail.includes(`mtime ${expectedMtime}`))
+    assert.ok(commitCheck.action.includes('tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })'))
+    assert.match(commitCheck.action, /clear-stale-lock recovery step/)
+    assert.match(commitCheck.action, /force:true/)
+    assert.match(commitCheck.action, /CLEAR_STALE_LOCK/)
+    assert.doesNotMatch(commitCheck.action, /tower_recover/)
+    assert.equal(fs.existsSync(commitLockFile), true, 'doctor must never move the record')
+    assert.equal(fs.readFileSync(commitLockFile, 'utf8'), raw)
+
+    // Without force the explicit recovery refuses with the path, bytes, mtime
+    // and the exact runnable recovery call, and keeps the bytes untouched.
+    await assert.rejects(
+      () =>
+        call(
+          tools,
+          'tower_recover',
+          { repoRoot: repo, action: 'clear-stale-lock', confirm: 'CLEAR_STALE_LOCK' },
+          OWNER,
+        ),
+      (error) => {
+        assert.equal(error.code, 'state-locked')
+        assert.equal(error.details.reason, 'state-commit-lock-unreadable')
+        assert.equal(error.details.lockPath, commitLockFile)
+        assert.equal(error.details.bytes, bytes)
+        assert.equal(error.details.mtime, expectedMtime)
+        assert.equal(error.details.recovery, 'tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })')
+        assert.ok(error.message.includes(commitLockFile))
+        assert.ok(error.message.includes(`${bytes} bytes`))
+        assert.ok(error.message.includes(`mtime ${expectedMtime}`))
+        assert.match(error.message, /could not be read/)
+        assert.ok(error.nextAction.includes('tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })'))
+        assert.match(error.nextAction, /force:true/)
+        assert.match(error.nextAction, /backup/)
+        return true
+      },
+    )
+    assert.equal(fs.readFileSync(commitLockFile, 'utf8'), raw)
+
+    // Forced recovery still works, preserves the exact bytes in the backup and
+    // unblocks the next normal mutation.
+    const cleared = await call(
+      tools,
+      'tower_recover',
+      { repoRoot: repo, action: 'clear-stale-lock', confirm: 'CLEAR_STALE_LOCK', force: true },
+      OWNER,
+    )
+    assert.equal(cleared.cleared, true)
+    assert.equal(cleared.forced, true)
+    assert.match(cleared.commitBackup, /state\.commit\.lock\.recovered-\d+$/)
+    assert.equal(fs.existsSync(commitLockFile), false)
+    assert.equal(fs.readFileSync(cleared.commitBackup, 'utf8'), raw, 'the forced backup keeps the exact bytes')
+
+    await tower.withStateLock(async (_paths, held) => {
+      const state = await tower.load()
+      state.revision += 1
+      state.updatedAt = Date.now()
+      await tower.writeState(state, held)
+    })
+    assert.equal(JSON.parse(fs.readFileSync(tower.paths.state, 'utf8')).revision, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#459: a torn commit mutex older than the grace is auto-recovered by tower_init with backup and activity', async () => {
+  const { root, repo } = seedRepo('dsh-tower-459-init-')
+  const { tools } = makeCtx()
+  try {
+    const paths = pathsFor(path.join(repo, '.git'))
+    fs.mkdirSync(paths.dir, { recursive: true })
+    const commitLockFile = stateCommitLockPath(paths)
+    const raw = '{"token":"torn-host-restart","pid":999999,"kind":"state-comm'
+    fs.writeFileSync(commitLockFile, raw)
+    const old = new Date(Date.now() - 60_000)
+    fs.utimesSync(commitLockFile, old, old)
+
+    // The first state write of the new session is tower_init itself: the proof
+    // (fresh state lock held by this session, no live PID, age past grace)
+    // holds, so init succeeds instead of blocking on the leftover mutex.
+    await call(tools, 'tower_init', { repoRoot: repo }, OWNER)
+    assert.equal(fs.existsSync(paths.state), true, 'tower_init must write the initial state')
+    assert.equal(fs.existsSync(commitLockFile), false, 'the torn record must be moved aside')
+    const backups = fs.readdirSync(paths.dir).filter((name) => name.startsWith('state.commit.lock.recovered-'))
+    assert.equal(backups.length, 1)
+    const backupPath = path.join(paths.dir, backups[0])
+    assert.equal(fs.readFileSync(backupPath, 'utf8'), raw, 'the backup preserves the exact torn bytes')
+    const rows = fs
+      .readFileSync(paths.activity, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+      .filter((row) => row.type === 'lock-recovered')
+    assert.equal(rows.length, 1, 'one operator-visible recovery row is recorded')
+    assert.equal(rows[0].lockPath, commitLockFile)
+    assert.equal(rows[0].backup, backupPath)
+    assert.equal(rows[0].bytes, Buffer.byteLength(raw))
+    assert.equal(rows[0].automatic, true)
+    assert.match(rows[0].text, /recovered torn state commit mutex/)
+
+    // Normal mutations proceed afterwards.
+    const tower = await Tower.open(repo)
+    await tower.withStateLock(async (_paths, held) => {
+      const state = await tower.load()
+      state.revision += 1
+      state.updatedAt = Date.now()
+      await tower.writeState(state, held)
+    })
+    assert.equal(JSON.parse(fs.readFileSync(paths.state, 'utf8')).revision, 1)
   } finally {
     removeTemp(root)
   }
