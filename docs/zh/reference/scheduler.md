@@ -289,10 +289,14 @@ attempt；非 plan 遗留 wake turn 保持既有行为。
 已完成 campaign 的 plan cycle 已归档时，同样的真实关闭仍然成立。已完成的 build 节点在合并前仍视为打开，
 因此 completed workflow 的归档发生在干净的审查结论解除审查门禁、节点被合并（显式或 autoMerge）之后：下一次
 调度 tick 将 workflow 置为 completed、归档完整权威并从热状态剥离。由于手动 wake 不创建运行性
-`state.attempts` 行，权威 roster 巡检在核对 attempt 之前，只要发现绑定持久 `planAttemptId` 的 roster 行被
-权威观测为 idle，或存在关联持久 plan attempt 的打开 wake turn，就会先恢复并重开已关闭 cycle 的已验证归档
-权威。随后 idle 助手找到已冻结的终态手动审查 attempt，仅以 `completed` 关闭其关联的打开 wake turn，并保持
-恢复出的终态 attempt 逐字节不变；重复 idle 巡检不写入任何内容，为无操作。
+`state.attempts` 行，权威 roster 巡检会**只读**读取已关闭 cycle 的已验证归档权威，并用与解析器相同的
+idle-wake 候选规则判定本次观测。当唯一可解析候选是已冻结的终态手动审查 attempt 时，idle 助手读取归档中的
+该 attempt，仅以 `completed` 关闭其关联的打开 wake turn，终态 attempt 逐字节不变。仅关闭 turn 不是
+plan 权威变更：巡检不会把任何归档权威持久化回热状态，紧凑关闭指针与 `plan-cycle-<N>` 归档字节保持不变，
+不会产生重复的 `plan-cycle-<N+1>`，之后对仍关闭 cycle 的调度 tick 是严格无操作；重复 idle 巡检不写入任何
+内容，为无操作。只有当本次观测解析出必须结算的**活动**手动 attempt（真实的权威追加）时，才会恢复并重开
+cycle：处于 idle 的 plan 绑定 roster 行（每个 plan 行的正常终态）或仍由运行中 worker 持有的打开关联 wake
+turn 都不是可解析候选，因此无关的 roster 巡检写入会让已归档 cycle 保持紧凑。
 
 ## 计划自动审查（#267）
 

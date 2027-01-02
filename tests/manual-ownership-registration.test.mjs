@@ -1123,6 +1123,8 @@ test('#423 archived completed campaign: an accepted manual reviewer wake closes 
     assert.equal(openTurn.outcome, null)
     assert.equal(openTurn.acceptedReviewId, reviewId)
     const frozenAttempt = JSON.stringify(terminalAttempt)
+    const planCycleOne = path.join(harness.tower.paths.dir, 'archive', 'plan-cycles', 'plan-cycle-1.json')
+    const planCycleTwo = path.join(harness.tower.paths.dir, 'archive', 'plan-cycles', 'plan-cycle-2.json')
 
     // The clean verdict clears the review gate. The operator merges the node
     // (autoMerge is off); the scheduler then completes the campaign and
@@ -1140,24 +1142,64 @@ test('#423 archived completed campaign: an accepted manual reviewer wake closes 
     assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).closedAt, null, 'the scheduler tick never fabricates the turn ending')
     assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).outcome, null)
     assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).acceptedReviewId, reviewId)
+    assert.ok(fs.existsSync(planCycleOne), 'the real scheduler tick wrote the immutable plan-cycle-1 archive')
+    assert.equal(fs.existsSync(planCycleTwo), false, 'the closing tick wrote only plan-cycle-1')
+    const archivedBytes = fs.readFileSync(planCycleOne)
+    const archivedAttempt = JSON.parse(archivedBytes.toString('utf8')).authority.attemptLog.find((entry) => entry.attemptId === wakeAttemptId)
+    assert.equal(JSON.stringify(archivedAttempt), frozenAttempt, 'the archive keeps the frozen terminal manual reviewer attempt byte-identical')
+
+    // R519 F383-3: the closed campaign still retains the idle plan-bound worker
+    // row and the open linked wake turn of the still-running reviewer. Neither
+    // is a resolvable manual-wake candidate, so an unrelated authoritative
+    // roster sweep write must leave the closed cycle compact: no reopened
+    // authority persisted hot and no duplicate plan-cycle-2 archive.
+    await editState(harness.tower, (current, at) => {
+      current.roster.push({
+        name: 'unrelated-idle-worker',
+        role: 'worker',
+        missionId: 'M1',
+        state: 'active',
+        agentId: 'unrelated-idle-agent',
+        parentSessionId: 'owner-1',
+        reservedAt: at - 2000,
+        spawnedAt: at - 1000,
+      })
+    })
+    const unrelated = await harness.tower.sweepRoster({
+      staleMs: 1000,
+      activity: { [reviewerRow.agentId]: 'running', 'unrelated-idle-agent': 'inactive' },
+      authoritative: true,
+    })
+    assert.deepEqual(unrelated.idled, ['unrelated-idle-worker'], 'the unrelated non-plan row idled in this sweep')
+    assert.deepEqual(unrelated.resolved, [], 'no plan attempt was resolvable from this observation')
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.roster.find((entry) => entry.name === 'unrelated-idle-worker').state, 'inactive')
+    assert.equal(state.plan.cycle?.status, 'closed', 'an unrelated sweep write keeps the archived cycle closed')
+    assert.equal(state.plan.attemptLog, undefined, 'an unrelated sweep write persists no archived plan authority hot')
+    assert.equal(fs.readFileSync(planCycleOne).equals(archivedBytes), true, 'the immutable plan-cycle-1 archive is untouched by the unrelated sweep')
+    assert.equal(fs.existsSync(planCycleTwo), false, 'an unrelated sweep write creates no duplicate plan-cycle-2 archive')
+    assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).closedAt, null, 'the still-running reviewer wake turn stays open')
 
     // The reviewer ends its turn and the authoritative catalog reports it idle.
     harness.subagents.setActivity(reviewerRow.agentId, 'inactive')
     harness.liveAgents.set(reviewerRow.agentId, { id: reviewerRow.agentId, status: 'idle' })
     const swept = await harness.tower.sweepRoster({ staleMs: 1000, activity: { [reviewerRow.agentId]: 'inactive' }, authoritative: true })
     assert.deepEqual(swept.idled, [reviewerRow.name])
-    assert.deepEqual(swept.resolved, [wakeAttemptId], 'the idle observation restores the archived authority and closes the leftover open wake turn of the terminal manual reviewer attempt')
+    assert.deepEqual(swept.resolved, [wakeAttemptId], 'the idle observation consults the archived authority read-only and closes the leftover open wake turn of the terminal manual reviewer attempt')
     state = await harness.tower.load({ persist: false })
-    assert.equal(state.plan.cycle?.status, 'open', 'the idle sweep restores the archived authority it had to reconcile')
+    assert.equal(state.plan.cycle?.status, 'closed', 'terminal-only wake closure leaves the archived cycle compact and closed')
+    assert.equal(state.plan.attemptLog, undefined, 'the archived terminal attempt is consulted read-only and never persisted hot')
+    assert.equal(fs.readFileSync(planCycleOne).equals(archivedBytes), true, 'the plan-cycle-1 archive stays byte-identical after the idle closure')
+    assert.equal(fs.existsSync(planCycleTwo), false, 'closing the wake turn creates no duplicate plan-cycle-2 archive')
     assert.equal(state.roster.find((entry) => entry.name === reviewerRow.name).state, 'inactive')
     const closedTurn = state.turns.find((turn) => turn.id === wakeTurn.id)
     assert.notEqual(closedTurn.closedAt, null, 'the successful reviewer wake turn closes at the real idle ending')
     assert.ok(closedTurn.closedAt >= closedTurn.openedAt)
     assert.equal(closedTurn.outcome, 'completed')
     assert.equal(closedTurn.acceptedReviewId, reviewId)
-    const afterAttempt = state.plan.attemptLog.find((entry) => entry.attemptId === wakeAttemptId)
-    assert.ok(afterAttempt, 'the archived terminal attempt is restored for the ledger')
-    assert.equal(JSON.stringify(afterAttempt), frozenAttempt, 'the archived terminal attempt is restored byte-identical and never mutated or reopened')
+    const archivedAfterIdle = JSON.parse(fs.readFileSync(planCycleOne, 'utf8')).authority.attemptLog.find((entry) => entry.attemptId === wakeAttemptId)
+    assert.ok(archivedAfterIdle, 'the archived terminal attempt remains in the immutable archive')
+    assert.equal(JSON.stringify(archivedAfterIdle), frozenAttempt, 'the archived terminal attempt is never mutated or reopened')
     assert.equal((state.attempts ?? []).some((entry) => entry && entry.planAttemptId === wakeAttemptId), false)
     assert.equal(state.turns.filter((turn) => turn.agentId === reviewerRow.agentId && turn.closedAt == null).length, 0, 'no reviewer turn is left open')
     assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'merged')
@@ -1174,8 +1216,28 @@ test('#423 archived completed campaign: an accepted manual reviewer wake closes 
     assert.equal(state.revision, revisionAfterIdle, 'repeated idle observation writes nothing')
     assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).closedAt, closedAt)
     assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).outcome, 'completed')
-    assert.equal(JSON.stringify(state.plan.attemptLog.find((entry) => entry.attemptId === wakeAttemptId)), frozenAttempt)
+    assert.equal(state.plan.cycle?.status, 'closed')
+    assert.equal(state.plan.attemptLog, undefined)
+    assert.equal(fs.readFileSync(planCycleOne).equals(archivedBytes), true, 'the repeated idle sweep leaves the archive byte-identical')
+    assert.equal(fs.existsSync(planCycleTwo), false, 'the repeated idle sweep creates no duplicate archive')
+    assert.equal(JSON.stringify(JSON.parse(fs.readFileSync(planCycleOne, 'utf8')).authority.attemptLog.find((entry) => entry.attemptId === wakeAttemptId)), frozenAttempt)
     assert.doesNotThrow(() => validateState(structuredClone(state)))
+
+    // A follow-up scheduler tick on the still-closed cycle is a strict no-op:
+    // the terminal-only turn closure appended no plan authority, so the tick
+    // never re-archives the restored cycle as a duplicate plan-cycle-2.
+    const settledText = fs.readFileSync(harness.tower.paths.state, 'utf8')
+    const laterTick = await harness.tick({ now: Date.now() + 6000, executeActions: false })
+    assert.equal(laterTick.changed, false, 'the follow-up tick on the closed archived campaign is a no-op')
+    assert.equal(laterTick.skipped, 'plan-cycle-closed')
+    assert.equal(fs.readFileSync(harness.tower.paths.state, 'utf8'), settledText, 'the follow-up tick rewrote no state')
+    assert.equal(fs.existsSync(planCycleTwo), false, 'the follow-up tick creates no duplicate plan-cycle-2 archive')
+    assert.equal(fs.readFileSync(planCycleOne).equals(archivedBytes), true, 'the follow-up tick leaves plan-cycle-1 byte-identical')
+    state = await harness.tower.load({ persist: false })
+    assert.equal(state.plan.cycle?.status, 'closed')
+    assert.equal(state.plan.attemptLog, undefined)
+    assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).closedAt, closedAt)
+    assert.equal(state.turns.find((turn) => turn.id === wakeTurn.id).outcome, 'completed')
   })
 })
 

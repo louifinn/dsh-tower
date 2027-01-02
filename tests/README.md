@@ -326,10 +326,13 @@ reviewer attempt `completed` (ownership returned to the scheduler); the later au
 closes only that wake turn `completed` and leaves the frozen terminal attempt unchanged, with a repeated idle
 sweep as a no-op. The same closure holds when the campaign's plan cycle has already been archived: after the clean
 verdict clears the gate the node is merged (explicitly or by autoMerge) and the next scheduler tick completes the
-workflow and strips hot plan authority; the authoritative idle sweep restores and reopens the verified archived
-authority for a roster row bound by `planAttemptId` (or an open linked wake turn) before reconciling, then closes
-only the wake turn `completed` with the restored terminal attempt byte-identical and a repeated sweep as a no-op.
-Repeated refused `mission.update({status:"active"})` on the plan node appends no notes/activity
+workflow and strips hot plan authority; the authoritative idle sweep consults the verified archived authority
+read-only, closes only the wake turn `completed` and leaves the terminal attempt byte-identical in the untouched
+archive, with the compact closed pointer, no duplicate `plan-cycle-2` archive, and a follow-up tick as a strict no-op.
+An unrelated authoritative sweep write on that closed campaign — which still retains the idle plan-bound worker row
+and the open linked wake turn of the still-running reviewer — keeps the cycle compact; only a resolvable active manual
+attempt that must be settled restores and reopens the archived authority. Repeated refused
+`mission.update({status:"active"})` on the plan node appends no notes/activity
 or revision. Evidence: `tests/manual-ownership-registration.test.mjs` (#423 cases).
 
 **M366 (#447): live transfer and explicit takeover.** `agent.takeover` transfers a running

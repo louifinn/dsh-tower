@@ -1122,13 +1122,22 @@ the completed-workflow archive is reached after the clean verdict clears the
 review gate and the node is merged (explicitly or by autoMerge), and the next
 scheduler tick completes the workflow, archives the complete authority and
 strips it from hot state. Because a manual wake creates no operational
-`state.attempts` row, the authoritative roster sweep restores and reopens the
-closed cycle's verified archived authority before reconciling attempts whenever
-a roster row bound by a durable `planAttemptId` is authoritatively observed
-idle, or an open wake turn is linked to a durable plan attempt. The idle helper
-then finds the frozen terminal manual reviewer attempt, closes only its linked
-open wake turn `completed`, and leaves the restored terminal attempt
-byte-identical; a repeated idle sweep writes nothing and is a no-op.
+`state.attempts` row, the authoritative roster sweep consults the closed
+cycle's verified archived authority read-only and classifies the observation
+with the same idle-wake candidate rule the resolver uses. When the only
+resolvable candidate is a frozen terminal manual reviewer attempt, the idle
+helper reads that archived attempt, closes only its linked open wake turn
+`completed`, and leaves the terminal attempt byte-identical. Terminal-only turn
+closure is not a plan-authority mutation: the sweep persists no archived
+authority hot, the compact closed pointer and `plan-cycle-<N>` archive bytes
+stay untouched, no duplicate `plan-cycle-<N+1>` is created, and a follow-up
+scheduler tick on the still-closed cycle is a strict no-op. A repeated idle
+sweep writes nothing and is a no-op. Restoring and reopening the cycle happens
+only when the observation resolves an active manual attempt that must be
+settled (a real authority append): an idle plan-bound roster row (the normal
+terminal state of every plan row) or an open linked wake turn belonging to a
+still-running worker is not a resolvable candidate, so an unrelated roster
+sweep write leaves the archived cycle compact.
 
 `ownershipHistory` records the manual acquire action as
 `{action:"acquire", owner:"manual", actor, role, at, ref, reason?}` validated

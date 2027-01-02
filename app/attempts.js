@@ -651,7 +651,7 @@ function causeIsUnknown(input) {
  * catalogs resolve nothing (the #241/F73 lesson: absence of evidence is not a
  * death), and `unknown` remains open until one of these endings is observed.
  * @param {any} state
- * @param {{ activity?: Record<string, string>, authoritative?: boolean, now?: number, detail?: string }} input
+ * @param {{ activity?: Record<string, string>, authoritative?: boolean, now?: number, detail?: string, wakePlanAuthority?: any }} input
  * @returns {{ attempt: any, message: any | null, roster: any | null }[]}
  */
 export function resolveObservedAttempts(state, input = {}) {
@@ -701,7 +701,7 @@ export function resolveObservedAttempts(state, input = {}) {
     )
     resolved.push(ended)
   }
-  resolved.push(...resolveObservedIdleWakeAttemptsInState(state, input, now)); return resolved // #423 idle manual wake closure
+  resolved.push(...resolveObservedIdleWakeAttemptsInState(state, input, now, input.wakePlanAuthority ?? state?.plan)); return resolved // #423 idle manual wake closure; wakePlanAuthority is read-only archived authority for terminal-only turn closure
 }
 
 /**
