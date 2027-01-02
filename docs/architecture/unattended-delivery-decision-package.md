@@ -1,6 +1,6 @@
 # Tower 无人值守交付工作流 — 决策包与 ADR 草案（Wayfinder #424）
 
-- 状态：草案（owner 待确认）。本文件是决策汇编与交接包，不是已接受的 ADR；ADR 草案见 §5。
+- 状态：**已由 owner 确认（2027-01-02）**。本文件是决策汇编与交接包；ADR 草案见 §5（owner 已确认，待实现波次落地为 docs/adr 文件）。
 - 日期：2027-01-02
 - 来源：地图 [#424](https://github.com/louifinn/dsh-tower/issues/424) 及其已关闭子票 #425–#433、#465–#467、#471、#474 的决议。
 - 事实基线：Tower 3.0.0-rc.6（`1af65045`，2026-12-31）；Host 研究 #425（DSH 0.3.0-rc.4 源码静态核对，rc.6 实测宿主 0.4.0-rc.1）。
@@ -274,15 +274,15 @@
 - Host 缺口：H1–H5、G1–G7（§3）；不作为本图实现承诺。
 - 重开已接受 ADR（0013/0019/0027 等）不在本图；本图只在其上推进。
 
-## 5. ADR 草案（Status: Proposed；待 owner 确认与后续实现波次接受）
+## 5. ADR 草案（owner 已确认 2027-01-02；待实现波次落地为 docs/adr 文件）
 
 > 编号接在 0033 之后；最终编号/合并方式由实现波次决定。每份按仓库 ADR 模板（Context / Decision / Consequences / Rejected alternatives）。
 
 ### ADR 0034: 无人值守交付的主体、所有权与根代理边界
 
 - Date: 2027-01-02
-- Status: Proposed
-- Deciders: Tower owner（待确认）
+- Status: Accepted（owner 确认 2027-01-02；待实现波次落地）
+- Deciders: Tower owner（2027-01-02 确认）
 - Refs: #465、#426、#437、#467
 
 **Context**：rc.6 只有 tower/worker/reviewer 角色，root 即 `towerAgentId`，可调用全部 tower 方法；没有 owner/root/integrator 主体、owner-origin 闸门或 `ownerEmergencyGrant`；#462 显示 root 可直接提交并绕过评审。
@@ -296,8 +296,8 @@
 ### ADR 0035: 冻结 attempt 输入与静态输入契约
 
 - Date: 2027-01-02
-- Status: Proposed
-- Deciders: Tower owner（待确认）
+- Status: Accepted（owner 确认 2027-01-02；待实现波次落地）
+- Deciders: Tower owner（2027-01-02 确认）
 - Refs: #429、#430
 
 **Context**：rc.6 的 `inputSnapshot` 只覆盖 plan 节点字段；briefing 从实时 mission/context 拼出、不校验与快照一致；无必读清单/阅读回执/结构化验收字段；manual instructions 不入库；没有 attempt 级输入 manifest。
@@ -311,8 +311,8 @@
 ### ADR 0036: 有界自动返工、自动合并与发布前准备
 
 - Date: 2027-01-02
-- Status: Proposed
-- Deciders: Tower owner（待确认）
+- Status: Accepted（owner 确认 2027-01-02；待实现波次落地）
+- Deciders: Tower owner（2027-01-02 确认）
 - Refs: #427、#466、#471
 
 **Context**：rc.6 的 scheduler 不自动返工/重试；`autoMerge` 默认 false；无 CI 等待、无 repair mission、无 release intent/发布准备自动化；#443 波次暴露 root 手工救火/记账 worker。
@@ -326,8 +326,8 @@
 ### ADR 0037: 安全并行与 landing 协议
 
 - Date: 2027-01-02
-- Status: Proposed
-- Deciders: Tower owner（待确认）
+- Status: Accepted（owner 确认 2027-01-02；待实现波次落地）
+- Deciders: Tower owner（2027-01-02 确认）
 - Refs: #431
 
 **Context**：rc.6 已有 per-repo `maxLiveWorkers`、scope overlap 保守检查、单 merge intent/git mutex、逐 mission gate；没有车道/风险配置；rc.4 波次把 10 个 mission 串成一条链。
@@ -341,8 +341,8 @@
 ### ADR 0038: 前台例外、注意力与 owner 呈现
 
 - Date: 2027-01-02
-- Status: Proposed
-- Deciders: Tower owner（待确认）
+- Status: Accepted（owner 确认 2027-01-02；待实现波次落地）
+- Deciders: Tower owner（2027-01-02 确认）
 - Refs: #432、#474
 
 **Context**：rc.6 的 `needsHuman`/holds/events 只对模型可读；inbox 只能由 root 读取；无例外记录、摘要、徽标或非唤醒通知；同步 `userQuestions` 会占住前台区段；DSH Go 只有只读面板。
@@ -356,8 +356,8 @@
 ### ADR 0039: 前台非决策占用与自治度度量
 
 - Date: 2027-01-02
-- Status: Proposed
-- Deciders: Tower owner（待确认）
+- Status: Accepted（owner 确认 2027-01-02；待实现波次落地）
+- Deciders: Tower owner（2027-01-02 确认）
 - Refs: #428
 
 **Context**：Tower 不记录 root turn/usage，无 metrics 命令；rc.4 数字不可复算；#423/#461 数据缺口。
@@ -371,8 +371,8 @@
 ### ADR 0040: 强制执行、默认值与采用门槛
 
 - Date: 2027-01-02
-- Status: Proposed
-- Deciders: Tower owner（待确认）
+- Status: Accepted（owner 确认 2027-01-02；待实现波次落地）
+- Deciders: Tower owner（2027-01-02 确认）
 - Refs: #467
 
 **Context**：rc.6 的 root 可调用全部 tower 方法、可关 mode；`autoMerge` 默认 false；无 dogfood/不变量 CI；无 kill switch；`/implement-spec` 止于 PR；Host 冷 root 不恢复。
@@ -406,4 +406,4 @@
 - 不在本图：产品代码、配置/schema、工具实现、最终 ADR 接受投票（后续实现波次）；重开 ADR 0013/0019/0027 等基本决定；绕过 gate 提速；实现 DSH Host 改动或长期维护 fork；与前台自治/并行无关的愿望清单。
 - 已知开放问题：#423、#459–#464、#469、#473；#462 的未审增量需独立评审或 owner 限定豁免。
 - Host 缺口见 §3；Host 侧能力（G1/G2/G5）是 P1 前置，G3/G4/G7 是 P2。
-- 本文件是决策汇编；最终 ADR 文本、编号与接受投票由后续实现波次/owner 决定。
+- 本文件是决策汇编；决策包与 ADR 草案 0034–0040 已由 owner 于 2027-01-02 确认。最终 ADR 文本、编号、docs/adr 落地与接受记录由后续实现波次完成（按 #465 由 worker mission 写入仓库）。
