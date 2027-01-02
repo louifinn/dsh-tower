@@ -25,6 +25,46 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 升级
 
+### 从 3.0.0-rc.6 升级到 3.0.0-rc.7（预发布）：命名空间安全、撕裂提交互斥恢复、审查者轮次与手工唤醒收尾（#469、#459、#461、#423）
+
+`3.0.0-rc.7` 是继 `3.0.0-rc.6` 之后的下一个预发布候选。它只包含有界缺陷修复与仅测试的守卫加固（#469、#459、#461、#464、#423，对应 M379–M383）以及仅文档的 ADR 0030 记录更新（#472）；不重新罗列 3.0 行为，也不新增功能。它只发布到 npm `next`，**绝不**发布到 `latest`；在稳定版 3.0.0 发布前 `latest` 保持 2.16.0，rc.7 不是稳定版 3.0.0。按 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)，切出 rc.7 会重置 72 小时 soak，计时从 rc.7 发布起重新计算。本页描述该候选；不声称 rc.7 已发布、已打 tag、CI 全绿或有 GitHub Release，也不声称 3.0.0 已稳定。rc.1 的全部破坏性变更与迁移步骤，以及 rc.2 的平台 shell 行为、rc.3 的守卫、rc.4 默认开启的自动清理与 rc.5/rc.6 的稳定性、宿主适配及归属/恢复行为仍然适用。
+
+**无需数据迁移；schema 仍为 v5，配置表面未变。** 既有状态仍为 schema **v5**。rc.7 不新增运行时配置键、默认值、迁移命令、模型可见工具、审批门或 UI 布局：配置仍为 **83** 个键 / **24** 个 section，`tower_script` 仍为 **71** 个方法 / **15** 个命名空间（tower 71、worker 28、reviewer 26、survey 25、survey-sandbox 25），注册工具仍为 **3** 个（默认挂载 **2** 个），可见组件 **12** 个，进程内事件 **28** 个，持久自动事件 **16** 个具名类型、来自 **9** 个来源，稳定工具错误码 **60** 个，blocker/failure 注册表仍为 **49** 个 code（33 gate、15 merge、3 rebase）。唯一的状态形状新增是 #461 在既有 turn 记录上写入的可选证据字段 `acceptedReviewId`/`acceptedReviewAt`：它们是 schema v5 的可加可选字段，旧文档与已关闭轮次保持有效，不重写任何既有字段。#459 由 `tower.repo.doctor({})` 报告的 `commitLock` 的 `bytes`/`mtime`/`mtimeMs` 只是只读派生报告，不是新状态字段。无需手改 `state.json`，也无需添加运行时配置。照常重新安装或更新包（或使用下方升级脚本），重启 DSH，刷新打开的 Web Client 页面，并确认 `tower_mode` 的 `pluginVersion` 报告 `"3.0.0-rc.7"`。3.0.0 的宿主硬性下限仍为 DSH **`0.3.0-rc.2`+ 且提供 `ctx.ptcRuntime`**，已安装并实测的验证 pin 仍为 DSH **`0.4.0-rc.1`**；Node.js **24.9+** 不变。
+
+> **回滚安全。** 照常保留升级前的 `state.json` 备份。rc.7 不运行迁移，也不改写历史记录；它只在审查者裁决被接受时追加可选轮次证据。若必须回滚到 rc.6，请恢复该备份，而不是手改 rc.7 写入的字段。
+
+> **升级警告——自动清理仍默认开启，且不设宽限期。**
+> rc.7 继续包含 rc.4 引入的自动清理（#405–#413），五个 `worktrees.autoCleanup` 键与默认值不变。已 attach 的 rc.4、rc.5 或 rc.6 部署沿用其生效设置。若从 rc.3 或更早版本升级，或尚未 attach 过包含该功能的构建，下方 rc.4 段的完整首次 attach 前警告仍然适用：升级后的构建一旦启动且 Host 插件 attach 到仓库，首次真实清理触发就可能立即回收**升级前已存在**的合格记录，没有迁移标记、宽限期或既有标记要求。若要保留旧 checkout，必须在**启动并 attach 该构建之前**在 profile 配置和/或仓库配置（`<git-common-dir>/dsh-tower/config.json`）把生效的 `worktrees.autoCleanup.enabled` 设为 `false`。已被清理删除的干净检出无法由 Tower 恢复。证据规则与边界见[自动清理指南](automatic-cleanup.md)。
+
+**这对操作者、计划与审查者意味着什么。** 以下均为修复带来的行为后果，不是数据变换；rc.7 不运行迁移命令，也不编造历史事实。
+
+- **命名空间字符串化不再到达 RPC 桥（#469）。** `tower.*` 命名空间是 Proxy，其语言级探测现在本地回答：`String(tower.verify)`、模板插值、`+ ""`、`toLocaleString()` 与 `Symbol.toPrimitive` 返回 `tower.<命名空间>`；`valueOf()` 返回命名空间自身；`JSON.stringify` 视其为空对象；`Object.prototype` 的反射辅助（`hasOwnProperty`、`isPrototypeOf`、`propertyIsEnumerable`、`__defineGetter__`、`__defineSetter__`、`__lookupGetter__`、`__lookupSetter__`）由原型回答；`__proto__` 与既有的 `then`、`toJSON`、`inspect`、`constructor`、`prototype` 一样返回 `undefined`。这些操作都不再派发 facade RPC，因此 `inspect(tower.verify)` 或 `String(tower.test)` 不会再变成对不存在的 `verify.toString`/`test.toString` 的调用，其未知方法拒绝过去会导致 Host 致命退出。真正不存在的未知方法名仍照常派发并以 `unknown-method` 拒绝：脚本失败，Host 保持存活，后续脚本照常执行。不新增或删除任何方法。
+- **撕裂的 `state.commit.lock` 只在有证明时恢复，证据被保留（#459）。** `state.commit.lock` 是围住一次 state 重命名的短命互斥；Host 重启可能把它留成零字节或截断字节，过去这会让每次普通状态写入都卡在 `state-commit-busy`，直到人工强制清理。现在下一次状态写入（包括通过 `tower.repo.init` 进行的首次写入）会自动回收这种撕裂/不可读记录，但只在证明前一个写者已消失之后：本次写入在磁盘上持有携带自己 token 与 PID 的新鲜 `state.lock`，撕裂字节中可恢复出的 PID 没有存活进程，且提交记录的墙钟 mtime 至少已过 5000 ms 撕裂宽限期并早于该 state 锁的获取时间。坏字节被移到唯一的数字后缀 `.recovered-<timestamp><tick>` 备份（绝不删除），并追加一条操作者可见的 `type:"lock-recovered"` 活动行，记录锁路径、备份、字节数、mtime、PID 与证明。恢复审计以“待写入意图”先于移动落盘：若追加失败，本次写入以 `state-io-failed`（`details.reason:"commit-lock-recovery-audit-pending"`，点名备份与待写入意图）失败关闭，下一次状态写入在提交任何内容前先补写该行，期间出现的新存活提交互斥只被记录、字节保持不变。存活持有者（包括撕裂字节中命名了存活 PID 的情况）、没有可证明 PID 的可解析记录、尚新鲜的撕裂记录、以及在本会话取得 state 锁之后产生的记录一律不会被自动回收：此时锁被保留、写入被拒绝，`state-commit-busy` 给出锁的 `path`、`bytes`、`mtime`，在 `details.recovery` 与 `nextAction` 中给出确切恢复调用，并在 `details.autoRecovery.reason` 报告拒绝自动恢复的原因（`torn-fresh`、`not-torn`、`holder-alive`、`no-state-lock-proof`）。显式恢复调用仍是 `tower_script` 内通过 Tower 脚本接口发起的 `tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })` 调用；不带 `force` 时不可读记录以 `state-commit-lock-unreadable` 拒绝，并给出路径、字节数、mtime 与该调用；带 `force` 时其原始字节会被移动到备份。`tower.repo.doctor({})` 保持只读，并在其 `commitLock` 报告中给出互斥的 `bytes`/`mtime`/`mtimeMs`；`tower.lock.status({})` 同样只读，但不会暴露提交互斥的这些字节/mtime 事实；两者都绝不移动该记录。不新增配置键或状态字段。
+- **成功的审查者轮次记为 `completed`，而不是 `died`（#461）。** 在运行轮次账本（`state.turns`）中，被接受的审查者裁决现在只在审查者仍打开的轮次上记下 `acceptedReviewId`/`acceptedReviewAt` 作为证据，不关闭轮次。轮次在审查者存活期间保持打开，只有在其普通 `report` 结束时经 `endAttemptInState` 才关闭为 `completed`，且要求同一打开轮次记录了已接受裁决。没有已接受裁决的报告、崩溃、配额失败、取消与中断仍保留 `died`/`cancelled`/`interrupted` 结果。worker 的轮次结束语义不变：`tower.mission.complete` 关闭为 `completed`，未完成 mission 的 worker 报告仍为 `died`。没有该标记的旧文档回退为在该打开轮次时间窗内查找同一 mission、同一 roster 名称的已接受审查者裁决记录，因此前一轮的裁决绝不会完成后来被唤醒的新轮次。`state.turns` 之外的持久 `reviewer-died` 保留与调度对账映射不变。
+- **暂停调度器下的手工唤醒保持归属，并如实关闭唤醒轮次（#423）。** 全局调度器暂停（`mission.pauseScheduler`、`scheduler.workflow.status: "paused"`）只是调度门禁：它停止新的 DAG 准入、审查者与合并启动，绝不暂停、fence、中断或重新归类已被接受的手工唤醒。一旦 `agent.send({wake:true})` 登记了持久的 manual-owned 尝试且投递后的 `reconcileWokenTurn` 事务把 worker 节点置为 `active`/有属主，Host 目录证明该尝试存活期间反复的 attention tick 会保留手工属主、active 节点状态与打开的唤醒轮次——没有 `in-progress-unowned`/`active-unowned` 注意、没有自动暂停、没有第二个 worker、没有中断也没有调度器动作，重复的存活 tick 是空操作。若目录无法确认存活身份，沿用 #451 的失败关闭规则：持久手工属主保持 `owner-preserved unknown` 与 `manual-owner-preserved-liveness-unknown` 注意，且绝不复用。实际交付的代码修复在收尾一侧：手工唤醒不创建运行态 `state.attempts` 行，运行态解析器过去看不到它的结束，唤醒轮次可能一直打开。新增的 `resolveObservedIdleWakeAttemptsInState`（经 `resolveObservedAttempts` 接入 roster 扫描）只在权威 roster 观察确认绑定行 `inactive`（目录空闲）且没有运行态尝试行时动作：它把活动的 manual-owned 计划尝试在同一扫描写入中结算为 `terminal`/`failed`（仅当 mission 已完成、已合并或已放弃时才为 `completed`），保留 `owner: "manual"` 并给出真实的 `manual-attempt-held` 操作者选择注意，同时把打开的唤醒轮次关闭为 `died` 并写入非空 `closedAt`。弱、陈旧或缺失观察绝不关闭轮次或结算尝试。对已记录被接受裁决的手工唤醒审查者，裁决结算已把尝试结算为 `completed` 并归还属主，同一权威空闲观察只关闭其关联的仍打开唤醒轮次为 `completed`，冻结的终态尝试保持不变；重复空闲扫描是空操作。campaign 的计划周期已归档时，扫描只读水化并校验归档权威，以同一空闲唤醒候选规则分类：仅终态轮次关闭时，紧凑关闭指针与归档字节保持不变，不产生重复的 `plan-cycle-<N+1>`；只有必须结算的活动手工尝试才会恢复并重开归档权威。`tower.mission.complete` 仍关闭唤醒轮次 `completed` 并原子归还属主；显式中断仍关闭为 `interrupted` 并 fence 绑定尝试；对计划节点的 `mission.update({status:"active"})` 仍以 `plan-lifecycle-owned` 拒绝且不追加任何记录。非计划旧式唤醒轮次保持历史行为。
+- **仅测试守卫，无运行时行为（#464）。** `tests/property-harness.test.mjs` 与源码分析器 `tests/property/helpers/harness-guard.mjs` 现在要求 `tests/property/**/*.prop.mjs` 中每个属性都经共享 `runProperty` harness 注册并遵循文档化的分层算术（PR：3 个固定种子 × 100 个生成输入；long：1 个种子 × 2,000 个输入），拒绝未列入允许列表的 `numRuns` 覆盖，以及三个旧 `plan-*` 文件的窄版本化允许列表之外的所有直接 `fc.assert`/`fc.check` 调用，并把文档中记录的字面输入计数与从源码重算的计数比对。它只改变测试与文档；已交付代码、配置、状态与工具不受影响。
+
+**步骤。**
+
+1. **从 rc.3 或更早版本升级时，在首次 attach 前行动。** 若升级前已有的合格干净已合并主工作树、已结束 survey 的 sandbox、review checkout 或遗留壳需要保留，请按下方 rc.4 段与[自动清理指南](automatic-cleanup.md)所述，在启动并 attach rc.7 **之前**在 profile 和/或仓库配置中把生效的 `worktrees.autoCleanup.enabled` 设为 `false`。若已 attach 过 rc.4、rc.5 或 rc.6，其生效清理设置原样继续适用；随时可在 `tower_script` 内用只读的 `await tower.repo.cleanup({})` 查看。
+2. **用 rc.7 升级脚本从现有 rc.6 profile 更新已安装的包。** 例如从 3.0.0-rc.7 发布 checkout 运行；试运行不写入任何内容：
+
+   ```bash
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.7
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.7 --apply
+   ```
+
+   `--apply` 把 `package.json`/`pnpm-workspace.yaml` 备份为 `.bak-3.0.0-rc.7`，把 `dsh-tower` 依赖钉为 `3.0.0-rc.7`，在 `minimumReleaseAgeExclude` 的 `dsh-tower@…` 条目后追加 `|| 3.0.0-rc.7`，在 profile 内运行 `pnpm install --prefer-offline` 并在有限窗口内等待安装后的版本；它绝不重载或启动 Host，失败时按字节恢复 profile。profile 内自带的旧 rc.4 脚本早于 #416 恢复逻辑，遇到非 TTY 清理拒绝或仍钉住旧版的过期锁文件时仍可能停止；请优先使用上面的 rc.7 脚本，或在 rc.7 已就位后运行新安装的 rc.7 脚本并传入 `--version 3.0.0-rc.7 --apply`。随后在 profile 目录验证：
+
+   ```bash
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # 必须输出 3.0.0-rc.7
+   ```
+
+3. **重启 DSH 并确认。** 替换包后重启 DSH（若环境支持也可重载 Host/profile），并刷新打开的 Web Client 页面。`tower_mode` 应报告 `pluginVersion: "3.0.0-rc.7"` 及符合预期的 `allowAgentControl`；在 `tower_script` 内运行 `inspect(await tower.repo.doctor({}))` 可看到当前 `ptc-runtime`/`workspace-identity` 及条件行。无需状态编辑或迁移命令；既有 rc.6 计划记录、权威账本与 `legacy / unknown-provenance` 标注按原样读取。若 Host 停止留下了撕裂的 `state.commit.lock`，下一次状态写入只在上面的证明成立时自动恢复，并把原始字节保留在 `.recovered-*` 备份、追加一条 `lock-recovered` 活动行；若写入仍报告 `state-commit-busy`，请阅读其 `path`/`bytes`/`mtime`、`details.autoRecovery.reason` 与 `details.recovery`，仅在确认没有 Tower 写者活动后使用点名的 `tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })` 调用。审查者与 worker 的提示词或配置无需修改。
+4. **从 2.16.0 或更早版本升级、从 rc.1 跳过后继候选，或跳过了部分 3.0 迁移步骤**，请继续按下方 rc.6、rc.5、rc.4、rc.3、rc.2 与 rc.1 章节操作，把其中命令的目标版本写为 `3.0.0-rc.7`。此前全部破坏性说明、shell 与守卫行为以及 rc.4 的自动清理首次 attach 前保留警告仍然适用。
+
+**验证边界。** rc.7 的真实挂载冒烟在 Windows 主机、DSH `0.4.0-rc.1` 上实测；POSIX `bash` 路径仍由离线平台测试与 Linux CI 矩阵覆盖，此处不声称已本地实测 POSIX 宿主。实测发布证据记录在最新 [COMPATIBILITY.md](../../../COMPATIBILITY.md) 行中。本指南不声称 rc.7 已发布到 npm、已打 tag、已有 CI 结果或已创建 GitHub Release。
+
 ### 从 3.0.0-rc.5 升级到 3.0.0-rc.6（预发布）：权威计划修订、尝试归属与恢复（#443）
 
 `3.0.0-rc.6` 是继 `3.0.0-rc.5` 之后的下一个预发布候选。它交付 #443——hot-edit 时间域、持久执行归属与恢复功能，含子票 #444–#455（M363–M374）以及仅测试的 CI 稳定性加固；不重新罗列 3.0 行为。它只发布到 npm `next`，**绝不**发布到 `latest`；在稳定版 3.0.0 发布前 `latest` 保持 2.16.0，rc.6 不是稳定版 3.0.0。按 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)，切出 rc.6 会重置 72 小时 soak，计时从 rc.6 发布起重新计算。本页描述该候选；不声称 rc.6 已发布、已打 tag、CI 全绿或有 GitHub Release，也不声称 3.0.0 已稳定。rc.1 的全部破坏性变更与迁移步骤，以及 rc.2 的平台 shell 行为、rc.3 的守卫、rc.4 默认开启的自动清理与 rc.5 的稳定性/宿主适配仍然适用。

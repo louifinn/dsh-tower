@@ -232,7 +232,7 @@ export function commitLockFacts(lock) {
         'commit-lock',
         'warn',
         `unreadable state commit mutex at ${lock.path ?? 'the commit lock file'} (${lock.error}; ${factsText}); every state write retries it and then fails with state-commit-busy until it is moved aside; a torn record older than the 5000ms commit grace is auto-recovered by the next state mutation once this session holds the state lock, otherwise it stays until an explicit recovery`,
-        `confirm no Tower writer is active, then run the clear-stale-lock recovery step with force:true and confirm:"CLEAR_STALE_LOCK" (${recoveryCall} inside tower_script) to rename the unreadable record to a backup (never delete it)`,
+        `confirm no Tower writer is active, then run the clear-stale-lock recovery step with force:true and confirm:"CLEAR_STALE_LOCK" (${recoveryCall} through the Tower script interface) to rename the unreadable record to a backup (never delete it)`,
       )
     : !lock?.record
       ? check('commit-lock', 'pass', 'no state commit mutex')
@@ -247,7 +247,7 @@ export function commitLockFacts(lock) {
             'commit-lock',
             'warn',
             `state commit mutex pid ${lock.record.pid ?? 'unknown'} is alive but silent (last activity ${heldText} ago; ${factsText}); a live commit holder is never reclaimed automatically`,
-            `confirm no Tower writer is active, then run the clear-stale-lock recovery step with force:true and confirm:"CLEAR_STALE_LOCK" (${recoveryCall} inside tower_script) to move the record to a backup`,
+            `confirm no Tower writer is active, then run the clear-stale-lock recovery step with force:true and confirm:"CLEAR_STALE_LOCK" (${recoveryCall} through the Tower script interface) to move the record to a backup`,
           )
         : check(
             'commit-lock',

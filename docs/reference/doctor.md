@@ -226,7 +226,7 @@ window, so a record that outlives its process is a leftover fence and every late
 with `state-commit-busy`. A dead holder is reclaimed atomically by the next mutation; a
 live-but-silent holder is never reclaimed automatically. Since #459 a zero-byte or truncated record
 (bytes that are not a JSON lock object at all) is reaped automatically by the next state mutation —
-including `tower_init`'s first write — once Tower can prove the previous writer is gone: the
+including the first write through `tower.repo.init` — once Tower can prove the previous writer is gone: the
 mutation holds a fresh state-lock record carrying its own token and PID on disk (lock order makes a
 commit holder also hold the state lock), no PID recoverable from the torn bytes names a live
 process, and the record's wall-clock mtime is at least the 5000 ms torn grace old and predates that
