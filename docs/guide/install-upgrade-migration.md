@@ -23,6 +23,209 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 
 ## Upgrade
 
+### Upgrading from 3.0.0-rc.6 to 3.0.0-rc.7 (pre-release): namespace safety, torn commit-lock recovery, reviewer turns and manual-wake closure (#469, #459, #461, #423)
+
+`3.0.0-rc.7` is the next pre-release candidate after `3.0.0-rc.6`. It delivers only bounded defect
+fixes and test-only guard hardening (#469, #459, #461, #464, #423; missions M379–M383) plus a
+docs-only ADR 0030 record update (#472); it does not re-list 3.0 behavior and adds no feature.
+It is a pre-release for npm `next` only, **never** `latest`; `latest` stays on 2.16.0 until stable
+3.0.0 ships, and rc.7 is not stable 3.0.0. Per
+[ADR 0024](../adr/0024-release-channels-and-issue-delivery.md), cutting rc.7 resets the 72-hour
+soak, which restarts from rc.7 publication. This page describes the candidate; it does not claim
+that rc.7 is published, tagged, CI-green or has a GitHub Release, and it does not claim that 3.0.0
+is stable. All rc.1 breaking changes and migration steps, the rc.2 platform-shell behavior, the
+rc.3 guards, rc.4 default-on automatic cleanup and the rc.5/rc.6 stability, host adaptation and
+ownership/recovery behavior still apply.
+
+**No data migration; schema stays v5 and the configuration surface is unchanged.** State stays
+schema **v5** on your existing state. rc.7 adds no runtime configuration key, default, migration
+command, model-facing tool, approval gate or UI layout. Config stays at **83** keys in **24**
+sections, `tower_script` stays at **71** methods in **15** namespaces (tower 71, worker 28,
+reviewer 26, survey 25, survey-sandbox 25), registered tools stay **3** with **2** mounted by
+default, visible components stay **12**, process-local events stay **28**, durable automatic
+events stay **16 typed names from 9 sources**, stable tool error codes stay **60**, and the
+blocker/failure registry stays at **49** codes (33 gate, 15 merge, 3 rebase). The only state-shape
+addition is evidence on the existing turn record (#461): `acceptedReviewId` and `acceptedReviewAt`
+are optional additive fields on the schema v5 turn, so older documents and closed turns stay
+valid and no existing field is rewritten by a migration. The `commitLock` `bytes`/`mtime`/
+`mtimeMs` facts reported by `tower.repo.doctor({})` (#459) are a read-only derived report, not a
+new state field. You do not need to hand-edit `state.json` or add runtime configuration. Reinstall
+or update the package normally (or with the upgrade script below), restart DSH, refresh an open
+Web Client page, and confirm `tower_mode` reports `pluginVersion: "3.0.0-rc.7"`. The 3.0.0 Host
+floor is unchanged at DSH **`0.3.0-rc.2`+ with `ctx.ptcRuntime`**, the installed and verified pin
+remains DSH **`0.4.0-rc.1`**, and Node.js **24.9+** is unchanged.
+
+> **Rollback safety.** Keep a pre-upgrade `state.json` backup as usual. rc.7 runs no migration and
+> rewrites no historical record; it only adds optional turn evidence when a reviewer verdict is
+> accepted. If a rollback to rc.6 is required, restoring that backup is the supported data path
+> rather than hand-editing fields rc.7 wrote.
+
+> **Upgrade warning — automatic cleanup remains on by default with no grace period.**
+> rc.7 continues to include the automatic cleanup introduced in rc.4 (#405–#413), with the same
+> five `worktrees.autoCleanup` keys and defaults. An already-attached rc.4, rc.5 or rc.6 deployment
+> keeps its effective settings. If you are upgrading from rc.3 or earlier, or have not yet attached
+> a build that contains this feature, the full pre-attach warning in the rc.4 section below still
+> applies: once the upgraded build is started and the Host plugin is attached, the first real
+> cleanup trigger can immediately reclaim **pre-existing** eligible records with no migration
+> marker, grace period or existing-stamp requirement. To keep old checkouts, set effective
+> `worktrees.autoCleanup.enabled: false` in profile and/or repository config
+> (`<git-common-dir>/dsh-tower/config.json`) **before starting and attaching that build**. Clean
+> checkouts already deleted by cleanup cannot be recovered by Tower. See the
+> [Automatic cleanup guide](automatic-cleanup.md) for the evidence rules and limits.
+
+**What changes for operators, plans and reviewers.** These are behavior consequences of the fixes,
+not data transformations; rc.7 runs no migration command and invents no historical facts.
+
+- **Namespace stringification no longer reaches the RPC bridge (#469).** A `tower.*` namespace is a
+  Proxy whose language-level probes now answer locally: `String(tower.verify)`, template
+  interpolation, `+ ""`, `toLocaleString()` and `Symbol.toPrimitive` return `tower.<namespace>`;
+  `valueOf()` returns the namespace itself; `JSON.stringify` treats it as an empty object; the
+  `Object.prototype` reflection helpers (`hasOwnProperty`, `isPrototypeOf`,
+  `propertyIsEnumerable`, `__defineGetter__`, `__defineSetter__`, `__lookupGetter__`,
+  `__lookupSetter__`) answer from the prototype; and `__proto__` joins `then`, `toJSON`, `inspect`,
+  `constructor` and `prototype` as `undefined`. None of these operations dispatches a facade RPC
+  any more, so `inspect(tower.verify)` or `String(tower.test)` cannot turn into a call to a
+  non-existent `verify.toString`/`test.toString` method whose unknown-method refusal used to kill
+  the Host. Genuine unknown method names still dispatch and are refused as `unknown-method`; the
+  script fails, the Host stays alive and later scripts run normally. No method was added or
+  removed.
+- **A torn `state.commit.lock` is recovered only with proof, and the evidence is preserved (#459).**
+  `state.commit.lock` is the short-lived mutex around one state rename; a Host restart can leave it
+  as zero bytes or truncated bytes, which used to wedge every ordinary mutation behind
+  `state-commit-busy` until a manual forced clear. The next state mutation — including the first
+  write through `tower.repo.init` — now reaps such a torn/unreadable record automatically, but only
+  after proving the previous writer is gone: this mutation holds a fresh `state.lock` record with
+  its own token and PID on disk, no PID recoverable from the torn bytes is alive, and the commit
+  record's wall-clock mtime is at least the 5000 ms torn grace old and predates that state-lock
+  acquisition. The bad bytes are moved to a unique numeric `.recovered-<timestamp><tick>` backup
+  (never deleted) and one operator-visible `type:"lock-recovered"` activity row records the lock
+  path, backup, bytes, mtime, PID and the proof. The audit row is made durable with the move as a
+  pending intent: if appending it fails, the mutation fails closed with `state-io-failed`
+  (`details.reason:"commit-lock-recovery-audit-pending"`, naming the backup and the pending
+  intent), and the next state mutation appends the pending row before it may commit anything; a
+  new live commit mutex that appears in the meantime is recorded against and left byte-identical.
+  A live holder (including torn bytes naming a live PID), a parseable record without a provable
+  PID, a fresh torn record and a record created after this session took the state lock are never
+  auto-reclaimed. When proof is unavailable the lock is preserved and the write is refused:
+  `state-commit-busy` names the lock `path`, `bytes` and `mtime`, exposes the exact recovery call
+  as `details.recovery` and in `nextAction`, and reports why automatic recovery declined in
+  `details.autoRecovery.reason` (`torn-fresh`, `not-torn`, `holder-alive`,
+  `no-state-lock-proof`). The explicit recovery call remains the
+  `tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })` call made through the Tower
+  script interface inside `tower_script`; without `force` an unreadable record is refused with
+  `state-commit-lock-unreadable` naming its path, bytes, mtime and that call, and with `force` its
+  exact bytes move to a backup. `tower.repo.doctor({})` remains read-only and now
+  reports the mutex's `bytes`/`mtime`/`mtimeMs` in its `commitLock` report; `tower.lock.status({})`
+  is read-only too but does not expose those commit-mutex byte/mtime facts; neither moves the
+  record. No configuration key or state field is added.
+- **A successful reviewer turn is recorded as `completed`, not `died` (#461).** In the operational
+  turn ledger (`state.turns`), an accepted reviewer verdict now marks the reviewer's still-open
+  turn with `acceptedReviewId`/`acceptedReviewAt` as evidence without closing it. The turn stays
+  open while the reviewer is live and closes as `completed` only at its ordinary `report` ending
+  through `endAttemptInState`, and only when that same open turn recorded an accepted verdict. A
+  report without an accepted verdict, a crash, quota failure, cancellation or interruption keeps
+  its `died`/`cancelled`/`interrupted` outcome. Worker turn endings are unchanged:
+  `tower.mission.complete` closes `completed`, and a worker report without completion stays `died`.
+  Documents without the marker fall back to an accepted reviewer-role review ledger entry for the
+  same mission and roster name inside the open turn's window, so a prior turn's verdict can never
+  complete a later woken turn. The durable `reviewer-died` hold and the scheduler reconciliation
+  mapping outside `state.turns` are unchanged.
+- **A manually woken worker or reviewer under a paused scheduler keeps its ownership and closes its
+  wake turn truthfully (#423).** A global scheduler pause (`mission.pauseScheduler`,
+  `scheduler.workflow.status: "paused"`) is a scheduling gate only: it stops new DAG admission,
+  reviewer and merge starts, and never pauses, fences, interrupts or reclassifies an already
+  accepted manual wake. Once `agent.send({wake:true})` has registered the durable manual-owned
+  attempt and the post-delivery `reconcileWokenTurn` transaction made the worker node
+  `active`/owned, repeated attention ticks while the Host catalog proves that attempt live keep
+  the manual owner, active node status and open wake turn — no `in-progress-unowned`/
+  `active-unowned` attention, no auto-pause, no second worker, no interrupt and no scheduler
+  action; repeated live ticks are no-ops. If the catalog cannot confirm a live identity, the
+  existing #451 fail-closed rule keeps the durable manual owner `owner-preserved unknown` with
+  `manual-owner-preserved-liveness-unknown` attention and never duplicates it. The delivered code
+  fix is on the ending side: a manual wake creates no operational `state.attempts` row, so the
+  operational resolver never saw its ending and the wake turn could stay open. The new
+  `resolveObservedIdleWakeAttemptsInState` (wired into the roster sweep through
+  `resolveObservedAttempts`) acts only on an authoritative catalog-idle observation of the bound
+  `inactive` roster row for a durable manual-owned plan attempt with no operational row: it
+  settles the active manual attempt `terminal`/`failed` (or `completed` only when the mission had
+  already completed, merged or been abandoned), keeps `owner: "manual"` with truthful
+  `manual-attempt-held` operator-choice attention, and closes the open wake turn `died` with a
+  non-null `closedAt` in the same sweep write. A weak, stale or absent observation never closes
+  the turn or settles the attempt. For a manually woken reviewer whose accepted verdict already
+  settled the attempt `completed` and returned ownership, the same authoritative idle observation
+  closes only its linked open wake turn `completed` and leaves the frozen terminal attempt
+  unchanged; a repeated idle sweep is a no-op. When the campaign's plan cycle is already archived,
+  the sweep hydrates the verified archive read-only and classifies the same idle-wake candidates:
+  a terminal-only turn closure leaves the compact closed pointer and archive bytes untouched with
+  no duplicate `plan-cycle-<N+1>`, and only an active manual attempt that must be settled restores
+  and reopens the archived authority. `tower.mission.complete` still closes the wake turn `completed` and
+  atomically returns ownership; an explicit interrupt closes it `interrupted` and fences the bound
+  attempt; `mission.update({status:"active"})` on the plan node is still refused with
+  `plan-lifecycle-owned` and appends nothing. Non-plan legacy wake turns keep their historical
+  behavior.
+- **Test-only guard, no runtime behavior (#464).** `tests/property-harness.test.mjs` and its
+  source analyzer `tests/property/helpers/harness-guard.mjs` now require every property under
+  `tests/property/**/*.prop.mjs` to register through the shared `runProperty` harness with the
+  documented tier arithmetic (PR: 3 fixed seeds × 100 generated inputs; long: 1 seed × 2,000
+  inputs), reject unallowlisted `numRuns` overrides and direct `fc.assert`/`fc.check` calls
+  outside the narrow versioned allowlist for the three legacy `plan-*` files, and compare the
+  documented literal input-count figures with counts recomputed from source. This changes tests
+  and documentation only; shipped code, configuration, state and tools are unaffected.
+
+**Steps.**
+
+1. **Coming from rc.3 or earlier, act before first attach.** If any pre-existing eligible clean
+   merged main worktree, finished survey sandbox, review checkout or leftover shell must be kept,
+   set effective `worktrees.autoCleanup.enabled: false` in profile and/or repository config
+   **before** starting and attaching rc.7 as described in the rc.4 section below and the
+   [Automatic cleanup guide](automatic-cleanup.md). If you already attached rc.4, rc.5 or rc.6, its
+   effective cleanup settings continue to apply unchanged; review them with the read-only
+   `await tower.repo.cleanup({})` inside `tower_script` at any time.
+2. **Update the installed package from the existing rc.6 profile.** Run the rc.7 upgrade script,
+   for example from the 3.0.0-rc.7 release checkout; the dry run writes nothing:
+
+   ```bash
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.7
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.7 --apply
+   ```
+
+   `--apply` backs up `package.json`/`pnpm-workspace.yaml` as `.bak-3.0.0-rc.7`, pins the
+   `dsh-tower` dependency to `3.0.0-rc.7`, appends `|| 3.0.0-rc.7` to the `dsh-tower@…` entry under
+   `minimumReleaseAgeExclude`, runs `pnpm install --prefer-offline` in the profile and polls for the
+   installed version; it never reloads or starts the Host and restores the profile byte-for-byte on
+   failure. A profile's older rc.4 script predates the #416 recovery and may still stop on a
+   non-TTY purge refusal or a stale lockfile; prefer the rc.7 script above, or once rc.7 is
+   installed rerun the newly installed rc.7 script with `--version 3.0.0-rc.7 --apply`. Then verify
+   from the profile directory:
+
+   ```bash
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # must print 3.0.0-rc.7
+   ```
+
+3. **Restart DSH and confirm.** Restart DSH after replacing the package (or reload the Host/profile
+   if your setup supports it) and refresh an open Web Client page. `tower_mode` should report
+   `pluginVersion: "3.0.0-rc.7"` and the expected `allowAgentControl`;
+   `inspect(await tower.repo.doctor({}))` inside `tower_script` shows the current
+   `ptc-runtime`/`workspace-identity` and conditional rows. No state edit and no migration command
+   are required. Existing rc.6 plan records, authority ledgers and `legacy / unknown-provenance`
+   labels are read unchanged. If a Host stop left a torn `state.commit.lock`, the next state write
+   recovers it automatically only when the proof above holds, keeps the original bytes in a
+   `.recovered-*` backup and records a `lock-recovered` activity row; if the write still reports
+   `state-commit-busy`, read its `path`/`bytes`/`mtime`, `details.autoRecovery.reason` and
+   `details.recovery` and use the named `tower.lock.clearStale({ force: true, confirm:
+   "CLEAR_STALE_LOCK" })` call only after confirming no Tower writer is active. Reviewer and
+   worker prompts or configuration need no change.
+4. **Coming from 2.16.0 or earlier, from rc.1 without later candidates, or if you skipped part of
+   the 3.0 migration**, follow the rc.6, rc.5, rc.4, rc.3, rc.2 and rc.1 sections below unchanged,
+   using `3.0.0-rc.7` as the target version in their commands. All earlier breaking notes, shell
+   and guard behavior, and the rc.4 automatic-cleanup preservation warning still apply.
+
+**Verification caveat.** The real rc.7 mount smoke is measured on a Windows host against DSH
+`0.4.0-rc.1`; the POSIX `bash` path remains covered by offline platform tests and the Linux CI
+matrix and is not claimed as locally live-verified here. Measured release evidence is recorded in
+the newest [COMPATIBILITY.md](../../COMPATIBILITY.md) row. No rc.7 npm publication, tag, CI result
+or GitHub Release is claimed by this guide.
+
 ### Upgrading from 3.0.0-rc.5 to 3.0.0-rc.6 (pre-release): authoritative plan revisions, attempt ownership and recovery (#443)
 
 `3.0.0-rc.6` is the next pre-release candidate after `3.0.0-rc.5`. It delivers #443, the hot-edit

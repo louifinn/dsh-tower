@@ -212,32 +212,27 @@ export function stateLockFacts(lock) {
  * it (a writer may be between its last CAS and the rename). An unreadable mutex is a
  * warning, never a pass (#F71 R1): every state write keeps failing on it with
  * `state-commit-busy`.
- * @param {{ record: any, alive: boolean | null, path?: string, error?: string } | null} lock
+ * @param {{ record: any, alive: boolean | null, path?: string, error?: string, bytes?: number | null, mtime?: string | null, mtimeMs?: number | null } | null} lock
  */
 export function commitLockFacts(lock) {
   const timing = lockTiming(lock?.record ?? null)
   const report = {
-    held: Boolean(lock?.record),
-    unreadable: Boolean(lock?.error),
-    path: lock?.path ?? null,
-    error: lock?.error ?? null,
-    pid: lock?.record?.pid ?? null,
-    token: lock?.record?.token ?? null,
-    at: lock?.record?.at ?? null,
+    held: Boolean(lock?.record), unreadable: Boolean(lock?.error),
+    path: lock?.path ?? null, error: lock?.error ?? null,
+    bytes: lock?.bytes ?? null, mtime: lock?.mtime ?? null, mtimeMs: lock?.mtimeMs ?? null,
+    pid: lock?.record?.pid ?? null, token: lock?.record?.token ?? null, at: lock?.record?.at ?? null,
     alive: lock?.alive ?? null,
-    ageMs: timing.ageMs,
-    heartbeatAgeMs: timing.heartbeatAgeMs,
-    staleAfterMs: timing.staleAfterMs,
-    stale: timing.stale,
+    ageMs: timing.ageMs, heartbeatAgeMs: timing.heartbeatAgeMs, staleAfterMs: timing.staleAfterMs, stale: timing.stale,
   }
-  const heldText =
-    timing.ageMs === null ? 'an unknown duration' : `${Math.max(0, Math.round(timing.ageMs))}ms`
+  const heldText = timing.ageMs === null ? 'an unknown duration' : `${Math.max(0, Math.round(timing.ageMs))}ms`
+  const factsText = `${lock?.bytes ?? 'unknown'} bytes, mtime ${lock?.mtime ?? 'unknown'}`
+  const recoveryCall = 'tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })'
   const row = lock?.error
     ? check(
         'commit-lock',
         'warn',
-        `unreadable state commit mutex at ${lock.path ?? 'the commit lock file'} (${lock.error}); every state write retries it and then fails with state-commit-busy until it is moved aside`,
-        'confirm no Tower writer is active, then run the clear-stale-lock recovery step with force:true and confirm:"CLEAR_STALE_LOCK" to rename the unreadable record to a backup (never delete it)',
+        `unreadable state commit mutex at ${lock.path ?? 'the commit lock file'} (${lock.error}; ${factsText}); every state write retries it and then fails with state-commit-busy until it is moved aside; a torn record older than the 5000ms commit grace is auto-recovered by the next state mutation once this session holds the state lock, otherwise it stays until an explicit recovery`,
+        `confirm no Tower writer is active, then run the clear-stale-lock recovery step with force:true and confirm:"CLEAR_STALE_LOCK" (${recoveryCall} through the Tower script interface) to rename the unreadable record to a backup (never delete it)`,
       )
     : !lock?.record
       ? check('commit-lock', 'pass', 'no state commit mutex')
@@ -245,19 +240,19 @@ export function commitLockFacts(lock) {
       ? check(
           'commit-lock',
           'warn',
-          `leftover state commit mutex (pid ${lock.record.pid ?? 'unknown'} is gone; held for ${heldText}); the next state mutation reclaims it atomically`,
+          `leftover state commit mutex (pid ${lock.record.pid ?? 'unknown'} is gone; held for ${heldText}; ${factsText}); the next state mutation reclaims it atomically`,
         )
       : timing.stale
         ? check(
             'commit-lock',
             'warn',
-            `state commit mutex pid ${lock.record.pid ?? 'unknown'} is alive but silent (last activity ${heldText} ago); a live commit holder is never reclaimed automatically`,
-            'confirm no Tower writer is active, then run the clear-stale-lock recovery step with force:true and confirm:"CLEAR_STALE_LOCK" to move the record to a backup',
+            `state commit mutex pid ${lock.record.pid ?? 'unknown'} is alive but silent (last activity ${heldText} ago; ${factsText}); a live commit holder is never reclaimed automatically`,
+            `confirm no Tower writer is active, then run the clear-stale-lock recovery step with force:true and confirm:"CLEAR_STALE_LOCK" (${recoveryCall} through the Tower script interface) to move the record to a backup`,
           )
         : check(
             'commit-lock',
             'warn',
-            `state commit in progress (pid ${lock.record.pid ?? 'unknown'}, held for ${heldText}); retry after it finishes`,
+            `state commit in progress (pid ${lock.record.pid ?? 'unknown'}, held for ${heldText}; ${factsText}); retry after it finishes`,
           )
   return { report, check: row }
 }

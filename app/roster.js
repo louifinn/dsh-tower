@@ -19,7 +19,8 @@ import { DEATH_CAUSE, ROSTER_ACTIVITY, ROSTER_INACTIVE_STATES, ROSTER_STATE, att
 import { blocker } from '../domain/shapes/blockers.js'
 import { markBlocked } from '../domain/missions/lifecycle.js'
 import { endAttemptInState, reconcileMissionOnDeath, resolveObservedAttempts } from './attempts.js'
-import { restoreClosedPlanAuthority, restoreClosedPlanAuthorityForNodes } from './plan-cycle.js'
+import { hydrateClosedPlanForRead, planCycleClosed, restoreClosedPlanAuthority, restoreClosedPlanAuthorityForNodes } from './plan-cycle.js'
+import { observedIdleWakeCandidatesInState } from './plan-ownership.js'
 
 /**
  * #211: stamp the roster rows a use case changed with the revision it just
@@ -496,6 +497,39 @@ export async function recordRosterObservations(tower, { present = [], absent = [
         (Array.isArray(state.plan?.graph?.nodes) && state.plan.graph.nodes.some((node) => node && node.id === row.missionId))
       ))
       if (openBound) await restoreClosedPlanAuthority(tower, state, { now: sweptAt })
+      // #423 R518 F383-2: a manual wake creates no operational state.attempts
+      // row, so an archived closed cycle has no openBound operational attempt
+      // to trigger the restore above. A manually woken reviewer whose accepted
+      // verdict left its wake turn open is resolved by the idle-wake helper
+      // from the archived authority.
+      // #423 R519 F383-3: restoring/reopening is limited to a sweep that
+      // actually has a resolvable manual-wake candidate. An idle plan-bound
+      // roster row is the normal terminal state of every plan row and an open
+      // linked wake turn can belong to a still-running worker: neither alone
+      // may reopen or persist archived authority, or an unrelated sweep write
+      // would recreate the R499/F372 compactness regression and the next tick
+      // would emit a duplicate plan-cycle-<N+1>. Classify against the verified
+      // archived authority read-only, using the same authoritative observation
+      // the resolver receives. Only an active manual attempt that must be
+      // settled is a real authority mutation and reloads/reopens the cycle;
+      // a frozen terminal attempt whose only work is closing its linked wake
+      // turn keeps the compact closed pointer exactly as committed.
+      let wakePlanAuthority = null
+      if (planCycleClosed(state)) {
+        const hydrated = await hydrateClosedPlanForRead(tower, state)
+        const candidates = observedIdleWakeCandidatesInState(
+          { ...state, plan: hydrated.plan },
+          { activity, authoritative: input.authoritative },
+          sweptAt,
+        )
+        if (candidates.length > 0) {
+          if (candidates.some((candidate) => candidate.kind === 'active')) {
+            await restoreClosedPlanAuthority(tower, state, { now: sweptAt })
+          } else {
+            wakePlanAuthority = hydrated.plan
+          }
+        }
+      }
       // #265: an open attempt is resolved only after the roster states above are
       // settled, so the cause comes from what the authoritative observation
       // proved (inactive/terminal/stale), never from a bare catalog miss.
@@ -503,6 +537,7 @@ export async function recordRosterObservations(tower, { present = [], absent = [
         activity,
         authoritative: input.authoritative,
         now: sweptAt,
+        ...(wakePlanAuthority ? { wakePlanAuthority } : {}),
       })
       // #287: an active mission whose last worker died must move in the same
       // write that records the death. A mission with another live worker is

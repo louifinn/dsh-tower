@@ -220,22 +220,38 @@ pass) and names the same force recovery, which renames the unreadable bytes to a
 `.recovered-<timestamp><tick>` backup instead of deleting them.
 
 `commitLock` (and the `commit-lock` check) reports the short-lived state-commit mutex
-`state.commit.lock`: `{held, unreadable, path, error, pid, token, at, alive, ageMs, heartbeatAgeMs,
-staleAfterMs, stale}`. This mutex fences one serialise→rename→read-back window, so a record that
-outlives its process is a leftover fence and every later state write fails with `state-commit-busy`.
-A dead holder is reclaimed atomically by the next mutation; a live-but-silent holder is never
-reclaimed automatically. After confirming the writer is gone (or stopping it), run
+`state.commit.lock`: `{held, unreadable, path, error, bytes, mtime, mtimeMs, pid, token, at, alive,
+ageMs, heartbeatAgeMs, staleAfterMs, stale}`. This mutex fences one serialise→rename→read-back
+window, so a record that outlives its process is a leftover fence and every later state write fails
+with `state-commit-busy`. A dead holder is reclaimed atomically by the next mutation; a
+live-but-silent holder is never reclaimed automatically. Since #459 a zero-byte or truncated record
+(bytes that are not a JSON lock object at all) is reaped automatically by the next state mutation —
+including the first write through `tower.repo.init` — once Tower can prove the previous writer is gone: the
+mutation holds a fresh state-lock record carrying its own token and PID on disk (lock order makes a
+commit holder also hold the state lock), no PID recoverable from the torn bytes names a live
+process, and the record's wall-clock mtime is at least the 5000 ms torn grace old and predates that
+state-lock acquisition. The bad bytes are renamed to a unique numeric `.recovered-<timestamp><tick>`
+backup (never deleted) and one operator-visible `type:"lock-recovered"` activity row records
+`lockPath`, `backup`, `bytes`, `mtime`, `pid` and the proof. The row is made durable with the move as a pending
+intent beside the backup: if appending it fails, the mutation fails closed with `state-io-failed`
+(`details.reason:"commit-lock-recovery-audit-pending"`, naming the backup and the pending intent) and the next
+state mutation appends the pending row before it may commit anything. A live holder, a parseable record without
+a provable PID, a fresh torn record and any record created after this session took the state lock
+are never auto-reclaimed. After confirming the writer is gone (or stopping it), run
 `tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })` inside `tower_script`; the record is renamed
-to a unique numeric `.recovered-<timestamp><tick>` backup (`commitBackup` in the recover output),
-never deleted.
+to the same kind of backup (`commitBackup` in the recover output), never deleted.
 An unreadable mutex — a prefix of the JSON record left by a crash — is reported with
-`unreadable: true` and its `error`, and its check is a `warn`, not a `pass`: the file is still a
-fence that every write keeps failing on. Without `force` the recovery refuses it with
-`state-commit-lock-unreadable`; with `force` the exact bytes are renamed to the same kind of backup.
-Doctor only reports this record; it never clears it. Clearing the mutex does not weaken the writer
-fence: every commit still verifies the state-lock token and the exact `state.json` bytes before the
-rename and classifies the landed revision afterwards, so a stale writer that lost a race fails
-closed instead of overwriting the successor's document.
+`unreadable: true`, its `error`, `bytes` and `mtime`, and its check is a `warn`, not a `pass`: the
+file is still a fence that every write keeps failing on while proof is unavailable. Without `force`
+the explicit recovery refuses it with `state-commit-lock-unreadable` naming the path, bytes, mtime
+and that exact recovery call; with `force` the exact bytes are renamed to the same kind of backup.
+Ordinary `state-commit-busy` failures carry the same `lockPath`/`bytes`/`mtime` facts, the exact
+recovery call as `details.recovery` and in `nextAction`, and the reason automatic recovery declined
+(`details.autoRecovery.reason`, such as `torn-fresh`, `not-torn`, `holder-alive` or
+`no-state-lock-proof`). Doctor only reports this record; it never clears it. Clearing the mutex does
+not weaken the writer fence: every commit still verifies the state-lock token and the exact
+`state.json` bytes before the rename and classifies the landed revision afterwards, so a stale
+writer that lost a race fails closed instead of overwriting the successor's document.
 
 `ownership` (and the `tower-owner`/`workspace-lock` checks) is the same read-only ownership snapshot
 `tower.repo.status({})` / `tower.repo.gate({})` inside `tower_script` returns, or `null` when the state or ownership facts could not be read. It contains

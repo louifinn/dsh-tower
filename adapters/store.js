@@ -453,7 +453,10 @@ export async function writeStateLocked(paths, state, token, options = {}) {
   // Fence the whole serialise→verify→rename→read-back window before the last
   // ownership check: a takeover that moves the state lock aside can no longer
   // interleave a complete foreign commit between the check and the rename.
-  const commit = await acquireCommitLock(paths, options)
+  // #459: the held state-lock token is the proof `acquireCommitLock` needs to
+  // reap a torn commit mutex left by a stopped Host. It is added last so a
+  // caller-supplied option can never claim another section's lock.
+  const commit = await acquireCommitLock(paths, { ...options, stateLockToken: token })
   let failure = null
   try {
     await writeJsonAtomic(paths.state, state, {

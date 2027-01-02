@@ -170,7 +170,7 @@ hold 在之后每次评估中**同时阻塞**审查者 spawn 与 merge，无论�
 `updatedAt` 却未删除陈旧 hold 行，之后的同 kind 失败以新时间戳替换它，绝不复用已失活的 hold（否则会让调度
 循环）。审查者对账链接真实持久 state attempt，并用与 worker 相同的结算映射关闭跟踪尝试（中断/取消 →
 `cancelled`/`interrupted`；无 verdict 的报告 → `died`/`report-without-completion`；其余 → `died`/`crash`），
-同时仍写入持久 `reviewer-died` hold。
+同时仍写入持久 `reviewer-died` hold。在运行轮次账本（`state.turns`）中，记录了已接受 verdict 的审查者轮次在审查者仍存活时保持打开，只有在其普通 `report` 结束时才关闭为 `completed`；没有已接受 verdict 的报告、崩溃、配额失败、取消或中断仍保留其 `died`/`cancelled`/`interrupted` 结果。worker 的轮次结束语义不变：`tower_complete` 关闭为 `completed`，未完成 mission 的 worker 报告仍为 `died`。
 
 ### 工作流与控制
 
@@ -257,6 +257,46 @@ hold，绝不循环。运行时在 action 被 claim 时无存活属主则不启�
 
 所有决策变化和 attention 条件写入有界活动（`type: "scheduler"`；计划编辑 `plan.edit`；审查轮次
 `plan.review`）。未变化的空闲 tick 不写入任何内容。
+
+**全局暂停与手动唤醒（#423）。** `mission.pauseScheduler` 只设置调度门禁
+（`scheduler.workflow.status: "paused"`），停止新的 DAG 工作、审查者与合并启动；绝不暂停、围栏、中断或
+重新分类已经接受的 `agent.send({wake:true})`。接受的 wake 在 Host 投递前登记持久的手动所有 plan
+attempt，并在投递后的 `reconcileWokenTurn` 事务中把节点置为 `active`/有属主。只要 Host 目录证明该
+attempt 存活，重复 attention tick 都保持手动 owner、节点 active 与打开的 wake turn：不产生
+`in-progress-unowned`/`active-unowned` attention、不自动暂停、不启动第二个 worker、不中断、不产生任何调度
+动作；重复的存活 tick 为无操作。目录无法确认存活或权威的空闲身份（unknown/absent，或缺少权威 idle 观测的
+stale 行）且 attempt 仍 active 时沿用 #451 失败关闭规则：保留 `owner-preserved unknown` 与
+`manual-owner-preserved-liveness-unknown` attention，绝不复制。
+
+wake turn 在真实回合结束时关闭：`tower_complete` 以 `completed` 关闭并原子结算手动 attempt 为
+`completed`、归还所有权；显式 interrupt 以 `interrupted` 关闭并围栏绑定的 attempt。手动唤醒不创建运行性
+`state.attempts` 行，因此权威 roster 巡检观察到其绑定行 `inactive`（目录 idle）时，在同一次巡检写入中记录
+普通 report-without-completion 结束：活动的 manually-owned plan attempt 结算为 `terminal`/`failed`
+（仅当 mission 已完成时才是 `completed`），保持 `owner:"manual"` 并呈现真实的 `manual-attempt-held`
+操作者选择 attention，而不是未知存活；打开的 wake turn 以 `died` 关闭并写入非空 `closedAt`。弱
+stale/absent 观测绝不关闭 turn 或结算 attempt（保留 owner-preserved unknown）；重复 idle 巡检、已关闭
+turn 或终态 attempt 的观测均为无操作。对 plan 节点重复调用 `mission.update({status:"active"})` 仍以
+`plan-lifecycle-owned` 拒绝，不追加 notes、activity 或 revision。此关闭仅限持久手动所有的 plan
+attempt；非 plan 遗留 wake turn 保持既有行为。
+
+手动唤醒已完成节点上的审查者使用同一套 wake 登记并打开同样的关联 wake turn。其被接受的审查结论只是证据而非
+结束（#461）：结论写入会在仍打开的 turn 上标记 `acceptedReviewId`，同时终态仲裁把手动审查 attempt 结算为
+`completed` 并归还所有权。wake turn 仍在真实结束时关闭：权威 roster 巡检观察到绑定的审查者行 `inactive`
+（目录 idle）时，助手识别已冻结的终态手动来源 wake attempt（终态回执 `ownerAtTerminal: "manual"`），仅在
+`reviewerReportCompletedTurn` 为真时以 `completed` 关闭其关联的打开 wake turn，终态 attempt 本身保持不变。
+重复 idle 巡检为无操作；绝不重开已冻结的 attempt，也不为其编造新的结局。
+
+已完成 campaign 的 plan cycle 已归档时，同样的真实关闭仍然成立。已完成的 build 节点在合并前仍视为打开，
+因此 completed workflow 的归档发生在干净的审查结论解除审查门禁、节点被合并（显式或 autoMerge）之后：下一次
+调度 tick 将 workflow 置为 completed、归档完整权威并从热状态剥离。由于手动 wake 不创建运行性
+`state.attempts` 行，权威 roster 巡检会**只读**读取已关闭 cycle 的已验证归档权威，并用与解析器相同的
+idle-wake 候选规则判定本次观测。当唯一可解析候选是已冻结的终态手动审查 attempt 时，idle 助手读取归档中的
+该 attempt，仅以 `completed` 关闭其关联的打开 wake turn，终态 attempt 逐字节不变。仅关闭 turn 不是
+plan 权威变更：巡检不会把任何归档权威持久化回热状态，紧凑关闭指针与 `plan-cycle-<N>` 归档字节保持不变，
+不会产生重复的 `plan-cycle-<N+1>`，之后对仍关闭 cycle 的调度 tick 是严格无操作；重复 idle 巡检不写入任何
+内容，为无操作。只有当本次观测解析出必须结算的**活动**手动 attempt（真实的权威追加）时，才会恢复并重开
+cycle：处于 idle 的 plan 绑定 roster 行（每个 plan 行的正常终态）或仍由运行中 worker 持有的打开关联 wake
+turn 都不是可解析候选，因此无关的 roster 巡检写入会让已归档 cycle 保持紧凑。
 
 ## 计划自动审查（#267）
 

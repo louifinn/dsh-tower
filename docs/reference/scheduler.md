@@ -276,7 +276,13 @@ reconciliation links the real durable state attempt and closes the tracked
 attempt with the same settlement mapping as workers (interrupted/cancelled →
 `cancelled`/`interrupted`; report without verdict → `died`/
 `report-without-completion`; otherwise `died`/`crash`) while still writing the
-durable `reviewer-died` hold.
+durable `reviewer-died` hold. In the operational turn ledger (`state.turns`), a
+reviewer turn that recorded an accepted verdict stays open while the reviewer is
+still live and closes as `completed` only at its ordinary `report` ending; a
+report without an accepted verdict, a crash, quota failure, cancellation or
+interruption keeps its `died`/`cancelled`/`interrupted` outcome. Worker turn
+endings are unchanged: `tower_complete` closes `completed`, and a worker report
+without completion stays `died`.
 
 ### Workflow and control
 
@@ -1060,6 +1066,78 @@ only the plan attempt explicitly bound to that row (`planAttemptId`, or an
 active attempt whose `runtimeRefs` name the row's agent when unstamped) and
 never falls back to mission/role, so interrupting an older quiet predecessor
 cannot terminalise or free the capacity of a newer live attempt.
+
+### Paused campaign and a manually woken worker (#423)
+
+A global scheduler pause (`mission.pauseScheduler`, `scheduler.workflow.status:
+"paused"`) is a scheduling gate only: it stops new DAG admission, reviewer and
+merge starts, and never pauses, fences, interrupts or reclassifies an already
+accepted manual wake. Once `agent.send({wake:true})` has registered the durable
+manual-owned attempt and the post-delivery `reconcileWokenTurn` transaction has
+made the worker node `active`/owned, repeated attention ticks while the Host
+catalog proves that attempt live keep the manual owner, active node status and
+open wake turn: no `in-progress-unowned`/`active-unowned` attention, no
+auto-pause, no second worker, no interrupt and no scheduler action. Repeated
+live ticks are no-ops. If the catalog cannot confirm either a live or an
+authoritative idle identity (unknown/absent, or a stale row without an
+authoritative idle observation) while the attempt is still active, the existing
+#451 fail-closed rule applies: the durable manual owner stays `owner-preserved
+unknown` with `manual-owner-preserved-liveness-unknown` attention and is never
+duplicated.
+
+The wake turn closes at the real turn ending. `tower_complete` closes it
+`completed` and atomically settles the manual attempt as `completed`, returning
+ownership to the scheduler; an explicit interrupt closes it `interrupted` and
+fences the bound attempt. A manually woken worker creates no operational
+`state.attempts` row, so an authoritative roster sweep that observes its bound
+row `inactive` (catalog idle) records the ordinary report-without-completion
+ending in the same sweep write: the active manual plan attempt settles
+`terminal`/`failed` (or `completed` only when the mission already completed),
+keeps `owner: "manual"` and surfaces the truthful `manual-attempt-held`
+operator-choice attention instead of unknown liveness, while the open wake turn
+closes `died` with a non-null `closedAt`. A weak stale/absent observation never
+closes the turn or settles the attempt (owner-preserved unknown remains), and
+repeated idle sweeps, closed turns or terminal attempts are no-ops. Repeated
+`mission.update({status:"active"})` on the plan node stays refused with
+`plan-lifecycle-owned` and appends no notes, activity or revision. This closure
+is scoped to a durable manual-owned plan attempt; non-plan legacy wake turns
+keep their historical behavior.
+
+A manually woken reviewer on a completed node uses the same wake registration
+and opens the same linked wake turn. Its accepted verdict is evidence, not the
+ending (#461): the verdict write marks the still-open turn with
+`acceptedReviewId` while terminal arbitration settles the manual reviewer
+attempt `completed` and returns ownership to the scheduler. The wake turn is
+still closed at the real ending: when an authoritative roster sweep observes
+the bound reviewer row `inactive` (catalog idle), the helper recognises the
+frozen terminal manual-source wake attempt (terminal receipt
+`ownerAtTerminal: "manual"`), closes only its linked open wake turn
+`completed` when `reviewerReportCompletedTurn` is true, and leaves the terminal
+attempt itself unchanged. A repeated idle sweep is a no-op; the frozen attempt
+is never reopened and no new outcome is invented for it.
+
+The same truthful closure applies when the completed campaign's plan cycle has
+already been archived. A completed build node stays open until it is merged, so
+the completed-workflow archive is reached after the clean verdict clears the
+review gate and the node is merged (explicitly or by autoMerge), and the next
+scheduler tick completes the workflow, archives the complete authority and
+strips it from hot state. Because a manual wake creates no operational
+`state.attempts` row, the authoritative roster sweep consults the closed
+cycle's verified archived authority read-only and classifies the observation
+with the same idle-wake candidate rule the resolver uses. When the only
+resolvable candidate is a frozen terminal manual reviewer attempt, the idle
+helper reads that archived attempt, closes only its linked open wake turn
+`completed`, and leaves the terminal attempt byte-identical. Terminal-only turn
+closure is not a plan-authority mutation: the sweep persists no archived
+authority hot, the compact closed pointer and `plan-cycle-<N>` archive bytes
+stay untouched, no duplicate `plan-cycle-<N+1>` is created, and a follow-up
+scheduler tick on the still-closed cycle is a strict no-op. A repeated idle
+sweep writes nothing and is a no-op. Restoring and reopening the cycle happens
+only when the observation resolves an active manual attempt that must be
+settled (a real authority append): an idle plan-bound roster row (the normal
+terminal state of every plan row) or an open linked wake turn belonging to a
+still-running worker is not a resolvable candidate, so an unrelated roster
+sweep write leaves the archived cycle compact.
 
 `ownershipHistory` records the manual acquire action as
 `{action:"acquire", owner:"manual", actor, role, at, ref, reason?}` validated
