@@ -16,9 +16,13 @@ import { fileURLToPath } from 'node:url'
 import { removeTemp } from './helpers/cleanup.mjs'
 import {
   MIN_BODY_BYTES,
+  PREP_CAVEAT_BEGIN,
+  PREP_CAVEAT_END,
   assertUsableNotes,
   extractSections,
   generateReleaseNotes,
+  normalizePublicationFacts,
+  transformPrepCaveats,
 } from '../scripts/release-notes.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -492,6 +496,268 @@ test('--output and --check are mutually exclusive', () => {
   } finally {
     cleanup(dir)
   }
+})
+
+// --- preparation caveats and publication facts (#513) ----------------------
+
+const PREP_CAVEAT = '本准备提交不声称 2.3.0 已发布、已打 tag、已有 CI 结果或已创建 GitHub Release；这些由发布负责人在其后完成。'
+const PUBLISHED_FACTS = {
+  tag: 'v2.3.0',
+  ciRun: 'https://github.com/louifinn/dsh-tower/actions/runs/123456789',
+  releaseUrl: 'https://github.com/louifinn/dsh-tower/releases/tag/v2.3.0',
+}
+
+const CAVEAT_FIXTURE = [
+  '# Changelog',
+  '',
+  '## 未发布（Unreleased）',
+  '',
+  '## 2.3.0（2027-01-02）',
+  '',
+  `> 预发布候选说明。${PREP_CAVEAT_BEGIN}${PREP_CAVEAT}${PREP_CAVEAT_END}`,
+  '',
+  '### 修复',
+  '',
+  '- fix: replace the preparation-only caveat when verified publication facts are supplied',
+  '- fix: keep the preparation-only caveat verbatim before publication and strip only the invisible boundary comments',
+  '',
+].join('\n')
+
+test('#513: marked preparation caveats remain verbatim without publication facts and strip boundary comments', () => {
+  const dir = makeRoot(CAVEAT_FIXTURE)
+  try {
+    const run = runNotes(dir, ['--version', '2.3.0', '--since', '2.2.0'])
+    assert.equal(run.status, 0, run.output)
+    assert.ok(run.stdout.includes(PREP_CAVEAT), run.stdout)
+    assert.ok(!run.stdout.includes(PREP_CAVEAT_BEGIN), run.stdout)
+    assert.ok(!run.stdout.includes(PREP_CAVEAT_END), run.stdout)
+    assert.ok(!run.stdout.includes('发布事实：'), run.stdout)
+  } finally {
+    cleanup(dir)
+  }
+})
+
+test('#513: marked preparation caveats are replaced only when all publication facts are supplied', () => {
+  const dir = makeRoot(CAVEAT_FIXTURE)
+  try {
+    const run = runNotes(dir, [
+      '--version',
+      '2.3.0',
+      '--since',
+      '2.2.0',
+      '--tag',
+      PUBLISHED_FACTS.tag,
+      '--ci-run',
+      PUBLISHED_FACTS.ciRun,
+      '--release-url',
+      PUBLISHED_FACTS.releaseUrl,
+    ])
+    assert.equal(run.status, 0, run.output)
+    assert.ok(!run.stdout.includes(PREP_CAVEAT), run.stdout)
+    assert.ok(!run.stdout.includes(PREP_CAVEAT_BEGIN), run.stdout)
+    assert.ok(!run.stdout.includes(PREP_CAVEAT_END), run.stdout)
+    assert.ok(
+      run.stdout.includes(
+        `发布事实：已发布 npm 版本 \`2.3.0\`，Git tag \`${PUBLISHED_FACTS.tag}\`，` +
+          `tag CI 运行 ${PUBLISHED_FACTS.ciRun}，GitHub Release ${PUBLISHED_FACTS.releaseUrl}。`,
+      ),
+      run.stdout,
+    )
+    assert.ok(run.stdout.includes('## 2.3.0（2027-01-02）'))
+    assert.ok(run.stdout.includes('### 修复'))
+  } finally {
+    cleanup(dir)
+  }
+})
+
+test('#513: partial or invalid publication facts and missing tags fail with exit 2 without writing', () => {
+  const dir = makeRoot(CAVEAT_FIXTURE)
+  const out = path.join(dir, 'notes.md')
+  try {
+    const partial = [
+      [['--tag', PUBLISHED_FACTS.tag], /missing --ci-run, --release-url/],
+      [['--ci-run', PUBLISHED_FACTS.ciRun], /missing --tag, --release-url/],
+      [['--tag', PUBLISHED_FACTS.tag, '--ci-run', PUBLISHED_FACTS.ciRun], /missing --release-url/],
+    ]
+    for (const [flags, pattern] of partial) {
+      const run = runNotes(dir, ['--version', '2.3.0', '--since', '2.2.0', ...flags, '--output', out])
+      assert.equal(run.status, 2, run.output)
+      assert.match(run.stderr, pattern)
+      assert.ok(!fs.existsSync(out), 'partial facts must not write output')
+    }
+
+    const mismatchedTag = runNotes(dir, [
+      '--version',
+      '2.3.0',
+      '--since',
+      '2.2.0',
+      '--tag',
+      'v2.4.0',
+      '--ci-run',
+      PUBLISHED_FACTS.ciRun,
+      '--release-url',
+      PUBLISHED_FACTS.releaseUrl,
+    ])
+    assert.equal(mismatchedTag.status, 2, mismatchedTag.output)
+    assert.match(mismatchedTag.stderr, /--tag "v2\.4\.0" does not match --version 2\.3\.0/)
+
+    const badUrl = runNotes(dir, [
+      '--version',
+      '2.3.0',
+      '--since',
+      '2.2.0',
+      '--tag',
+      PUBLISHED_FACTS.tag,
+      '--ci-run',
+      'http://example.com/run/1',
+      '--release-url',
+      PUBLISHED_FACTS.releaseUrl,
+    ])
+    assert.equal(badUrl.status, 2, badUrl.output)
+    assert.match(badUrl.stderr, /--ci-run .* must be an https:\/\/ URL/)
+
+    const missingTagFixture = makeRoot(
+      CAVEAT_FIXTURE.replace('2.3.0', '2.6.0').replace('2.3.0', '2.6.0'),
+      { packageVersion: '2.6.0' },
+    )
+    try {
+      const untagged = runNotes(missingTagFixture, [
+        '--version',
+        '2.6.0',
+        '--since',
+        '2.2.0',
+        '--tag',
+        'v2.6.0',
+        '--ci-run',
+        PUBLISHED_FACTS.ciRun,
+        '--release-url',
+        'https://github.com/louifinn/dsh-tower/releases/tag/v2.6.0',
+        '--output',
+        path.join(missingTagFixture, 'notes.md'),
+      ])
+      assert.equal(untagged.status, 2, untagged.output)
+      assert.match(untagged.stderr, /--tag "v2\.6\.0" is not an existing tag/)
+      assert.ok(!fs.existsSync(path.join(missingTagFixture, 'notes.md')))
+    } finally {
+      cleanup(missingTagFixture)
+    }
+
+    assert.equal(normalizePublicationFacts(null, '2.3.0'), null)
+    assert.equal(normalizePublicationFacts({}, '2.3.0'), null)
+    assert.deepEqual(normalizePublicationFacts(PUBLISHED_FACTS, '2.3.0'), PUBLISHED_FACTS)
+  } finally {
+    cleanup(dir)
+  }
+})
+
+test('#513: malformed caveat markers fail instead of leaking partial boundaries', () => {
+  assert.throws(
+    () => transformPrepCaveats(`before ${PREP_CAVEAT_BEGIN}unclosed`, { version: '2.3.0' }),
+    /unclosed <!-- release-prep-caveat:begin -->/,
+  )
+  assert.throws(
+    () => transformPrepCaveats(`before ${PREP_CAVEAT_END}`, { version: '2.3.0' }),
+    /unmatched <!-- release-prep-caveat:end -->/,
+  )
+  assert.throws(
+    () => transformPrepCaveats(`${PREP_CAVEAT_BEGIN}a${PREP_CAVEAT_BEGIN}b${PREP_CAVEAT_END}`, { version: '2.3.0' }),
+    /nested <!-- release-prep-caveat:begin -->/,
+  )
+  const dir = makeRoot(
+    CAVEAT_FIXTURE.replace(PREP_CAVEAT_END, ''),
+  )
+  try {
+    const run = runNotes(dir, ['--version', '2.3.0', '--since', '2.2.0'])
+    assert.equal(run.status, 2, run.output)
+    assert.match(run.stderr, /unclosed <!-- release-prep-caveat:begin -->/)
+  } finally {
+    cleanup(dir)
+  }
+})
+
+test('#513: the real 3.0.0-rc.7 CHANGELOG caveat stays truthful before publish and transforms with facts', () => {
+  const changelog = read('CHANGELOG.md')
+  const rc7Caveat = '本准备提交不声称 rc.7 已发布、已打 tag、已有 CI 结果或已创建 GitHub Release；这些由发布负责人在其后完成。'
+  assert.ok(changelog.includes(`${PREP_CAVEAT_BEGIN}${rc7Caveat}${PREP_CAVEAT_END}`))
+
+  const prep = generateReleaseNotes({ changelog, version: '3.0.0-rc.7', since: '3.0.0-rc.6' })
+  assert.ok(prep.text.includes(rc7Caveat), prep.text)
+  assert.ok(!prep.text.includes(PREP_CAVEAT_BEGIN), prep.text)
+  assert.ok(!prep.text.includes(PREP_CAVEAT_END), prep.text)
+
+  const published = generateReleaseNotes({
+    changelog,
+    version: '3.0.0-rc.7',
+    since: '3.0.0-rc.6',
+    publication: {
+      tag: 'v3.0.0-rc.7',
+      ciRun: 'https://github.com/louifinn/dsh-tower/actions/runs/999',
+      releaseUrl: 'https://github.com/louifinn/dsh-tower/releases/tag/v3.0.0-rc.7',
+    },
+  })
+  assert.ok(!published.text.includes(rc7Caveat), published.text)
+  assert.ok(!published.text.includes(PREP_CAVEAT_BEGIN), published.text)
+  assert.ok(!published.text.includes(PREP_CAVEAT_END), published.text)
+  assert.ok(
+    published.text.includes(
+      '发布事实：已发布 npm 版本 `3.0.0-rc.7`，Git tag `v3.0.0-rc.7`，' +
+        'tag CI 运行 https://github.com/louifinn/dsh-tower/actions/runs/999，' +
+        'GitHub Release https://github.com/louifinn/dsh-tower/releases/tag/v3.0.0-rc.7。',
+    ),
+    published.text,
+  )
+})
+
+test('#513: cumulative multi-version windows attribute earlier caveats to the target Release and refuse unmarked target caveats', () => {
+  const multi = [
+    '# Changelog',
+    '',
+    '## 2.3.0 (2027-01-02)',
+    '',
+    `${PREP_CAVEAT_BEGIN}本准备提交不声称 2.3.0 已发布、已打 tag、已有 CI 结果或已创建 GitHub Release；这些由发布负责人在其后完成。${PREP_CAVEAT_END}`,
+    '',
+    '- Added feature delta and verified release workflow checks across packages and docs.',
+    '- Ensured cumulative release notes stay accurate for bundled tag-only versions.',
+    '',
+    '## 2.2.0 (2027-01-01)',
+    '',
+    `${PREP_CAVEAT_BEGIN}本准备提交不声称 2.2.0 已发布、已打 tag、已有 CI 结果或已创建 GitHub Release；这些由发布负责人在其后完成。${PREP_CAVEAT_END}`,
+    '',
+    '- Earlier bundled change with enough description text to exceed minimum body size.',
+    '- Kept release metadata separated from publication claims during preparation.',
+    '',
+  ].join('\n')
+  const pub = {
+    tag: 'v2.3.0',
+    ciRun: 'https://github.com/louifinn/dsh-tower/actions/runs/123',
+    releaseUrl: 'https://github.com/louifinn/dsh-tower/releases/tag/v2.3.0',
+  }
+  const out = generateReleaseNotes({ changelog: multi, version: '2.3.0', since: '2.1.0', publication: pub })
+  assert.ok(
+    out.text.includes(
+      '发布事实：本条变更已随 npm 版本 `2.3.0` 发布，Git tag `v2.3.0`，' +
+        'tag CI 运行 https://github.com/louifinn/dsh-tower/actions/runs/123，' +
+        'GitHub Release https://github.com/louifinn/dsh-tower/releases/tag/v2.3.0。',
+    ),
+    out.text,
+  )
+  assert.ok(
+    out.text.includes(
+      '发布事实：已发布 npm 版本 `2.3.0`，Git tag `v2.3.0`，' +
+        'tag CI 运行 https://github.com/louifinn/dsh-tower/actions/runs/123，' +
+        'GitHub Release https://github.com/louifinn/dsh-tower/releases/tag/v2.3.0。',
+    ),
+    out.text,
+  )
+  assert.ok(!out.text.includes('已发布 npm 版本 `2.2.0`'), out.text)
+
+  const unmarkedTarget = multi
+    .replace(PREP_CAVEAT_BEGIN, '')
+    .replace(PREP_CAVEAT_END, '')
+  assert.throws(
+    () => generateReleaseNotes({ changelog: unmarkedTarget, version: '2.3.0', since: '2.1.0', publication: pub }),
+    /unmarked preparation caveat/,
+  )
 })
 
 // --- wiring and documentation ------------------------------------------------

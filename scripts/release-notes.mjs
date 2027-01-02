@@ -35,9 +35,24 @@
 // and never creates or truncates the output file, so a mangled npm invocation
 // cannot leave a stub Release body behind.
 //
+// Preparation-only caveats in CHANGELOG sections are marked inline with
+//
+//   <!-- release-prep-caveat:begin -->...<!-- release-prep-caveat:end -->
+//
+// When publishing a Release body after npm publication, tagging, CI and Release
+// creation, pass `--tag`, `--ci-run` and `--release-url` together (the verified
+// publication facts). Only when all three are supplied does the generator
+// replace every marked preparation caveat with a factual post-publication line
+// (and refuse any unmatched/nested markers, or leftover unmarked preparation
+// caveat text in the target section). Earlier historical sections remain
+// untouched unless marked.
+// When none are supplied, the caveat stays intact (with its HTML comments
+// removed from the emitted prose). Supplying only a subset is a usage error.
+//
 // Exit codes: 0 success or matching --check; 1 --check mismatch; 2 bad
 // arguments, an unreadable CHANGELOG or package.json, `since >= version`, an
-// empty window, a missing `--since` tag, or a body below the minimum.
+// empty window, a missing `--since` tag, malformed caveat markers, incomplete
+// publication facts, or a body below the minimum.
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -50,21 +65,39 @@ import { parseArgs, runMain, UsageError } from './lib/cli.mjs'
 export const MIN_BODY_BYTES = 200
 
 const USAGE = `usage: node scripts/release-notes.mjs [--version <semver>] --since <semver>
+                                     [--tag <name> --ci-run <url> --release-url <url>]
                                      [--output <file>] [--check <file>] [--root <dir>] [--help]
 
-  --version  release version to generate notes for (default: the root package.json version)
-  --since    previous GitHub Release version, exclusive; must name an existing tag
-  --output   write the notes to this file instead of stdout (alias: --out)
-  --check    compare the generated notes with this file byte-for-byte
-  --root     repository root that holds CHANGELOG.md and package.json (default: current directory)
-  --help     print this text
+  --version      release version to generate notes for (default: the root package.json version)
+  --since        previous GitHub Release version, exclusive; must name an existing tag
+  --tag          verified published Git tag (must match v<version> or <version>); requires --ci-run and --release-url
+  --ci-run       verified tag CI workflow run URL (https://...); requires --tag and --release-url
+  --release-url  verified GitHub Release URL (https://...); requires --tag and --ci-run
+  --output       write the notes to this file instead of stdout (alias: --out)
+  --check        compare the generated notes with this file byte-for-byte
+  --root         repository root that holds CHANGELOG.md and package.json (default: current directory)
+  --help         print this text
 
 A version may be written with or without its "v" tag prefix; --since is accepted
 as either the tag name or its version. Each value option may be given at most
 once. The window (since, version] is emitted in ascending SemVer order, so
 tag-only versions between the two Releases are included. The generated body must
-be at least ${MIN_BODY_BYTES} bytes; a shorter body is refused instead of written.`
+be at least ${MIN_BODY_BYTES} bytes; a shorter body is refused instead of written.
+When --tag, --ci-run and --release-url are all supplied, marked preparation-only
+caveats (<!-- release-prep-caveat:begin -->...<!-- release-prep-caveat:end -->)
+are replaced with verified publication facts. Without all three, preparation
+caveats remain (and supplying only some of them is rejected).`
 
+
+// Machine-readable boundary around a preparation-only caveat inside a CHANGELOG
+// section. Keeping the sentence inside these markers lets CHANGELOG.md stay
+// truthful before publication while allowing post-publication Release notes to
+// replace the caveat cleanly with verified tag/CI/Release facts.
+export const PREP_CAVEAT_BEGIN = '<!-- release-prep-caveat:begin -->'
+export const PREP_CAVEAT_END = '<!-- release-prep-caveat:end -->'
+
+const PREP_CAVEAT_MARKER = /<!--\s*release-prep-caveat:(begin|end)\s*-->/g
+const HTTPS_URL = /^https:\/\/[^\s]+$/
 
 // SemVer 2.0.0 without build metadata: X.Y.Z with an optional pre-release.
 // Numeric core and numeric pre-release identifiers have no leading zeros, so
@@ -90,6 +123,9 @@ function usageError(message) {
 const SINGLE_USE = new Map([
   ['--version', '--version'],
   ['--since', '--since'],
+  ['--tag', '--tag'],
+  ['--ci-run', '--ci-run'],
+  ['--release-url', '--release-url'],
   ['--output', '--output'],
   ['--out', '--output'],
   ['--check', '--check'],
@@ -124,7 +160,7 @@ function defaultVersion(root) {
 
 // `--since` names the previous GitHub Release, which must exist as a tag before
 // notes can be built. Both the "vX.Y.Z" and "X.Y.Z" spellings are accepted.
-function requireExistingTag(root, since) {
+function requireExistingTag(root, tag, flag = '--since') {
   const tags = spawnSync('git', ['-C', root, 'tag', '--list'], { encoding: 'utf8', windowsHide: true })
   if (tags.error) throw new UsageError(`cannot list git tags under ${root}: ${tags.error.message}`)
   if (tags.status !== 0) {
@@ -132,10 +168,18 @@ function requireExistingTag(root, since) {
     throw new UsageError(`cannot list git tags under ${root}: ${detail}`)
   }
   const names = new Set(String(tags.stdout ?? '').split(/\r?\n/).filter(Boolean))
-  if (!names.has(since) && !names.has(`v${since}`)) {
+  if (flag === '--tag') {
+    if (!names.has(tag)) {
+      throw new UsageError(
+        `--tag ${JSON.stringify(tag)} is not an existing tag in ${root}; create and verify the release tag first`,
+      )
+    }
+    return
+  }
+  if (!names.has(tag) && !names.has(`v${tag}`)) {
     throw new UsageError(
-      `--since ${JSON.stringify(since)} is not an existing tag in ${root} ` +
-        `(looked for ${since} and v${since}); create the release tag first`,
+      `--since ${JSON.stringify(tag)} is not an existing tag in ${root} ` +
+        `(looked for ${tag} and v${tag}); create the release tag first`,
     )
   }
 }
@@ -210,12 +254,150 @@ export function extractSections(changelog) {
 }
 
 /**
+ * Validate and normalize verified publication facts. Returns `null` when none
+ * are provided (pre-publication mode). Supplying only a subset throws a
+ * UsageError so a Release body cannot mix preparation caveats with partial
+ * publication claims.
+ */
+export function normalizePublicationFacts(publication, targetVersion) {
+  if (publication === null || publication === undefined) return null
+  if (typeof publication !== 'object' || Array.isArray(publication)) {
+    throw usageError('publication facts must be an object with tag, ciRun and releaseUrl')
+  }
+  const rawTag = publication.tag ?? null
+  const rawCiRun = publication.ciRun ?? null
+  const rawReleaseUrl = publication.releaseUrl ?? null
+  const present = [
+    ['--tag', rawTag],
+    ['--ci-run', rawCiRun],
+    ['--release-url', rawReleaseUrl],
+  ].filter(([, value]) => value !== null && value !== undefined)
+  if (present.length === 0) return null
+  if (present.length < 3) {
+    const missing = [
+      ['--tag', rawTag],
+      ['--ci-run', rawCiRun],
+      ['--release-url', rawReleaseUrl],
+    ]
+      .filter(([, value]) => value === null || value === undefined)
+      .map(([flag]) => flag)
+    throw usageError(
+      `incomplete publication facts: missing ${missing.join(', ')}; ` +
+        'supply --tag, --ci-run and --release-url together, or omit all three',
+    )
+  }
+
+  if (typeof rawTag !== 'string') throw usageError('--tag must be a string')
+  const tag = rawTag.trim()
+  if (tag === '') throw usageError('--tag must not be empty')
+  const normalizedTag = tag.replace(/^v/, '')
+  if (!SEMVER.test(normalizedTag)) {
+    throw usageError(`--tag ${JSON.stringify(rawTag)} is not a SemVer tag (expected vX.Y.Z or vX.Y.Z-pre)`)
+  }
+  if (targetVersion && normalizedTag !== targetVersion) {
+    throw usageError(`--tag ${JSON.stringify(tag)} does not match --version ${targetVersion}`)
+  }
+
+  if (typeof rawCiRun !== 'string') throw usageError('--ci-run must be a string')
+  const ciRun = rawCiRun.trim()
+  if (!HTTPS_URL.test(ciRun)) {
+    throw usageError(`--ci-run ${JSON.stringify(rawCiRun)} must be an https:// URL`)
+  }
+  if (typeof rawReleaseUrl !== 'string') throw usageError('--release-url must be a string')
+  const releaseUrl = rawReleaseUrl.trim()
+  if (!HTTPS_URL.test(releaseUrl)) {
+    throw usageError(`--release-url ${JSON.stringify(rawReleaseUrl)} must be an https:// URL`)
+  }
+  return { tag, ciRun, releaseUrl }
+}
+
+function formatPublishedFactSentence(publication, version, releaseVersion = version) {
+  if (releaseVersion && version && version !== releaseVersion) {
+    return (
+      `发布事实：本条变更已随 npm 版本 \`${releaseVersion}\` 发布，` +
+      `Git tag \`${publication.tag}\`，tag CI 运行 ${publication.ciRun}，` +
+      `GitHub Release ${publication.releaseUrl}。`
+    )
+  }
+  return (
+    `发布事实：已发布 npm 版本 \`${version}\`，Git tag \`${publication.tag}\`，` +
+    `tag CI 运行 ${publication.ciRun}，GitHub Release ${publication.releaseUrl}。`
+  )
+}
+
+/**
+ * Transform `<!-- release-prep-caveat:begin -->...<!-- release-prep-caveat:end -->`
+ * blocks inside one CHANGELOG section body.
+ *
+ * Without verified publication facts, the preparation caveat text is kept as-is
+ * and only the invisible boundary comments are stripped. With all three
+ * publication facts, every marked caveat block is replaced by a factual
+ * post-publication sentence referencing `releaseVersion` (distinguishing
+ * earlier sections bundled into a cumulative Release from the target section).
+ * Unmatched, reversed or nested markers throw.
+ */
+export function transformPrepCaveats(
+  body,
+  { version, releaseVersion = version, publication = null } = {},
+) {
+  const text = String(body ?? '')
+  const regex = new RegExp(PREP_CAVEAT_MARKER.source, 'g')
+  const parts = []
+  let cursor = 0
+  let openStart = -1
+  let openEnd = -1
+  let count = 0
+  let match
+
+  while ((match = regex.exec(text)) !== null) {
+    const kind = match[1]
+    if (kind === 'begin') {
+      if (openStart !== -1) {
+        throw new Error(`CHANGELOG section ${version ?? ''} has nested ${PREP_CAVEAT_BEGIN} marker`.trim())
+      }
+      openStart = match.index
+      openEnd = regex.lastIndex
+    } else {
+      if (openStart === -1) {
+        throw new Error(`CHANGELOG section ${version ?? ''} has unmatched ${PREP_CAVEAT_END} marker`.trim())
+      }
+      parts.push(text.slice(cursor, openStart))
+      const inner = text.slice(openEnd, match.index)
+      parts.push(
+        publication ? formatPublishedFactSentence(publication, version, releaseVersion) : inner,
+      )
+      cursor = regex.lastIndex
+      openStart = -1
+      openEnd = -1
+      count += 1
+    }
+  }
+  if (openStart !== -1) {
+    throw new Error(`CHANGELOG section ${version ?? ''} has unclosed ${PREP_CAVEAT_BEGIN} marker`.trim())
+  }
+  parts.push(text.slice(cursor))
+  const result = parts.join('')
+  if (publication && version === releaseVersion && result.includes('本准备提交不声称')) {
+    throw new Error(
+      `CHANGELOG section ${version ?? ''} contains unmarked preparation caveat text after replacement`.trim(),
+    )
+  }
+  return { text: result, count }
+}
+
+/**
  * Build the cumulative Release body for `version`, containing every CHANGELOG
  * section with `since < v <= version` in ascending SemVer order.
+ *
+ * When `publication` supplies all three verified facts (`tag`, `ciRun`,
+ * `releaseUrl`), marked preparation-only caveats are replaced with those facts.
+ * When `publication` is omitted, caveats remain intact (with boundary comments
+ * stripped from the emitted text).
  */
-export function generateReleaseNotes({ changelog, version, since }) {
+export function generateReleaseNotes({ changelog, version, since, publication = null }) {
   const target = normalizeVersion(version, '--version')
   const previous = normalizeVersion(since, '--since')
+  const facts = normalizePublicationFacts(publication, target)
   const relation = compareVersions(target, previous)
   if (relation !== null && relation <= 0) {
     throw usageError(`--since ${previous} must be older than --version ${target}`)
@@ -227,6 +409,20 @@ export function generateReleaseNotes({ changelog, version, since }) {
       return afterSince > 0 && atOrBeforeTarget <= 0
     })
     .sort((left, right) => compareVersions(left.version, right.version))
+    .map((section) => {
+      const transformed = transformPrepCaveats(section.body, {
+        version: section.version,
+        releaseVersion: target,
+        publication: facts,
+      })
+      const body = transformed.text
+      return {
+        ...section,
+        body,
+        caveatCount: transformed.count,
+        text: body.length > 0 ? `${section.heading}\n\n${body}` : section.heading,
+      }
+    })
 
   if (sections.length === 0) {
     throw usageError(
@@ -243,7 +439,7 @@ export function generateReleaseNotes({ changelog, version, since }) {
   const text = `# dsh-tower ${target}\n\n${quote}\n\n---\n\n${sections
     .map((section) => section.text)
     .join('\n\n---\n\n')}\n`
-  return { version: target, since: previous, versions, sections, text }
+  return { version: target, since: previous, versions, sections, publication: facts, text }
 }
 
 function firstDifference(expected, actual) {
@@ -292,10 +488,23 @@ function compareWithFile(file, result) {
 function cli(argv) {
   rejectRepeatedOptions(argv)
   const options = parseArgs(argv, {
-    initial: { version: null, since: null, output: null, check: null, root: null, help: false },
+    initial: {
+      version: null,
+      since: null,
+      tag: null,
+      ciRun: null,
+      releaseUrl: null,
+      output: null,
+      check: null,
+      root: null,
+      help: false,
+    },
     values: {
       '--version': 'version',
       '--since': 'since',
+      '--tag': 'tag',
+      '--ci-run': 'ciRun',
+      '--release-url': 'releaseUrl',
       '--output': 'output',
       '--out': 'output',
       '--check': 'check',
@@ -323,11 +532,16 @@ function cli(argv) {
 
   let result
   try {
-    // Render and validate entirely in memory. The tag check and the stub guard
+    // Render and validate entirely in memory. The tag checks and the stub guard
     // run before --output creates/truncates a file or --check compares one.
     const version = options.version ?? defaultVersion(root)
-    result = generateReleaseNotes({ changelog, version, since: options.since })
-    requireExistingTag(root, result.since)
+    const publication =
+      options.tag !== null || options.ciRun !== null || options.releaseUrl !== null
+        ? { tag: options.tag, ciRun: options.ciRun, releaseUrl: options.releaseUrl }
+        : null
+    result = generateReleaseNotes({ changelog, version, since: options.since, publication })
+    requireExistingTag(root, result.since, '--since')
+    if (result.publication) requireExistingTag(root, result.publication.tag, '--tag')
     assertUsableNotes(result.text, result.version)
   } catch (error) {
     // UsageError messages already name the offending flag; file/data errors are
