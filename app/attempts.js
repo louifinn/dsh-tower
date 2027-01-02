@@ -31,7 +31,7 @@ import { validateState } from '../domain/state.js'
 import { closeTurnInState, reviewerReportCompletedTurn } from './turns.js'
 import { duplicateAttemptTokenError, findAttemptByRequestId, normalizeRequestId, rememberAttemptToken, updateAttemptToken } from './attempt-tokens.js'
 import { isPlanBoundInterruptTarget, linkOperationalAttemptToPlan, linkPlanAttemptChild, restoreClosedPlanAuthorityForOpenAttempts, restoreClosedPlanAuthorityForTargets, settleOperationalPlanAttempt } from './plan-attempt-links.js'
-import { attachManualPlanOwnershipToOperational } from './plan-ownership.js'
+import { attachManualPlanOwnershipToOperational, resolveObservedIdleWakeAttemptsInState } from './plan-ownership.js'
 /** Keep the ledger bounded without ever discarding an attempt still in flight. */
 export const ATTEMPT_HISTORY_LIMIT = 500
 /**
@@ -651,7 +651,7 @@ function causeIsUnknown(input) {
  * catalogs resolve nothing (the #241/F73 lesson: absence of evidence is not a
  * death), and `unknown` remains open until one of these endings is observed.
  * @param {any} state
- * @param {{ activity?: Record<string, string>, authoritative?: boolean, now?: number, detail?: string }} input
+ * @param {{ activity?: Record<string, string>, authoritative?: boolean, now?: number, detail?: string, wakePlanAuthority?: any }} input
  * @returns {{ attempt: any, message: any | null, roster: any | null }[]}
  */
 export function resolveObservedAttempts(state, input = {}) {
@@ -701,7 +701,7 @@ export function resolveObservedAttempts(state, input = {}) {
     )
     resolved.push(ended)
   }
-  return resolved
+  resolved.push(...resolveObservedIdleWakeAttemptsInState(state, input, now, input.wakePlanAuthority ?? state?.plan)); return resolved // #423 idle manual wake closure; wakePlanAuthority is read-only archived authority for terminal-only turn closure
 }
 
 /**

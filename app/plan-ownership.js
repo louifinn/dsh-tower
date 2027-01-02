@@ -5,6 +5,9 @@
 import { TowerToolError } from '../domain/errors.js'
 import { validateState } from '../domain/state.js'
 import { isWorkerRole, isReviewerRole } from '../domain/roles.js'
+import { DEATH_CAUSE, ROSTER_STATE } from '../domain/vocabulary.js'
+import { closeTurnInState, isOpenTurn, reviewerReportCompletedTurn } from './turns.js'
+import { settleOperationalPlanAttempt } from './plan-attempt-links.js'
 import {
   activePlanAttemptForNode,
   appendManualPlanAttempt,
@@ -392,4 +395,157 @@ export async function preflightPlanWake(tower, input) {
       source: 'wake',
     })
   }
+}
+
+/** @param {any} attempt @returns {'active' | 'terminal' | null} */
+function idleWakeAttemptKind(attempt) {
+  if (!attempt) return null
+  if (attempt.state === 'active' && attempt.owner === 'manual') return 'active'
+  // #423 R517 F383-1: accepted manual completion returns ownership to the
+  // scheduler in the same terminal write, so a terminal manual-source wake is
+  // recognised by its frozen receipt (the owner at terminal) instead of its
+  // current owner. Scheduler-owned attempts never match.
+  if (attempt.state === 'terminal' && attempt.source === 'manual' && attempt.terminalReceipt?.ownerAtTerminal === 'manual') return 'terminal'
+  return null
+}
+
+/**
+ * #423: the pure candidate scan shared by the authoritative idle-wake resolver
+ * and the roster sweep's archived-authority gate (R519 F383-3). Returns only
+ * manual-wake attempts that this exact authoritative observation can act on:
+ * the bound roster row is inactive in state and catalog-idle, there is no
+ * operational `state.attempts` row for the wake, and either the manual attempt
+ * is still active or it is a frozen terminal completed attempt with a linked
+ * open wake turn whose reviewer ending is provably completed. A terminal
+ * candidate only closes its turn (read-only authority); an active candidate
+ * must settle the attempt (a real authority mutation). Never mutates state.
+ * @param {any} state
+ * @param {{ activity?: Record<string, string>, authoritative?: boolean }} input
+ * @param {number} now
+ * @param {any} [planAuthority] complete authority to read (may be hydrated read-only)
+ * @returns {{ kind: 'active' | 'terminal', attempt: any, row: any, rosterName: string | null }[]}
+ */
+export function observedIdleWakeCandidatesInState(state, input, now, planAuthority = state?.plan) {
+  if (input?.authoritative !== true) return []
+  const log = Array.isArray(planAuthority?.attemptLog) ? planAuthority.attemptLog : []
+  if (log.length === 0) return []
+  const roster = Array.isArray(state?.roster) ? state.roster : []
+  const turns = Array.isArray(state?.turns) ? state.turns : []
+  const activity = input.activity ?? {}
+  const operational = Array.isArray(state?.attempts) ? state.attempts : []
+  const candidates = []
+  for (const attempt of log) {
+    const kind = idleWakeAttemptKind(attempt)
+    if (!kind) continue
+    const refs = attempt.runtimeRefs && typeof attempt.runtimeRefs === 'object' ? attempt.runtimeRefs : {}
+    const agentId = typeof refs.agentId === 'string' && refs.agentId.length > 0 && refs.agentId !== 'unknown' ? refs.agentId : null
+    // R517 N517.2: the runtime-ref sentinel 'unknown' is never a roster name.
+    const rosterName = typeof refs.rosterName === 'string' && refs.rosterName.length > 0 && refs.rosterName !== 'unknown' ? refs.rosterName : null
+    const row = roster.find((entry) => entry && entry.planAttemptId === attempt.attemptId)
+      ?? (agentId ? roster.find((entry) => entry && entry.agentId === agentId && entry.missionId === attempt.missionId) : null)
+      ?? (rosterName ? roster.find((entry) => entry && entry.name === rosterName && entry.missionId === attempt.missionId) : null)
+      ?? null
+    if (!row) continue
+    // Only the authoritative catalog-idle observation closes a wake turn. A
+    // stale/missing row is a weak liveness signal and keeps owner-preserved
+    // unknown; an interrupted/retired/failed row already has its own writer.
+    if (row.state !== ROSTER_STATE.inactive) continue
+    if (activity[String(row.agentId ?? '')] !== 'inactive') continue
+    const hasOperational = operational.some((entry) => entry && (
+      entry.planAttemptId === attempt.attemptId ||
+      (typeof refs.operationalAttemptId === 'string' && refs.operationalAttemptId !== 'unknown' && entry.attemptId === refs.operationalAttemptId)
+    ))
+    if (hasOperational) continue
+    const subject = { agentId: row.agentId ?? null, missionId: attempt.missionId, rosterName: row.name }
+    if (kind === 'terminal') {
+      // Only an accepted completion can leave a terminal manual-source wake
+      // attempt with its linked wake turn still open. Close that turn at the
+      // real idle ending; the frozen terminal attempt is read-only here and no
+      // other outcome is invented for it.
+      if (attempt.terminalOutcome !== 'completed') continue
+      const linkedOpenTurn = turns.find((turn) => turn && isOpenTurn(turn) && turn.reason === 'wake' && turn.planAttemptId === attempt.attemptId && turn.missionId === attempt.missionId && turn.agentId === row.agentId)
+      if (!linkedOpenTurn) continue
+      if (!reviewerReportCompletedTurn(state, subject, row, now)) continue
+      candidates.push({ kind, attempt, row, rosterName })
+      continue
+    }
+    candidates.push({ kind, attempt, row, rosterName })
+  }
+  return candidates
+}
+
+/**
+ * #423: close a manually woken worker's or reviewer's turn at the authoritative
+ * idle observation. `agent.send({wake:true})` registers a durable manual-owned
+ * plan attempt and opens a wake turn but creates no operational
+ * `state.attempts` row, so the operational attempt resolver never sees it. When
+ * an authoritative roster sweep observes the bound row `inactive` (catalog
+ * idle), record the same ordinary report ending the operational ledger would:
+ * settle the active manual plan attempt (completed only when the mission
+ * already completed, otherwise failed and operator-held) and close the open
+ * turn in the same sweep write. A terminal manual-source wake attempt is
+ * already settled and frozen: when its linked wake turn is still open (a
+ * manually woken reviewer recorded an accepted verdict, which #461 leaves open
+ * for the real ending, and the verdict settlement terminalised the attempt),
+ * the same authoritative idle observation closes only that turn `completed` and
+ * never mutates or reopens the attempt. Live/reserved rows, non-manual owners
+ * and attempts that already have their own operational row are never touched,
+ * and a weak stale/absent observation keeps the owner-preserved unknown path
+ * (#451). `planAuthority` may carry verified archived authority hydrated
+ * read-only for terminal-only turn closure; only the active settlement branch
+ * mutates `state.plan` and therefore requires hot/reopened authority.
+ * @param {any} state
+ * @param {{ activity?: Record<string, string>, authoritative?: boolean }} input
+ * @param {number} now
+ * @param {any} [planAuthority]
+ * @returns {{ attempt: any, message: any | null, roster: any | null }[]}
+ */
+export function resolveObservedIdleWakeAttemptsInState(state, input, now, planAuthority = state?.plan) {
+  const candidates = observedIdleWakeCandidatesInState(state, input, now, planAuthority)
+  const resolved = []
+  for (const { kind, attempt, row, rosterName } of candidates) {
+    const subject = { agentId: row.agentId ?? null, missionId: attempt.missionId, rosterName: row.name }
+    if (kind === 'terminal') {
+      const closed = closeTurnInState(state, {
+        ...(row.agentId ? { agentId: row.agentId } : {}),
+        missionId: attempt.missionId,
+        rosterName: row.name,
+        outcome: 'completed',
+        at: now,
+      })
+      if (!closed) continue
+      resolved.push({
+        attempt: { ...attempt, cause: DEATH_CAUSE.report, rosterName: row.name },
+        message: null,
+        roster: row,
+      })
+      continue
+    }
+    const mission = (Array.isArray(state.missions) ? state.missions : []).find((entry) => entry && entry.id === attempt.missionId)
+    const completed = Boolean(mission && ['completed', 'merged', 'abandoned'].includes(String(mission.status)))
+    const detail = completed
+      ? `manually woken ${String(attempt.role)} attempt ${attempt.attemptId} reported after mission ${attempt.missionId} completed (roster observation idle)`
+      : `manually woken ${String(attempt.role)} attempt ${attempt.attemptId} ended its turn without completing mission ${attempt.missionId} (roster observation idle)`
+    const settled = settleOperationalPlanAttempt(state, {
+      planAttemptId: attempt.attemptId,
+      missionId: attempt.missionId,
+      rosterName: rosterName ?? row.name,
+      agentId: row.agentId ?? null,
+    }, { cause: DEATH_CAUSE.report, detail }, now)
+    if (!settled || settled.changed !== true) continue
+    const outcome = reviewerReportCompletedTurn(state, subject, row, now) ? 'completed' : 'died'
+    closeTurnInState(state, {
+      ...(row.agentId ? { agentId: row.agentId } : {}),
+      missionId: attempt.missionId,
+      rosterName: row.name,
+      outcome,
+      at: now,
+    })
+    resolved.push({
+      attempt: { ...attempt, cause: DEATH_CAUSE.report, rosterName: row.name },
+      message: null,
+      roster: row,
+    })
+  }
+  return resolved
 }

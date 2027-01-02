@@ -309,6 +309,32 @@ capacity and a transfer frees no slot; gates are never weakened. Evidence:
 `tests/manual-ownership-registration.test.mjs`, `tests/manual-ownership-rework.test.mjs`,
 `tests/manual-ownership-scheduler.test.mjs`, `tests/plan-wake-authority.test.mjs`.
 
+**M383 (#423): globally paused campaign versus a manually woken worker.** With
+`scheduler.workflow.status: "paused"`, an accepted `agent.send({wake:true})` on a stopped/ended manual worker
+still registers its durable manual-owned plan attempt and active wake turn. Repeated attention ticks (the default
+30 s fallback interval and beyond) while the Host catalog proves the attempt running produce no
+`in-progress-unowned`/`active-unowned` or owner-preserved attention, no auto-pause, no interrupt, no second
+worker and no scheduler action; repeated live ticks are no-ops. `tower_complete` closes the wake turn `completed`
+and atomically returns ownership; an explicit interrupt closes it `interrupted` and fences the attempt. Because a
+wake has no operational `state.attempts` row, an authoritative roster sweep observing the bound row `inactive`
+(catalog idle) settles the active manual plan attempt `terminal`/`failed` (manual-owned, truthful
+`manual-attempt-held` attention) and closes the wake turn `died` with a non-null `closedAt` in the same sweep
+write; a weak stale/absent observation keeps the #451 owner-preserved unknown path and never closes the turn, and
+later idle or completion observations are idempotent no-ops. A manually woken reviewer that records an accepted
+verdict leaves its linked wake turn open as evidence while terminal arbitration already settled the manual
+reviewer attempt `completed` (ownership returned to the scheduler); the later authoritative idle observation then
+closes only that wake turn `completed` and leaves the frozen terminal attempt unchanged, with a repeated idle
+sweep as a no-op. The same closure holds when the campaign's plan cycle has already been archived: after the clean
+verdict clears the gate the node is merged (explicitly or by autoMerge) and the next scheduler tick completes the
+workflow and strips hot plan authority; the authoritative idle sweep consults the verified archived authority
+read-only, closes only the wake turn `completed` and leaves the terminal attempt byte-identical in the untouched
+archive, with the compact closed pointer, no duplicate `plan-cycle-2` archive, and a follow-up tick as a strict no-op.
+An unrelated authoritative sweep write on that closed campaign — which still retains the idle plan-bound worker row
+and the open linked wake turn of the still-running reviewer — keeps the cycle compact; only a resolvable active manual
+attempt that must be settled restores and reopens the archived authority. Repeated refused
+`mission.update({status:"active"})` on the plan node appends no notes/activity
+or revision. Evidence: `tests/manual-ownership-registration.test.mjs` (#423 cases).
+
 **M366 (#447): live transfer and explicit takeover.** `agent.takeover` transfers a running
 scheduler-owned attempt to manual ownership in place (same attempt ID, worker keeps running, no
 stop/fence/restart) with an audited actor/role/time/call ref/bounded reason and previous→new
