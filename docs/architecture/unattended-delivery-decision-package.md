@@ -1,6 +1,6 @@
 # Tower 无人值守交付工作流 — 决策包与 ADR 草案（Wayfinder #424）
 
-- 状态：**已由 owner 确认（2027-01-02）**。本文件是决策汇编与交接包；ADR 草案见 §5（owner 已确认，待实现波次落地为 docs/adr 文件）。
+- 状态：**已由 owner 确认（2027-01-02）**。本文件是决策汇编与交接包；ADR 已落地为 [docs/adr/0034–0040](../adr/README.md)（owner 确认 2027-01-02），§5 保留草案摘要。
 - 日期：2027-01-02
 - 来源：地图 [#424](https://github.com/louifinn/dsh-tower/issues/424) 及其已关闭子票 #425–#433、#465–#467、#471、#474 的决议。
 - 事实基线：Tower 3.0.0-rc.6（`1af65045`，2026-12-31）；Host 研究 #425（DSH 0.3.0-rc.4 源码静态核对，rc.6 实测宿主 0.4.0-rc.1）。
@@ -274,7 +274,9 @@
 - Host 缺口：H1–H5、G1–G7（§3）；不作为本图实现承诺。
 - 重开已接受 ADR（0013/0019/0027 等）不在本图；本图只在其上推进。
 
-## 5. ADR 草案（owner 已确认 2027-01-02；待实现波次落地为 docs/adr 文件）
+## 5. ADR 草案（owner 已确认 2027-01-02；已落地为 docs/adr/0034–0040）
+
+> 落地文件：ADR 0034–0040 见 [docs/adr/README.md](../adr/README.md)；以下保留草案摘要。
 
 > 编号接在 0033 之后；最终编号/合并方式由实现波次决定。每份按仓库 ADR 模板（Context / Decision / Consequences / Rejected alternatives）。
 

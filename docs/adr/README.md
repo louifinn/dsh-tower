@@ -44,6 +44,13 @@ alternatives, Date and Status.
 | [0031](0031-hot-edit-revisions-and-attempt-snapshots.md) | Accepted: hot edits create future plan revisions; attempts consume frozen snapshots and evidence stays bound to the executed input | 2026-12-28 |
 | [0032](0032-execution-ownership-and-handoff.md) | Accepted: durable attempt ownership with scheduler default, explicit manual takeover, and explicit return to scheduler | 2026-12-28 |
 | [0033](0033-durable-attempt-history-and-recovery.md) | Accepted: one durable authority for attempt history, fail-closed recovery, and role-separated audit visibility | 2026-12-28 |
+| [0034](0034-principals-ownership-and-root-boundary.md) | Accepted: six principals, owner-origin gates, and the root-agent boundary | 2027-01-02 |
+| [0035](0035-frozen-attempt-inputs-and-input-contract.md) | Accepted: frozen attempt input manifests and a static input contract | 2027-01-02 |
+| [0036](0036-bounded-auto-rework-auto-merge-and-release-preparation.md) | Accepted: bounded auto-rework, auto-merge, and release preparation | 2027-01-02 |
+| [0037](0037-safe-parallelism-and-landing-protocol.md) | Accepted: safe parallelism and the per-mission landing protocol | 2027-01-02 |
+| [0038](0038-foreground-exceptions-and-owner-attention.md) | Accepted: foreground exceptions, owner attention, and presentation | 2027-01-02 |
+| [0039](0039-foreground-occupancy-and-autonomy-measurement.md) | Accepted: FNDOT and autonomy measurement | 2027-01-02 |
+| [0040](0040-enforcement-defaults-and-adoption-gates.md) | Accepted: enforcement layers, defaults, and adoption gates | 2027-01-02 |
 | [0023](0023-dsh-go-native-read-only-adaptation.md) | Read-only DSH Go native adaptation behind an optional bridge | 2026-12-19 |
 | [0024](0024-release-channels-and-issue-delivery.md) | Stable sets, feature-complete release candidates, and issue-bearing releases | 2026-12-20 |
 
