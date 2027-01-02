@@ -401,3 +401,57 @@ and per-file cap).
   cannot represent per-repository UI state). Silent duplicate registration was
   rejected: the compatibility path is an explicit warning, a deterministic
   single registration set, and documented removal.
+
+## Addendum (wave 7): the plugin page keeps two switches (#507)
+
+- Date: 2027-01-02
+- Decisions: #507 (grill session; absorbs #506)
+- Status: decided — not yet implemented
+
+The #507 grill settled what the plugin settings page exposes. The page renders
+a switch for every leaf row of the shipped patch: the host locks a switch only
+at bundle level (`readOnlyReason`), and `declaredRows` flattens group rows so
+their children carry the switches. A row that a user must never turn off can
+therefore not stay a row with a locked switch. Twelve rows leave the switch
+surface; two remain.
+
+- **Twelve rows leave the switch surface.** `tower-host`, `preset-tower-worker`,
+  `preset-tower-reviewer`, `preset-tower-survey`,
+  `preset-tower-survey-sandbox`, `tower-skills`, `tower-batch`, `tower-leases`,
+  `tower-tests`, `tower-board`, `tower-archive` and `tower-artifact` are no
+  longer independent patch rows. The host plugin mounts their capabilities
+  unconditionally and registers the four presets itself; they are on whenever
+  the plugin is enabled and can no longer be switched off individually. Turning
+  Tower off entirely is the plugin's own disable action. This states explicitly
+  what wave 1 and wave 5 already implied for `tower-host` and the presets (not
+  their own switch), and extends it to the subsystem rows: since 3.0.0 the tool
+  surface is three tools (`tower_script`, `tower_mode`, optional `tower_reload`),
+  so the shipped-off subsystem rows no longer gate a tool count and their old
+  justification is spent.
+- **Two rows remain, both shipped off.** `tower-import` (legacy import) stays an
+  opt-in switch because it writes imported state; `tower-hmr` (development hot
+  reload) stays a switch so a user can still turn it on from the plugin page
+  (#141's convenience rationale is kept, not reversed).
+- **Defaults move.** `tower-batch`, `tower-leases` and `tower-tests` were
+  shipped off; they are now always on with the other ten. Their old off-state
+  fallbacks are history: there is no off state left to document.
+- **Counts move with the decision, when it lands.** Visible components
+  **12 → 2**. The dated contraction step (`from: 12`, `to: 2`) goes into
+  `scripts/surface-baseline.json` in the same change that removes the rows:
+  `surface:check` compares the live count with the stored value, so the entry
+  cannot land ahead of the code. `docs/reference/component-surface.md`,
+  `scripts/component-surface.json`, the README counts, the row labels and the
+  host's `TOWER_COMPONENT_IDS` / `COMPONENT_TOOLS` registry follow the same
+  change, as does the "disabled by component" wording.
+- **Config surface: no class changes.** The same grill exposes six existing
+  keys (`ui.enabled`, `scheduler.enabled`, `scheduler.autoMerge`,
+  `worktrees.autoCleanup.enabled`, `tests.admission`, `init.autoGitInit`) plus
+  `review.mode` in the plugin settings form. Every one keeps its existing
+  classification: `ui.enabled` remains the only profile-only key of the set,
+  the rest stay overridable by a repository's `dsh-tower/config.json`. No key
+  is added, removed or reclassified here.
+- **Rejected alternatives.** Keeping the twelve rows as switches that default
+  on (a switch a user should never touch is a decision that should not be
+  asked), a row-level read-only lock (the host has no such lock; a disabled
+  switch still advertises a choice that does not exist), and hiding the rows
+  behind a "show all" toggle (same surface, only deeper).
