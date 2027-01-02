@@ -236,6 +236,231 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 3.0.0-rc.7 release evidence (2027-01-02)
+
+3.0.0-rc.7 is a **pre-release candidate** of 3.0.0 (release channel `next` only, never `latest`;
+not stable 3.0.0), prepared on the `release/3.0.0-rc.7` line after rc.6. It delivers bounded defect
+fixes and test-only guard hardening — #469 (M379), #459 (M380), #461 (M381), #464 (M382) and #423
+(M383) — plus the docs-only ADR 0030 record update #472; it does not re-list 3.0 behavior and adds
+no feature. Every rc.1 breaking change, migration step and default still applies, as do the rc.2
+platform-shell behavior, the rc.3 completion/briefing/stress fixes, rc.4 default-on automatic
+cleanup and the rc.5/rc.6 stability, host adaptation and ownership/recovery behavior. Per ADR 0024,
+cutting rc.7 resets the 72-hour soak, which restarts from rc.7 publication. Publication to npm
+`next` is performed by the human repository owner after this preparation commit; only after that
+publish succeeds do the annotated tag, tag CI and the GitHub Release follow. This block makes no CI
+and no rc.7 publication claim. State stays schema **v5**: the only state-shape addition is optional
+`acceptedReviewId`/`acceptedReviewAt` evidence on an existing turn record (#461); there is no data
+migration and no runtime configuration key, default, model-facing tool, approval gate or UI layout
+is added. The Host hard floor is unchanged (`0.3.0-rc.2+` with `ctx.ptcRuntime`), the Node floor
+stays `>=24.9`, and the installed verified pin is DSH `0.4.0-rc.1`; `scripts/support.json`,
+`scripts/mount-smoke/host.json`, the live CI matrix and the newest `COMPATIBILITY.md` row agree on
+that pin and Node floor. Automatic cleanup remains on by default with the same five
+`worktrees.autoCleanup` keys and defaults; the rc.4 pre-attach preservation warning still applies
+to upgrades from rc.3 or earlier, or to a build not yet attached with the feature, and is recorded
+in the rc.4 notes and both upgrade guides. Keep a pre-upgrade `state.json` backup; a rollback
+restores it rather than hand-editing fields rc.7 wrote.
+
+**rc.7 contract surface.** Registered tools stay **3** in the build surface and **2** mounted by
+default: `tower_script` for all five roles, direct tower-only `tower_mode`, and optional direct
+tower-only `tower_reload` only while `tower-hmr` is on. `tower_script` stays at **71** strict
+camelCase methods in **15** namespaces (tower 71, worker 28, reviewer 26, survey 25, survey-sandbox
+25); this candidate adds, removes and renames no method. Config stays at **83 keys in 24 sections**;
+visible components stay **12**; process-local events stay **28**; durable automatic events stay
+**16 typed names from 9 sources**; stable tool error codes stay **60**; blocker/failure codes stay
+**49** (33 gate, 15 merge, 3 rebase). The only additive shape is the optional turn evidence
+`acceptedReviewId`/`acceptedReviewAt` on schema v5 (#461); the `commitLock` `bytes`/`mtime`/
+`mtimeMs` facts in `tower.repo.doctor({})` are a read-only derived report (#459). Neither adds a
+config key, schema version, tool, event, error code or approval gate.
+
+**M379 (#469): namespace stringification stays off the RPC bridge.** In `adapters/ptc-vm.js` the
+`tower.*` namespace Proxy now answers language-level probes locally: `String(tower.verify)`,
+template interpolation, `+ ""`, `toLocaleString()` and `Symbol.toPrimitive` return
+`tower.<namespace>`; `valueOf()` returns the namespace itself; `JSON.stringify` sees an empty
+object; the `Object.prototype` reflection helpers answer from the prototype; and `__proto__` joins
+`then`, `toJSON`, `inspect`, `constructor` and `prototype` as `undefined`. None of these operations
+reaches `__makeCall`, so coercion, inspection, `JSON` and reflection can no longer dispatch
+non-existent methods such as `verify.toString`/`test.toString` whose unknown-method refusal became
+a fatal Host exit. A genuine unknown method name is still dispatched and refused as
+`unknown-method`; the script fails while the Host stays alive for later scripts. Evidence:
+`tests/facade.test.mjs` (namespace language-operations case over the real VM prelude plus a
+registered-tool case through `tower_script` asserting the Host stays alive and unknown calls still
+refuse). No facade method was added or removed.
+
+**M380 (#459): torn `state.commit.lock` recovery with proof, backup and durable audit.** A Host
+restart can leave the short-lived commit mutex as zero or truncated bytes that used to wedge every
+ordinary mutation behind `state-commit-busy` until a forced clear. The next state mutation —
+including the first write through `tower.repo.init` — now auto-recovers such a torn/unreadable record only after
+proving the previous writer is gone: the mutation holds a fresh `state.lock` record with its own
+token and PID on disk, no PID recoverable from the torn bytes is alive, and the commit record's
+wall-clock mtime is at least the 5000 ms torn grace old and predates that state-lock acquisition.
+The bad bytes move to a unique numeric `.recovered-<timestamp><tick>` backup (never deleted) and a
+single operator-visible `type:"lock-recovered"` activity row records `lockPath`, `backup`, `bytes`,
+`mtime`, `pid` and the proof. The audit is durable with the move as a pending intent: if the append
+fails, the mutation fails closed with `state-io-failed`
+(`details.reason:"commit-lock-recovery-audit-pending"`, naming the backup and the pending intent),
+the backup and intent survive, the next state mutation appends the pending row before committing
+anything, and a new live commit mutex that appears in the meantime is recorded against and left
+byte-identical. When the evidence is insufficient the lock is preserved and the write is refused:
+a live holder (including torn bytes naming a live PID), a parseable record without a provable PID,
+a fresh torn record and a record created after this session took the state lock are never
+auto-reclaimed. `state-commit-busy` names the lock `path`, `bytes` and `mtime`, exposes the exact
+recovery call as `details.recovery` and in `nextAction`, and reports the decline reason in
+`details.autoRecovery.reason` (`torn-fresh`, `not-torn`, `holder-alive`, `no-state-lock-proof`).
+Explicit recovery remains `tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })`
+inside `tower_script`; without `force` an
+unreadable record is refused with `state-commit-lock-unreadable` naming its path, bytes, mtime and
+that call, and with `force` its exact bytes move to a backup. `tower.repo.doctor({})` stays
+read-only and reports the mutex's `bytes`/`mtime`/`mtimeMs` in its `commitLock` report;
+`tower.lock.status({})` stays read-only and does not expose those commit-mutex byte/mtime facts;
+neither moves the record. Evidence: `adapters/commitLock.js`, `adapters/store-fs.js`,
+`adapters/store.js`, `host/doctor-acceptance.js`, the EN/ZH doctor and tools references,
+`tests/concurrency.test.mjs` (torn recovery, live/fresh/unproven refusals and the R1 durable-audit
+pending-intent cases) and `tests/doctor-ownership.test.mjs` (commit-mutex doctor rows and
+`tower.repo.init` first-write auto-recovery). No configuration key, state field or migration was added.
+
+**M381 (#461): a successful reviewer turn closes `completed`, not `died`.** An accepted reviewer
+verdict now marks the reviewer's still-open operational turn in `state.turns` with
+`acceptedReviewId`/`acceptedReviewAt` (optional additive fields on the schema v5 turn record) as
+evidence only; it does not close the turn. The turn stays open while the reviewer is live and
+closes as `completed` only at its ordinary `report` ending through `endAttemptInState`, and only
+when that same open turn recorded an accepted verdict. A report without an accepted verdict, a
+crash, quota failure, cancellation or interruption keeps its `died`/`cancelled`/`interrupted`
+outcome; worker endings are unchanged (`tower.mission.complete` closes `completed`, a worker report
+without completion stays `died`). Documents without the marker fall back to an accepted
+reviewer-role review ledger entry for the same mission and roster name inside the open turn's
+window, so a prior turn's verdict can never complete a later woken turn. The durable
+`reviewer-died` hold and the scheduler reconciliation mapping outside `state.turns` are unchanged.
+Evidence: `app/turns.js` (`noteAcceptedReviewInState`, `reviewerReportCompletedTurn`),
+`app/review.js`, `app/attempts.js`, `domain/state/schema.js`, the EN/ZH scheduler references and
+`tests/turns.test.mjs` (accepted verdict stays open then closes `completed` at the ordinary report;
+idempotence; refused/missing verdict and report without verdict stay `died`; a prior turn's verdict
+never completes a later turn; crash/quota/cancelled/interrupted endings keep their outcomes; worker
+endings unchanged).
+
+**M382 (#464): the shared property harness and documented input-count arithmetic are enforced.**
+`tests/property-harness.test.mjs` with source analyzer `tests/property/helpers/harness-guard.mjs`
+scans every `tests/property/**/*.prop.mjs` on each offline run: every property must register
+through the shared `runProperty` harness with the documented tier plan and input-count arithmetic,
+and any unallowlisted `numRuns` override is refused. Direct `fc.assert`/`fc.check` calls are rejected outside the narrow versioned
+allowlist for the three legacy `plan-*` files, each entry pinning its expected `numRuns` list and
+fixed-input total; no harness `numRuns` override is currently allowlisted. The guard also compares
+the literal figures documented in `docs/architecture/hot-edit-ownership-closure.md` and
+`tests/README.md` with the counts recomputed from source, so adding a direct call, changing a
+legacy `numRuns`, adding a harness override or editing a documented total without the matching
+source change fails. This is a developer/test guard only: no shipped source, runtime behavior,
+configuration, state or tool changed.
+
+**M383 (#423): a manually woken worker or reviewer under a paused scheduler keeps its ownership
+and closes its wake turn truthfully.** A global scheduler pause (`mission.pauseScheduler`,
+`scheduler.workflow.status: "paused"`) is a scheduling gate only: it stops new DAG admission,
+reviewer and merge starts and never pauses, fences, interrupts or reclassifies an already accepted
+manual wake. Once `agent.send({wake:true})` registered the durable manual-owned plan attempt and
+the post-delivery `reconcileWokenTurn` transaction made the worker node `active`/owned, repeated
+attention ticks while the Host catalog proves that attempt live keep the manual owner, active node
+status and open wake turn — no `in-progress-unowned`/`active-unowned` attention, no auto-pause, no
+second worker, no interrupt and no scheduler action; repeated live ticks are no-ops. If the
+catalog cannot confirm a live or authoritative idle identity, the fail-closed rule from #451
+keeps the durable manual owner `owner-preserved unknown` with
+`manual-owner-preserved-liveness-unknown` attention and never duplicates it. The delivered code
+fix is on the ending side: a manual wake creates no operational `state.attempts` row, so the
+operational resolver never saw its ending and the wake turn could stay open. The new
+`resolveObservedIdleWakeAttemptsInState` in `app/plan-ownership.js` (called from
+`resolveObservedAttempts`, wired into the roster sweep) acts only on an authoritative roster
+observation of the bound row `inactive` (catalog idle) for a durable manual-owned plan attempt
+with no operational row: it settles the active manual attempt `terminal`/`failed` (or `completed`
+only when the mission had already completed, merged or been abandoned), keeps `owner: "manual"`
+with the truthful `manual-attempt-held` operator-choice attention, and closes the open wake turn
+`died` with a non-null `closedAt` in the same sweep write. A weak, stale or absent observation
+never closes the turn or settles the attempt. For a manually woken reviewer whose accepted verdict
+already settled the attempt `completed` and returned ownership, the same authoritative idle
+observation closes only its linked open wake turn `completed` and leaves the frozen terminal
+attempt unchanged; a repeated idle sweep is a no-op. When the campaign's plan cycle is already
+archived, the sweep hydrates the verified archive read-only and classifies the same idle-wake
+candidates: a terminal-only turn closure leaves the compact closed pointer and archive bytes
+untouched with no duplicate `plan-cycle-<N+1>`, and only an active manual attempt that must be
+settled restores and reopens the archived authority. `tower.mission.complete` still closes the wake turn
+`completed` and atomically returns ownership; an explicit interrupt closes it `interrupted` and
+fences the bound attempt; `mission.update({status:"active"})` on the plan node is still refused
+with `plan-lifecycle-owned` and appends nothing. Non-plan legacy wake turns keep their historical
+behavior. Evidence: `app/plan-ownership.js`, `app/attempts.js`, `app/roster.js`, the EN/ZH
+scheduler references and `tests/manual-ownership-registration.test.mjs` (#423 cases, including the
+real archive/restore paths, compactness assertions and repeated-tick no-ops).
+
+**Docs-only #472.** `docs(adr): record G3 action list and G5 dialog evidence` updates ADR 0030 and
+the EN/ZH DSH Go references only; it adds no runtime feature, configuration, tool or UI behavior.
+
+**Release-preparation checks and measured evidence.** The newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md) records the measured totals on the final rc.7 tree after the
+round-two release-preparation copy fixes. They were produced by a real
+`node scripts/test-shards.mjs --summary <outside-tree file> -- --test-concurrency=1` invocation
+over every `tests/*.test.mjs` file in bounded sequential batches, by `npm run test:property`
+(same as `node --test tests/property/*.prop.mjs`) over every `tests/property/*.prop.mjs` file, and
+by a real pinned-host `node scripts/mount-smoke.mjs --host-dir <preinstalled throwaway
+@deepseek-ai/dsh@0.4.0-rc.1> --keep` run on this release-preparation working tree after the
+doctor copy/doc fixes, the rc.7 CHANGELOG section and both upgrade guides were in place, and
+before only the measured newest COMPATIBILITY row and this evidence prose were finalized; it
+passed on the first attempt with no retry or timeout, and its exact output, duration, wall time,
+loaded counts and client entry version are recorded verbatim in the newest row. The raw stdout/stderr logs, structured shard summary and
+retained mount workspace stayed outside the tracked tree and were not committed. The measured
+totals, batch plan, property totals and pack count live only in the newest COMPATIBILITY row and
+are deliberately not restated here as run-local figures. The dev-only `node
+scripts/release-evidence.mjs --emit <outside-tree facts.json> --shards-summary <outside-tree
+summary.json> --shards-log <outside-tree run.log> --property-log <outside-tree property.log>
+--verified-on 2027-01-02 --mount-status pass --mount-duration <measured duration text from the
+mount log> --mount-wall <measured wall text from the mount log>` command wrote the facts JSON from
+that final plain-green shard summary, the raw shard and property logs and the measured mount text;
+`node scripts/release-evidence.mjs --check --facts <outside-tree facts.json>` then exited 0 and
+reported `release evidence ok` for v3.0.0-rc.7 in COMPATIBILITY.md and tests/README.md with the
+counts recorded in the newest row and no problems. The facts JSON stays outside the tracked tree
+and is not committed. Static gates on the final measured tree: `npm run docs:check`
+(`scripts/check-docs.mjs`, including placeholder and release-evidence guards) passes, as do
+`npm run support:check` (Node >=24.9, DSH 0.4.0-rc.1, package engines/lock, host pin, live matrix
+and COMPATIBILITY v3.0.0-rc.7 agree), every generated-reference check (`docs:check:generated`
+errors, tools, facade, config, events, blockers, types, components, locale and shapes in sync),
+`npm run docs:check:components` (locale coverage, forbidden denylist and component baseline hold),
+`npm run pack:check` (`scripts/pack-manifest.txt` in sync), `npm run surface:check`, `npm run
+deny:check`, `npm run architecture:check`, `npm run workflow:check`, `npm run docs:check:philosophy`,
+`npm run blockers:check`, `npm run shape:audit`, `npm run domain:check`, `npm run types:coverage`,
+`npm run types:strict:check` and `npm run types:check` (`tsc --noEmit`, strict tsc and
+declarations). `npm run release:prepublish` at the clean committed tip passes in full
+(`release-check: ok`, then `support:check`, `docs:check`, every generated-reference check through
+`docs:check:generated:shapes`, and `pack:check`). The separate `npm run docs:check:components` gate
+also passes on this tree, so the canonical `npm run check` chain has no static blocker, and the
+final offline suite and property tier are plain green. No gate, assertion threshold or test was
+weakened, nothing was waived or hidden, and no generated reference was hand-edited.
+
+**Honest history — earlier preparation-tree runs were red; the final run of record is plain green.**
+An earlier raw bounded `node scripts/test-shards.mjs --summary <outside-tree file> --
+--test-concurrency=1` run on a pre-fix preparation tree finished red and is history only, not the
+final measured counts. That early run started after the version bump, the rc.7 CHANGELOG section
+and both upgrade guides landed but before the newest COMPATIBILITY row and this rc.7 evidence
+block existed. Its runner summary recorded `outcome:"red"` with failing cases:
+`tests/components.test.mjs` `the shipped component surface passes every rule and classifies all 83
+keys` and `tests/locale-copy.test.mjs` `environment-health actions injected beside the doctor are
+gated too (#F75)` on `doctor-copy-tool-id` errors in `host/doctor-acceptance.js` (the action
+strings interpolated the internal tool id `tower_script`), `tests/r417-docs-guard.test.mjs`
+`R417/R418 docs guard: current-facing guides/references/skills do not advertise removed direct
+tools as live calls` on `docs/reference/doctor.md:229` naming a retired direct init tool without a
+historical marker, and `tests/support-manifest.test.mjs` `the CLI is green on the checkout and
+fails on a tampered copy` because the newest row still named `v3.0.0-rc.6` while `package.json`
+read `3.0.0-rc.7`. A later run on the then-current tree after that honest red row and this evidence
+block landed passed `tests/support-manifest.test.mjs` but still failed the same deterministic #459
+product/doc-copy cases, and also `tests/release-evidence.test.mjs` `#366: the shipped newest
+COMPATIBILITY row prose parses into consistent claims` because that guard requires the newest row
+to claim a clean run while the then-current row reported the red state. Neither red was a
+load-only flake, and neither is the run of record. For the final record the round-two rework removed
+the literal internal tool id from the `check(..., action)` remedy strings in
+`host/doctor-acceptance.js` (the copy now says the recovery call runs through the Tower script
+interface while keeping the clear-stale-lock recovery step, `force:true`, `CLEAR_STALE_LOCK` and
+the `tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })` call) and reworded
+`docs/reference/doctor.md` and `docs/zh/reference/doctor.md` to the current `tower.repo.init` init
+surface. The affected focused tests then passed (`tests/components.test.mjs`,
+`tests/locale-copy.test.mjs`, `tests/r417-docs-guard.test.mjs`,
+`tests/doctor-ownership.test.mjs`, `tests/support-manifest.test.mjs`) and
+`node scripts/check-components.mjs` passed. The final bounded invocation is a separate, complete,
+plain-green run on the final tree with every batch passing, no individual rerun and no load-only
+flake. No assertion, gate or threshold was weakened and nothing was waived or hidden.
+
 ### 3.0.0-rc.6 release evidence (2026-12-31)
 
 3.0.0-rc.6 is a **pre-release candidate** of 3.0.0 (release channel `next` only, never `latest`;
